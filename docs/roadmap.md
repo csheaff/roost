@@ -546,13 +546,26 @@ An order through 2027: goals and evidence first, from what conversations
 already do; then the running helper, limits and budgets; then the pool,
 sandboxes and work that arrives on its own; then teams and trust.
 
-The risk is that the labs run their own agents side by side, as Claude
-Code's background sessions already do ([Exploring](#exploring)). What they
-are unlikely to build: agents from several labs, on your own machines,
-through Git, checked by someone other than the author, with the real
-terminal there to step into when a decision needs you, run by a tool
-model-checked not to lose your work. Roost would stay there rather than
-grow toward Orca's breadth.
+What it all answers to: no lab is required, and Emacs stays where you
+work. Each lab will run its own agents side by side in an app of its own,
+as Claude Code's background sessions and the Codex app already do
+([Exploring](#exploring)). Roost needn't compete with those, only keep you
+free to leave any one lab:
+
+- Pi and OpenCode, which run any lab's models or local ones, stay as fully
+  supported as Claude Code and Codex, checked with `make contract-live` on
+  a model that isn't Claude's.
+- A feature only one agent has does nothing for the rest, and nothing else
+  rests on it.
+- Goals and evidence live in Roost's records, or in plain files and Org
+  entries, not in one agent's transcripts.
+- The reviewer can be any agent.
+
+If the labs' effort moves from their command-line agents to their apps,
+the Agent Client Protocol, which agent-shell uses to drive several agents
+in Emacs, would keep a conversation in Emacs without a terminal
+([Conversation tasks](#exploring)). A phone, teams and other clients come
+last, if at all.
 
 ## Known gaps
 
