@@ -217,22 +217,25 @@ def gh(cwd, *args, timeout=60, origin=False):
     otherwise it would prefer a remote named upstream: as `gh repo
     set-default` would say, but only for this command. A default you set
     with `gh repo set-default` still wins."""
-    chosen = origin and cwd and read_git(cwd, "config", "--get-regexp", r"^remote\..*\.gh-resolved$").stdout.strip()
     return tool("gh", cwd, args, timeout,
                 "The GitHub CLI (gh) is not installed on this host; install it and run `gh auth login`",
-                env=origin_as_base() if origin and not chosen else None)
+                env=origin_as_base() if origin and cwd and not gh_default(cwd) else None)
+
+
+def gh_default(checkout):
+    """Whether CHECKOUT has a remote set as gh's default, one with a URL,
+    as gh reads only those."""
+    config = read_git(checkout, "config", "--get-regexp", r"^remote\..*\.(gh-resolved|url)$").stdout
+    keys = [line.split(" ", 1)[0] for line in config.splitlines()]
+    return any(key.endswith(".gh-resolved") and key[:-len("gh-resolved")] + "url" in keys for key in keys)
 
 
 def origin_as_base():
     """The environment that has the Git commands gh runs read origin as the
-    repository gh resolved, beside any configuration already passed so."""
-    try:
-        count = max(0, int(os.environ.get("GIT_CONFIG_COUNT") or 0))
-    except ValueError:
-        count = 0
-    return {"GIT_CONFIG_COUNT": str(count + 1),
-            "GIT_CONFIG_KEY_%d" % count: "remote.origin.gh-resolved",
-            "GIT_CONFIG_VALUE_%d" % count: "base"}
+    repository gh resolved, beside any configuration already passed so. In
+    the form Git has read since before 2.31, the newer one's too."""
+    passed = os.environ.get("GIT_CONFIG_PARAMETERS", "").strip()
+    return {"GIT_CONFIG_PARAMETERS": (passed + " " if passed else "") + "'remote.origin.gh-resolved=base'"}
 
 
 def glab(cwd, *args, timeout=60):
