@@ -4,6 +4,13 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- In a checkout with a remote named `upstream` beside `origin`, Roost
+  finds and opens pull requests, and lists issues, on origin's repository,
+  where it pushes. gh preferred upstream's, so a task's pull request went
+  unseen, open or merged, and `P` could look for it on the other project.
+  A default you set with `gh repo set-default` still wins. Nothing to do
+  when upgrading.
+
 - Finishing the task you are in, by retiring, merging, discarding or
   forgetting it, lands you in another task's workspace: the one you came
   from, else the one waiting for you that `n` would open, else the task

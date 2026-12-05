@@ -211,10 +211,27 @@ def remote_git(repo, *args, check=True, timeout=REMOTE_GIT_TIMEOUT):
     return result
 
 
-def gh(cwd, *args, timeout=60):
-    """Run the GitHub CLI, finding it on the same PATH agents get."""
+def gh(cwd, *args, timeout=60, origin=False):
+    """Run the GitHub CLI, finding it on the same PATH agents get. With
+    ORIGIN, in a checkout, gh takes origin's repository as its own, where
+    otherwise it would prefer a remote named upstream: as `gh repo
+    set-default` would say, but only for this command. A default you set
+    for a remote still wins."""
     return tool("gh", cwd, args, timeout,
-                "The GitHub CLI (gh) is not installed on this host; install it and run `gh auth login`")
+                "The GitHub CLI (gh) is not installed on this host; install it and run `gh auth login`",
+                env=origin_as_base() if origin else None)
+
+
+def origin_as_base():
+    """The environment that has the Git commands gh runs read origin as the
+    repository gh resolved, beside any configuration already passed so."""
+    try:
+        count = max(0, int(os.environ.get("GIT_CONFIG_COUNT") or 0))
+    except ValueError:
+        count = 0
+    return {"GIT_CONFIG_COUNT": str(count + 1),
+            "GIT_CONFIG_KEY_%d" % count: "remote.origin.gh-resolved",
+            "GIT_CONFIG_VALUE_%d" % count: "base"}
 
 
 def glab(cwd, *args, timeout=60):
@@ -223,10 +240,11 @@ def glab(cwd, *args, timeout=60):
                 "The GitLab CLI (glab) is not installed on this host; install it and run `glab auth login`")
 
 
-def tool(name, cwd, args, timeout, missing, said=lambda result: None):
+def tool(name, cwd, args, timeout, missing, said=lambda result: None, env=None):
     """Run the command line tool NAME with ARGS in CWD, finding it on the
     same PATH agents get, and return its output; MISSING says it isn't
-    installed. SAID reads what it said as it failed, when not plainly."""
+    installed. SAID reads what it said as it failed, when not plainly. ENV
+    adds to its environment."""
     path = agent_path(os.environ.get("PATH", ""))
     executable = shutil.which(name, path=path)
     if not executable:
@@ -234,7 +252,7 @@ def tool(name, cwd, args, timeout, missing, said=lambda result: None):
     try:
         result = subprocess.run([executable, *args], cwd=cwd, text=True, errors="replace", timeout=timeout,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                env=dict(os.environ, PATH=path))
+                                env=dict(os.environ, **(env or {}), PATH=path))
     except subprocess.TimeoutExpired:
         raise RoostError("%s timed out: %s" % (name, shlex.join(args[:2])))
     if result.returncode:
@@ -3738,8 +3756,8 @@ def forge_for(repo):
 
 
 class GitHubForge:
-    """GitHub, through gh, which finds the repository from a checkout's
-    remotes, on the hosts you signed in to."""
+    """GitHub, through gh, on the hosts you signed in to. Its repository is
+    origin's, which Roost pushes to, even beside a remote named upstream."""
 
     name = "GitHub"
     # What Roost adds to what it records of a pull request here: nothing,
@@ -3754,14 +3772,14 @@ class GitHubForge:
         """REPO's latest pull requests from BRANCH, as `gh pr list` has them."""
         return json.loads(gh(repo if Path(repo).is_dir() else None,
                              "pr", "list", "--head", branch, "--state", "all", "--limit", "10",
-                             "--json", PULL_REQUEST_FIELDS, timeout=timeout))
+                             "--json", PULL_REQUEST_FIELDS, timeout=timeout, origin=True))
 
     def open_pull_request(self, worktree, branch):
         """BRANCH's open pull request, as a record, or None. Not one from
         someone else's fork, whose branch of that name gh lists too."""
         try:
             existing = json.loads(gh(worktree, "pr", "list", "--head", branch, "--state", "open",
-                                     "--json", "number,url,isCrossRepository,headRepositoryOwner"))
+                                     "--json", "number,url,isCrossRepository,headRepositoryOwner", origin=True))
         except RoostError as error:
             if "none of the git remotes" not in str(error):
                 raise
@@ -3784,7 +3802,7 @@ class GitHubForge:
         argv = ["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body]
         if draft:
             argv.append("--draft")
-        url = gh(worktree, *argv).strip().splitlines()[-1]
+        url = gh(worktree, *argv, origin=True).strip().splitlines()[-1]
         match = re.search(r"/pull/(\d+)", url)
         if not match:
             raise RoostError("Unexpected output from gh pr create: " + url)
@@ -3793,7 +3811,7 @@ class GitHubForge:
     def issues(self, checkout):
         """CHECKOUT's open issues, newest first, as `gh issue list` has them."""
         return json.loads(gh(checkout, "issue", "list", "--state", "open", "--limit", "100",
-                             "--json", "number,title,body,labels,url", timeout=30) or "[]")
+                             "--json", "number,title,body,labels,url", timeout=30, origin=True) or "[]")
 
 
 # A branch's latest merge requests, with what `gh pr list` and

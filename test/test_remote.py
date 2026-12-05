@@ -7567,6 +7567,12 @@ directory = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 with open(os.path.join(directory, "log"), "a") as log:
     log.write(json.dumps(args) + "\\n")
+# Which remote's repository gh would take, as it asks Git, in a checkout.
+import subprocess
+resolved = subprocess.run(["git", "config", "--get-regexp", r"^remote\\..*\\.gh-resolved$"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+with open(os.path.join(directory, "resolved"), "a") as log:
+    log.write(json.dumps([args[:2], resolved.split()]) + "\\n")
 def canned(name, default=None):
     path = os.path.join(directory, name)
     if os.path.exists(path):
@@ -9622,6 +9628,12 @@ directory = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 with open(os.path.join(directory, "log"), "a") as log:
     log.write(json.dumps(args) + "\\n")
+# Which remote's repository gh would take, as it asks Git, in a checkout.
+import subprocess
+resolved = subprocess.run(["git", "config", "--get-regexp", r"^remote\\..*\\.gh-resolved$"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+with open(os.path.join(directory, "resolved"), "a") as log:
+    log.write(json.dumps([args[:2], resolved.split()]) + "\\n")
 def canned(name, default):
     path = os.path.join(directory, name)
     return json.load(open(path)) if os.path.exists(path) else default
@@ -9660,6 +9672,29 @@ print(json.dumps(dict(data=data)))
         """What a glab api graphql CALL sends as GraphQL variables."""
         return dict(call[i + 1].split("=", 1) for i in range(len(call) - 1)
                     if call[i] == "-f" and not call[i + 1].startswith("query="))
+
+    def test_gh_asks_about_origins_repository_beside_a_remote_named_upstream(self):
+        # gh prefers upstream to origin; Roost pushes to origin, so its pull
+        # requests and issues are origin's. One you set as gh's default wins.
+        self.github()
+        self.git("remote", "add", "upstream", "https://github.com/someone/original.git")
+        task = self.create()
+        self.commit_in(task)
+        self.assertTrue(self.request("pr", id=task["id"], title="Mine")["ok"])
+        self.listed(full=True)
+        roost.GitHubForge(None).issues(str(self.repo))
+        log = self.gh_dir / "resolved"
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        asked = {tuple(command) for command, _ in calls}
+        self.assertTrue({("pr", "list"), ("pr", "create"), ("issue", "list")} <= asked, asked)
+        for command, resolved in calls:
+            if command[0] in ("pr", "issue"):
+                self.assertEqual(resolved, ["remote.origin.gh-resolved", "base"], command)
+        log.unlink()
+        self.git("config", "remote.upstream.gh-resolved", "base")
+        roost.GitHubForge(None).issues(str(self.repo))
+        [(command, resolved)] = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertIn("remote.upstream.gh-resolved", resolved)
 
     def test_pr_opens_one_of_its_own_beside_a_forks_of_the_same_branch_name(self):
         self.github()
