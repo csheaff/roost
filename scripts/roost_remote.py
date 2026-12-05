@@ -7833,11 +7833,12 @@ def require_branch_may_go(store, task, branch, head, seen):
         raise RoostError("%s is checked out in %s; nothing was discarded" % (branch, shown(holders[0])))
 
 
-def delete_merged_branch(task, branch, head):
+def delete_merged_branch(store, task, branch, head):
     """Delete BRANCH, which `require_branch_may_go` let go with TASK, if it
-    still has nothing HEAD, the head that merged, lacks, and no worktree has
-    it checked out: with the config Git keeps of it, as `git branch -D`
-    would. What stays and why, for `leftBehind`, or None; and, once it is
+    still has nothing HEAD, the head that merged, lacks, no other task works
+    on it or merges into it, as one retargeted while the registry lock was
+    let go may, and no worktree has it checked out: with the config Git
+    keeps of it, as `git branch -D` would. What stays and why, for `leftBehind`, or None; and, once it is
     deleted, the remote and the branch there that it followed, for
     `drop_gone_tracking`."""
     repo = task["repo"]
@@ -7854,6 +7855,9 @@ def delete_merged_branch(task, branch, head):
     moved = "branch %s, which has moved since its pull request merged" % branch
     if not has_tip(task, head, tip):
         return moved, None
+    if any(other["id"] != task["id"] and other.get("repo") == repo
+           and branch in (other.get("branch"), other.get("integrationBranch")) for other in store.all()):
+        return "branch %s, which a task now works on or merges into" % branch, None
     if any(ref == "refs/heads/" + branch for _, ref, _ in worktree_entries(repo)):
         return "branch %s, which is checked out in another worktree" % branch, None
     # Only from where it was checked.
@@ -8847,7 +8851,7 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
                 unregister_gone(repo, worktree)
             delete_branch(repo, branch, commit)
     # Checked again, as the registry lock was let go for the teardown command.
-    stays, tracked = delete_merged_branch(task, other, other_head) if other else (None, None)
+    stays, tracked = delete_merged_branch(store, task, other, other_head) if other else (None, None)
     left = agent_left(task) + [said for said in (stays, forgotten) if said]
     # What a retire refused after it kept them had kept: you chose to lose it.
     with kept_locked(store):

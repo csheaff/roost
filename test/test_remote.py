@@ -9723,6 +9723,25 @@ sys.exit(status)
         self.assertTrue(self.has_ref("refs/remotes/origin/feat"))
         self.assertFalse(self.has_ref("refs/heads/" + task["branch"]))
 
+    def test_discard_keeps_a_merged_branch_another_task_takes_as_its_worktree_goes(self):
+        # A task retargeted to merge into feat while the registry lock was
+        # let go for the teardown has it now.
+        task, there = self.merged_on_another_branch()
+        other = self.create(name="other")
+        original = roost.remove_worktrees
+
+        def retargeting(store, *args, **kwargs):
+            record = store.read(other["id"])
+            record["integrationBranch"] = "feat"
+            store.save(record)
+            return original(store, *args, **kwargs)
+
+        with patch.object(roost, "remove_worktrees", retargeting):
+            reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"], ["branch feat, which a task now works on or merges into"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+
     def test_discard_keeps_the_remote_tracking_branch_of_a_branch_the_remote_still_has(self):
         task, there = self.merged_on_another_branch()
         self.git("push", "-q", "origin", "feat")
