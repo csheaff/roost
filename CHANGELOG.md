@@ -4,6 +4,14 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Retiring, merging, discarding or forgetting a task whose tmux session
+  holds a window you opened there names what is in it, as "bash in window
+  1", and asks whether to close it too. Before, it stayed, with its shell
+  in the removed worktree, and the session with it, where no view of
+  Roost showed it. It still stays unless you say yes. Nothing to do when
+  upgrading; a session left by an earlier retire is still there, under
+  `tmux -L <socket> list-sessions`.
+
 - A task created from an agent's offer keeps the name of the task that
   offered it, and its panel goes on saying "Started from NAME, a task Roost
   no longer has" once that task is retired, discarded or forgotten. It

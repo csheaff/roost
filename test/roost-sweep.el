@@ -118,6 +118,9 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (diff . "1 file +12 −3") (ahead . 2) (files . ,(roost-sweep--files '("report.py" . committed))))
     ("seen" (status . "ready") (live . t) (lastMessage . "Done.") (seen . "2026-10-03T20:00:00+00:00")
      (diff . "") (ahead . 0))
+    ;; Finishing it asks whether to close the window you opened beside it.
+    ("with a window of yours in its session" (status . "ready") (live . t) (diff . "") (ahead . 0)
+     (sessionOthers ((pane . "%9") (window . 1) (command . "bash"))))
     ;; In no project of yours: in the helper's own repository.
     ("conversation" (status . "ready") (live . t) (conversation . t)
      (repo . "/home/user/.local/share/roost/conversations") (integrationBranch . "main")

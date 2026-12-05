@@ -58,7 +58,7 @@ ENDED = ("stopped", "exited", "failed", "crashed")
 TRANSIENT = ("live", "diff", "dirty", "files", "size", "ahead", "behind", "update", "worktreeMissing",
              "prStatus", "unpushed", "lastMessage", "gitStamp", "agentWork", "merging", "landed", "conflicts",
              "sinceLooked", "teardownFailure", "teardownOutput", "worktreePr", "worktreeHead", "branchTip",
-             "leftBehind", "note", "kept", "worktreeCutShort")
+             "leftBehind", "note", "kept", "worktreeCutShort", "sessionOthers")
 LAST_MESSAGE_TAIL = 256 * 1024
 LAST_MESSAGE_LIMIT = 2000
 INTERRUPT_TAIL = 64 * 1024
@@ -677,6 +677,85 @@ def owned_pane(task, inventory):
     return None
 
 
+def closing_panes(task, inventory):
+    """The panes of INVENTORY that `close_panes` closes: TASK's agent's,
+    if it owns it, and its shell."""
+    return {pane_id for pane_id in (task.get("paneId") if owned_pane(task, inventory) else None,
+                                    task.get("shellPaneId"))
+            if pane_id in inventory and inventory[pane_id]["task"] == task["id"]}
+
+
+def session_others(task, inventory, tasks):
+    """What else is in TASK's own tmux session, which closing its agent's
+    panes leaves there, and with it the session: a window you opened
+    there, say, whose shell is in a worktree that retiring the task
+    removes. Each pane, by window, as {"pane", "window", "command", "pid"},
+    what tmux says runs there and its process, which tells it from a pane
+    of the same ID once tmux starts again; none in a window linked into
+    another session too. Nothing of a session the project's tasks shared,
+    as before each had its own, nor of one not Roost's, as one you moved
+    the agent's window into: what else is there is no part of the task.
+    TASKS are all the host's tasks."""
+    session = task.get("session")
+    if not isinstance(session, str) or not session.startswith("roost-"):
+        return []
+    ours = closing_panes(task, inventory)
+    panes = {pane_id: pane for pane_id, pane in inventory.items()
+             if pane["session_name"] == session and pane_id not in ours}
+    if (not panes or any(pane["task"] not in ("", task["id"]) for pane in inventory.values()
+                         if pane["session_name"] == session)
+            or any(other["id"] != task["id"] and other.get("socket") == task["socket"]
+                   and other.get("session") == session for other in tasks)):
+        return []
+    # Asked only of a session that holds more, which few do.
+    found = session_panes(task["socket"], session)
+    if found is None:
+        return []
+    return [dict(pane=pane_id, window=pane["index"], command=found[pane_id]["command"], pid=found[pane_id]["pid"])
+            for pane_id, pane in sorted(panes.items(), key=lambda item: (item[1]["index"], item[0]))
+            if pane_id in found and not found[pane_id]["linked"] and found[pane_id]["pid"] is not None]
+
+
+def session_panes(socket, session):
+    """The panes of the tmux SESSION, by ID: what runs in each, its
+    process, its tag, and whether its window is linked into another session
+    too, which the pane inventory, one row a pane, can't say. None when tmux
+    doesn't answer."""
+    result = tmux(socket, "list-panes", "-s", "-t", "=" + session, "-F",
+                  "#{pane_id}\t#{pane_pid}\t#{window_linked}\t#{@roost_task_id}\t#{pane_current_command}",
+                  check=False, timeout=INVENTORY_SECONDS)
+    if result.returncode:
+        return None
+    panes = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t", 4)
+        if len(fields) == 5:
+            pane_id, pid, linked, task_id, command = fields
+            panes[pane_id] = dict(pid=int(pid) if pid.isdigit() else None, linked=linked == "1",
+                                  task=task_id, command=command or None)
+    return panes
+
+
+def close_others(task, named):
+    """Close the panes NAMED, which `session_others` said were in TASK's
+    own tmux session beside its agent's, now that the task is finished,
+    as you were asked: those still there, running the process they ran
+    then, as a pane ID tmux started again may name another, in no other
+    task's and in no other session, and nothing else, since what Roost
+    didn't make it closes only once you say so. The session ends with the
+    last of them. Each read again just before it is closed, as you may
+    move or link one into another session meanwhile."""
+    session = task.get("session")
+    if not isinstance(named, list) or not named or not isinstance(session, str):
+        return
+    for other in named:
+        pane_id = other.get("pane") if isinstance(other, dict) else None
+        pane = (session_panes(task["socket"], session) or {}).get(pane_id) if isinstance(pane_id, str) else None
+        if (pane and pane["pid"] is not None and other.get("pid") == pane["pid"] and not pane["linked"]
+                and pane["task"] in ("", task["id"])):
+            tmux(task["socket"], "kill-pane", "-t", pane_id, check=False)
+
+
 def close_panes(task, inventory, check=True):
     """Close TASK's agent's pane, if it owns it, and its shell, where they are
     now: each one's window with it, unless something else is in that window,
@@ -684,9 +763,7 @@ def close_panes(task, inventory, check=True):
     read now says what is there, if tmux answers."""
     current = pane_inventory(task["socket"])
     inventory = inventory if current is None else current
-    ours = {pane_id for pane_id in (task.get("paneId") if owned_pane(task, inventory) else None,
-                                    task.get("shellPaneId"))
-            if pane_id in inventory and inventory[pane_id]["task"] == task["id"]}
+    ours = closing_panes(task, inventory)
     for window in sorted({inventory[pane_id]["window"] for pane_id in ours}):
         beside = {pane_id for pane_id, pane in inventory.items() if pane["window"] == window}
         if beside <= ours:
@@ -3575,6 +3652,9 @@ def list_tasks(store, request):
                 changed = True
         if changed:
             store.note(task)
+        # Said of each, as Emacs keeps the last that was said, and only by
+        # a listing: a record noted with it would say it in other replies.
+        task["sessionOthers"] = session_others(task, inventory, tasks)
         # Said of each task yet to have its worktree, whether so or not,
         # as Emacs keeps the last that was said.
         if unmade(task):
@@ -11339,6 +11419,9 @@ def answer(request):
                     raise RoostError("Task is retired")
                 require_not_removing(store, task, action)
                 result = TASK_ACTIONS[action](store, task, request)
+                # Once it is finished, and not before, as one refused goes on.
+                if action in FINISHING and not request.get("dryRun"):
+                    close_others(task, request.get("closeOthers"))
             else:
                 raise RoostError("Unknown action: " + str(action))
         if action == "list":
