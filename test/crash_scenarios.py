@@ -231,8 +231,12 @@ class DiscardMergedBranch(Discard):
         if not dry or not dry.get("ok"):
             return dry
         told = dry["result"]["discard"]
-        return box.helper("discard", id=self.task["id"], expect=told["commit"], told=told, deleteBranch="feat",
-                          deleteBranchAt=self.feat)
+        # As Emacs asks again: about feat only while the worktree is on it.
+        worktree = Path(self.task["worktree"])
+        on = (box.git("symbolic-ref", "-q", "HEAD", cwd=worktree, check=False)
+              if (worktree / ".git").exists() else "")
+        asked = dict(deleteBranch="feat", deleteBranchAt=self.feat) if on == "refs/heads/feat" else {}
+        return box.helper("discard", id=self.task["id"], expect=told["commit"], told=told, **asked)
 
     def holds(self, box, problems):
         super().holds(box, problems)

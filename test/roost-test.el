@@ -5372,7 +5372,7 @@ BODY gets the window and the last task's key."
    (let ((task (roost--cache-task "dev" (roost-test--task nil "ready"))) discarded)
      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
                ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-               ((symbol-function 'roost-discard) (lambda (task) (setq discarded (roost--field task 'id))))
+               ((symbol-function 'roost-discard) (lambda (task &rest _) (setq discarded (roost--field task 'id))))
                ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed ask) (funcall ask)))
                ((symbol-function 'roost--request)
                 (lambda (_host _action _params _success failure)
@@ -5453,7 +5453,7 @@ BODY gets the window and the last task's key."
   (roost-test--isolated
    (let ((own "codex/roost/fix-auth-123456") asked discarded)
      (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt &rest _) (push prompt asked) t))
-               ((symbol-function 'roost-discard) (lambda (task) (setq discarded (roost--field task 'id))))
+               ((symbol-function 'roost-discard) (lambda (task &rest _) (setq discarded (roost--field task 'id))))
                ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed ask) (funcall ask)))
                ((symbol-function 'roost--request) (lambda (&rest _) (error "Asked its host"))))
        (roost-retire (roost--cache-task "dev" (append '((ahead . 1) (dirty) (worktreeBranch . "feat"))
@@ -5528,7 +5528,9 @@ BODY gets the window and the last task's key."
            (roost-retire task)))
        (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
        (should (string-suffix-p "Discard the task, keeping PROJ-1-fix? " (cadr asked)))
-       (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])))))
+       ;; Its host is told you kept it.
+       (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                               (deleteBranch . :false)))))
        ;; Not asked of a branch whose pull request is open, nor one merged
        ;; at a head it has gone past.
        (dolist (task (list (roost--cache-task "dev" (roost-test--worktree-pr-task))
@@ -5537,7 +5539,8 @@ BODY gets the window and the last task's key."
          (setq asked nil acted nil)
          (roost-retire task)
          (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
-         (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . []))))))))))
+         (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                                 (deleteBranch . :false))))))))))
 
 (ert-deftest roost-finishing-a-task-runs-its-projects-teardown-and-warns-if-it-fails ()
   (roost-test--isolated

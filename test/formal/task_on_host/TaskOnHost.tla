@@ -70,7 +70,7 @@ CONSTANTS
                     \* "offers_named_once", "resume_any_time",
                     \* "cut_short_remade", "cut_short_retired",
                     \* "cut_short_uncounted", "cut_short_made", "run_no_hold",
-                    \* "feat_no_cas", "feat_unasked"
+                    \* "feat_no_cas", "feat_unasked", "feat_no_ignored"
 
 Req   == 1..MaxRequests
 Kinds == {"retire", "merge", "discard", "forget"}
@@ -140,8 +140,10 @@ VARIABLES
     \* "merged branch": the branch the task's worktree went to, and the forge.
     feat,         \* feat exists
     featCommits,  \* its commits
-    forge         \* the commits of feat's pull requests that merged, which the
+    forge,        \* the commits of feat's pull requests that merged, which the
                   \* forge keeps
+    featYes       \* the record says you said yes to deleting feat
+                  \* (`deletingBranch`), once the worktree went
 
 gitVars    == <<tw, twDirty, tb, tbCommits, mainCommits, mine, mineCommits, x, xOn, xDirty, wt, wtCommits>>
 recordVars == <<rec, status, removing, retiringCommit, noted>>
@@ -149,7 +151,7 @@ ghostVars  == <<next, crashes, lost, xRemovedBy, removedOther>>
 \* What `Also` brings.  Only the steps that say so change these: `Outside`
 \* and `Roost` leave them as they are for every other step.
 alsoVars   == <<src, integ, base, offers, reading, retargeted, readPartly, untold, made, making>>
-featVars   == <<feat, featCommits, forge>>
+featVars   == <<feat, featCommits, forge, featYes>>
 vars       == <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, alsoVars, featVars>>
 
 -----------------------------------------------------------------------------
@@ -228,7 +230,7 @@ CanMergeInto(b) == There(b) /\ ~(b \in {"mine", "wt"} /\ x # "none" /\ xOn = b)
 NoRequest == [kind |-> "none", pc |-> "none", expect |-> {}, told |-> Losses, toldBranch |-> TRUE,
               toldOffers |-> 0, tip |-> {}, into |-> "main", commit |-> {}, hadBranch |-> FALSE,
               hadWorktree |-> FALSE, agents |-> FALSE, refused |-> FALSE, seen |-> <<{}, {}>>,
-              stamped |-> FALSE, feat |-> FALSE, featSeen |-> {}]
+              stamped |-> FALSE, feat |-> FALSE, featNo |-> FALSE, featSeen |-> {}]
 
 Init ==
     /\ twDirty = {} /\ tb = TRUE /\ mainCommits = {}
@@ -249,7 +251,7 @@ Init ==
     /\ req = [r \in Req |-> NoRequest]
     /\ next = 1 /\ crashes = 0 /\ lost = {} /\ xRemovedBy = {} /\ removedOther = FALSE
     /\ retargeted = FALSE /\ readPartly = FALSE /\ untold = FALSE
-    /\ feat = ("merged branch" \in Also) /\ featCommits = {} /\ forge = {}
+    /\ feat = ("merged branch" \in Also) /\ featCommits = {} /\ forge = {} /\ featYes = FALSE
 
 -----------------------------------------------------------------------------
 (* Outside Roost: the agent works until its pane is closed, whatever its    *)
@@ -353,9 +355,10 @@ YouRemoveX == Outside((ReplaceInWindow \/ ~InWindow)
 \* are units of their own: what the task's branch has stays apart.
 CommitsFeat == /\ feat /\ next <= MaxWork /\ featCommits' = featCommits \cup {next} /\ next' = next + 1
     /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, req, crashes, lost, xRemovedBy, removedOther,
-                   alsoVars, feat, forge>>
+                   alsoVars, feat, forge, featYes>>
 ForgeMerges == /\ feat /\ ~(featCommits \subseteq forge) /\ forge' = forge \cup featCommits
-    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, alsoVars, feat, featCommits>>
+    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, alsoVars, feat, featCommits,
+                   featYes>>
 
 -----------------------------------------------------------------------------
 (* What `Also` brings.                                                      *)
@@ -583,12 +586,17 @@ Ask(r, k) ==
     \* worktree holds it
     /\ k = "discard" => (wtLock = 0 /\ reading # "held" /\ (making = "no" \/ Break = "run_no_hold"))
     \* `x` asks "Delete feat too?" of a feat a pull request merged all of, as
-    \* Emacs last saw it (`roost--worktree-merged-p`), and you may say yes.
+    \* Emacs last saw it (`roost--worktree-merged-p`), and you may say yes;
+    \* else, the worktree on feat, its discard says you keep it
+    \* (`deleteBranch` false), and with the worktree gone, as after a request
+    \* cut short, it says nothing of feat, as it no longer sees it.
     \* Broken: `feat_unasked` has the discard delete it whatever you said.
-    /\ \E yes \in (IF k = "discard" /\ feat /\ featCommits \subseteq forge THEN {FALSE, TRUE} ELSE {FALSE}) :
+    /\ \E a \in (CASE k # "discard" -> {"unasked"}
+                 []   feat /\ featCommits \subseteq forge -> {"yes", "no", "unasked"}
+                 []   OTHER -> {"no", "unasked"}) :
         req' = [req EXCEPT ![r] = [NoRequest EXCEPT !.kind = k, !.pc = "start", !.expect = tbCommits,
                                    !.told = Losses, !.toldBranch = tb, !.toldOffers = offers,
-                                   !.feat = yes, !.featSeen = featCommits]]
+                                   !.feat = (a = "yes"), !.featNo = (a = "no"), !.featSeen = featCommits]]
     /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, ghostVars, alsoVars, featVars>>
 
 -----------------------------------------------------------------------------
@@ -609,10 +617,20 @@ RoostF(r, A) ==
     /\ lost' = lost \cup {<<u, r, IF u \in Committed THEN "commit" ELSE "file">> : u \in Exists \ Exists'}
     /\ xRemovedBy' = IF x # "none" /\ x' = "none" THEN xRemovedBy \cup {r} ELSE xRemovedBy
     /\ removedOther' = (removedOther \/ (x = "other" /\ x' = "none") \/ (mine /\ ~mine')
-                        \/ (feat /\ ~feat' /\ ~req[r].feat))
+                        \/ (feat /\ ~feat' /\ ~req[r].feat /\ (req[r].featNo \/ ~featYes)))
     /\ untold' = (untold \/ (rec /\ ~rec' /\ offers > req[r].toldOffers))
 
-Roost(r, A) == RoostF(r, A /\ UNCHANGED featVars)
+\* A discard keeps your answer in the record once it has passed its checks,
+\* as it stops the agent (`Start` to "remove begin", `deletingBranch`): a yes
+\* for a request that says nothing of feat, as a retry from Emacs once the
+\* worktree has gone; a no forgets it; and one that says nothing forgets it
+\* too where feat has commits since, keeping feat.
+NewYes(r) == IF req[r].kind = "discard" /\ req[r].pc = "start" /\ req'[r].pc = "remove begin"
+             THEN req[r].feat \/ ((~req[r].featNo \/ Break = "feat_no_ignored")
+                                  /\ featYes /\ featCommits \subseteq forge)
+             ELSE featYes
+
+Roost(r, A) == RoostF(r, A /\ UNCHANGED <<feat, featCommits, forge>> /\ featYes' = NewYes(r))
 
 \* `put_back_removed`: a removal cut short took only tracked files, which
 \* Git checks out again.
@@ -833,11 +851,11 @@ DeleteBranch(r) == req[r].pc = "delete branch" /\ Roost(r,
 \* Broken: `feat_no_cas` deletes it wherever it is; `feat_unasked`
 \* whatever you said.
 DeleteFeat(r) == req[r].pc = "delete feat" /\ RoostF(r,
-    /\ IF /\ feat /\ (req[r].feat \/ Break = "feat_unasked")
+    /\ IF /\ feat /\ (req[r].feat \/ featYes \/ Break = "feat_unasked")
           /\ (featCommits \subseteq forge \/ Break = "feat_no_cas")
        THEN feat' = FALSE /\ featCommits' = {}
        ELSE UNCHANGED <<feat, featCommits>>
-    /\ UNCHANGED forge
+    /\ UNCHANGED <<forge, featYes>>
     /\ Go(r, "remove record")
     /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock>>)
 

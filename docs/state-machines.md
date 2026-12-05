@@ -688,15 +688,23 @@ worktree (`require_branch_may_go`). After the task's own branch goes, under
 the lock again, it deletes that branch at the commit it checks there, if that
 head still has all of it and no worktree has it (`delete_merged_branch`): one
 moved meanwhile, as by the teardown command, stays, and `leftBehind` says
-so. A branch already gone, as after a request cut short there, passes both,
+so. Once those checks pass, before `stop`, the record keeps your yes
+(`deletingBranch`), with the head and where the branch was: a request cut
+short after that may leave Emacs nothing to ask about, as it no longer sees
+the branch once the worktree has gone, and a discard that says nothing of the
+branch deletes it by the record, checked as before, or, where that no longer
+holds, keeps it, forgets the yes and says so in `leftBehind`. Emacs says no
+(`deleteBranch` false) whenever it sees the worktree on a branch and you
+didn't say yes, which forgets a yes kept before. A branch
+already gone, as after a request cut short there, passes both,
 and what that request had yet to drop goes then: the config Git keeps of the
 branch, and its remote-tracking branch, by whose commit the forge is asked.
 Then, without the lock, its remote-tracking branch goes, by its own commit,
 if that head has all of it and `git ls-remote` finds no such branch on the
 remote (`drop_gone_tracking`); the remote's branch never. Holds, by
 `TaskOnHostMergedBranch.cfg` in `test/formal/task_on_host`, whose
-`feat-no-cas` and `feat-unasked` variants delete it wherever it is, or
-whatever you said.
+`feat-no-cas`, `feat-unasked` and `feat-no-ignored` variants delete it
+wherever it is, whatever you said, or after a yes you took back.
 
 `forget`: step 2, then no live pane, `require_offers_named`, the window closed,
 what the trash holds of the task put back at its worktree's path, or kept as
@@ -779,6 +787,8 @@ Invariants:
 | step 9 under way, or cut short | another task with the same commits is discarded | only this task's branch has them besides | that one told of them, or refused | "holds more than you were told" | `branches_going`, `discard_losses` |
 | discard asked, `deleteBranch` | its branch moved since you were asked, its forge no longer says it merged all of it, or another worktree has it | | as it was | refused, nothing changed | `require_branch_may_go` |
 | discard step 9 done, `deleteBranch` | a commit on that branch as the worktree went | | discarded, that branch kept | `leftBehind` names it | `delete_merged_branch` |
+| discard past its checks, `deletingBranch` kept, then cut short or refused | discard asked again, with no `deleteBranch` | | discarded, that branch deleted as you said, or kept where it moved | its config and remote-tracking branch go too; a kept one is in `leftBehind` | `discard`, `delete_merged_branch` |
+| `deletingBranch` kept | discard with `deleteBranch` false, as you said no | | discarded, that branch kept | the yes forgotten | `discard` |
 | discard done, `deleteBranch` deleted | the remote has the branch no more | its remote-tracking branch has nothing the pull request lacks | that remote-tracking branch gone | | `drop_gone_tracking` |
 
 Illegal or refused: an agent at work, a task another pane took, an offer the

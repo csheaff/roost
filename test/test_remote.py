@@ -9562,6 +9562,46 @@ sys.exit(status)
         self.assertEqual(reply, {"ok": False, "error": "Its forge doesn't say now that a pull request merged all "
                                                         "of feat; nothing was discarded"})
         self.assertTrue(Path(task["worktree"]).is_dir())
+        # A yes refused leaves nothing behind for a discard you said no to.
+        self.assertNotIn("deletingBranch", roost.Store(str(self.state)).read(task["id"]))
+        self.assertTrue(self.discard_told(task)["ok"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
+
+    def test_discard_asked_again_once_the_worktree_went_deletes_the_branch_you_said_to(self):
+        # Emacs no longer sees the branch the worktree was on, so asks again
+        # without it.
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "delete_branch", side_effect=roost.RoostError("Killed")):
+            reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertEqual(reply, {"ok": False, "error": "Killed"})
+        self.assertFalse(Path(task["worktree"]).exists())
+        self.assertTrue(self.has_ref("refs/heads/feat"))
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertFalse(self.has_ref("refs/remotes/origin/feat"))
+
+    def test_discard_you_say_no_to_after_a_yes_keeps_the_branch(self):
+        # Your yes, refused once the agent stopped, then no when asked again.
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "stop", side_effect=roost.RoostError("Refused")):
+            self.assertFalse(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)["ok"])
+        self.assertEqual(roost.Store(str(self.state)).read(task["id"])["deletingBranch"]["branch"], "feat")
+        reply = self.discard_told(task, deleteBranch=False)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+
+    def test_a_yes_kept_for_a_branch_that_moved_since_keeps_it(self):
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "stop", side_effect=roost.RoostError("Refused")):
+            self.assertFalse(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)["ok"])
+        later = self.commit_in(task, "later")
+        # Asked by an Emacs that no longer sees feat.
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"],
+                         ["branch feat, kept, as it changed since you said to delete it"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
 
     def test_discard_keeps_a_merged_branch_that_moves_as_its_worktree_goes(self):
         # The teardown command runs in the worktree, on feat, without the

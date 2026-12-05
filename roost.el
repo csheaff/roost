@@ -9432,7 +9432,8 @@ so: its work runs in the worktree this removes."
                                       (if (roost--field task 'dirty)
                                           "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit"
                                         "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it")))))
-                      (roost-discard task)))))
+                      ;; Keeping it, whatever you said before.
+                      (roost-discard task nil (and branch (not (equal branch "HEAD"))))))))
          (cut-short (lambda ()
                       (when (y-or-n-p (format "Git was cut short making %s's worktree, as when its host restarts, \
 so Roost can't tell that only Git wrote there.  Discard the task? "
@@ -9574,7 +9575,7 @@ running agent is stopped first."
         (funcall forget)))))
 
 ;;;###autoload
-(defun roost-discard (&optional task branch)
+(defun roost-discard (&optional task branch keep)
   "Delete TASK's worktree, branch and window, and drop it from Roost.
 First says what would be lost, commits no other branch holds, commits in
 submodules no remote has and files not committed, here and in worktrees
@@ -9584,7 +9585,9 @@ you answer isn't discarded, and asking again says what.  For an
 experiment you don't want; finished work is merged or retired instead.
 BRANCH, the branch its worktree is on, goes too, as `roost-retire'
 offers once a pull request merged all of it: its host deletes it only
-while that pull request, as its forge says then, still has all of it."
+while that pull request, as its forge says then, still has all of it.
+KEEP, the branch its worktree is on kept, tells its host so: a yes you
+gave to a discard it refused goes then."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9647,9 +9650,10 @@ while that pull request, as its forge says then, still has all of it."
                                         (cons 'told (assq-delete-all 'commit (copy-alist told)))
                                         (roost--offers-named named))
                                   ;; Where it was as you were asked: one moved since stays.
-                                  (when branch
-                                    (list (cons 'deleteBranch branch)
-                                          (cons 'deleteBranchAt (roost--field task 'worktreeHead)))))
+                                  (cond (branch
+                                         (list (cons 'deleteBranch branch)
+                                               (cons 'deleteBranchAt (roost--field task 'worktreeHead))))
+                                        (keep (list (cons 'deleteBranch :false)))))
                   (lambda (discarded)
                     (roost--retired-workspace discarded)
                     (roost--kill-worktree-buffers discarded)

@@ -7696,8 +7696,8 @@ def merged_branch_head(task, branch):
     """The head of the pull request that merged all of BRANCH, a branch
     TASK's worktree went to, as after its agent made one there and opened a
     pull request from it, or None: as its forge says now, of the pull
-    requests `check_pull_requests` shows as `worktreePr`, a head no poll
-    could fetch tried again. Slow: call it without the registry lock and
+    requests `check_pull_requests` shows as `worktreePr`: one whose head is
+    a commit here, on BRANCH. Slow: call it without the registry lock and
     pass the answer to `discard`."""
     # Or, deleted by a request cut short, where its remote-tracking branch
     # is, which that request had yet to drop.
@@ -7705,10 +7705,6 @@ def merged_branch_head(task, branch):
     if not tip or branch == task["branch"] or not pushed(task, branch):
         return None
     prs = task_pull_requests(task, tip, branch=branch)
-    for pr in prs or []:
-        head = pr.get("state") == "MERGED" and head_to_fetch(task, pr, tip, again=True)
-        if head:
-            fetch_head(task, head, PULL_REQUEST_DEADLINE)
     merged = next((pr for pr in prs or [] if merged_tip(task, pr, tip)), None)
     return merged["headRefOid"] if merged else None
 
@@ -7759,12 +7755,15 @@ def delete_merged_branch(task, branch, head):
     `drop_gone_tracking`."""
     repo = task["repo"]
     remote, merge = followed(repo, branch)
+    # Its remote-tracking branch as the remote's refspec names it.
+    upstream = read_git(repo, "rev-parse", "--symbolic-full-name", "refs/heads/%s@{upstream}" % branch).stdout.strip()
+    ref = upstream if upstream.startswith("refs/remotes/") else tracking_ref(repo, remote, merge)
     tip = branch_tip(task, branch)
     if not tip:
         # Gone already, as after a request cut short here: what Git kept of
         # it goes as it would have.
         git(repo, "config", "--remove-section", "branch." + branch, check=False)
-        return None, (remote, merge)
+        return None, (remote, merge, ref)
     moved = "branch %s, which has moved since its pull request merged" % branch
     if not has_tip(task, head, tip):
         return moved, None
@@ -7777,7 +7776,7 @@ def delete_merged_branch(task, branch, head):
             return moved, None
         return "branch %s, which Git didn't delete: %s" % (branch, deleted.stderr.strip() or "it failed"), None
     git(repo, "config", "--remove-section", "branch." + branch, check=False)
-    return None, (remote, merge)
+    return None, (remote, merge, ref)
 
 
 def followed(repo, branch):
@@ -7797,22 +7796,24 @@ def tracking_ref(repo, remote, merge):
     return "refs/remotes/%s/%s" % (remote, merge[len("refs/heads/"):])
 
 
-def followed_tip(repo, remote, merge):
-    """Where the remote-tracking branch of MERGE on REMOTE is, or None."""
-    ref = tracking_ref(repo, remote, merge)
+def followed_tip(repo, remote, merge, ref=None):
+    """Where REF, or else the remote-tracking branch of MERGE on REMOTE, is,
+    or None."""
+    ref = ref or tracking_ref(repo, remote, merge)
     tracked = read_git(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}") if ref else None
     return tracked.stdout.strip() if tracked and tracked.returncode == 0 else None
 
 
-def drop_gone_tracking(repo, remote, merge, head):
-    """Delete the remote-tracking branch of MERGE, the branch on REMOTE that a
-    branch Roost deleted followed, when REMOTE has it no more, as after its
+def drop_gone_tracking(repo, remote, merge, ref, head):
+    """Delete REF, the remote-tracking branch of MERGE, the branch on REMOTE
+    that a branch Roost deleted followed, when REMOTE has it no more, as after its
     forge deleted it on merging, and it holds nothing HEAD, the head that
     merged, lacks: as `git fetch --prune` would, for that one branch. Never
     the branch on the remote. Best effort, and without the registry lock,
     as it asks the remote."""
-    ref = tracking_ref(repo, remote, merge)
-    commit = followed_tip(repo, remote, merge)
+    if not (ref and ref.startswith("refs/remotes/") and tracking_ref(repo, remote, merge)):
+        return
+    commit = followed_tip(repo, remote, merge, ref)
     if not (commit and (commit == head or (commit_id(head) and is_ancestor(repo, commit, head)))):
         return
     with contextlib.suppress(OSError, RoostError):
@@ -8666,7 +8667,7 @@ def discard_losses(task, branch_exists, worktree, worktree_exists, work, going=(
 
 
 def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, offers=None, other=None,
-            other_head=None, other_seen=None):
+            other_head=None, other_seen=None, keep=False):
     """Delete a task's worktree, branch, window and record, whatever they
     hold. With DRY_RUN, only say what would be lost, as `discard_losses`
     counts it. Otherwise EXPECT is the branch's commit when you were told,
@@ -8682,7 +8683,8 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
     delete too, as its pull request merged all of it: at OTHER_HEAD, as its
     forge says now, and at OTHER_SEEN when you were asked. It goes only
     while it has nothing that head lacks (`require_branch_may_go`, and
-    `delete_merged_branch` once more at the end); the remote's branch never."""
+    `delete_merged_branch` once more at the end); the remote's branch never.
+    KEEP says you said no to that."""
     began = time.monotonic()
     repo = task["repo"]
     branch = task["branch"]
@@ -8717,8 +8719,29 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
                                 "its agent is at work, so stop it (K), then " if task["status"] in ACTIVE else ""))
     more_than_told(False)
     require_offers_named(task, offers, "discarding")
+    # Your yes, kept in the record for a request that doesn't say, as a
+    # retry from Emacs once the worktree has gone, when it no longer sees
+    # the branch to ask about: checked again, and forgotten, the branch
+    # kept, where it no longer holds. KEEP, your no, forgets it too.
+    recorded = task.get("deletingBranch") if isinstance(task.get("deletingBranch"), dict) else {}
+    forgotten = None
     if other:
         require_branch_may_go(store, task, other, other_head, other_seen)
+        task["deletingBranch"] = dict(branch=other, head=other_head, seen=other_seen)
+        store.save(task)
+    elif keep or not text(recorded.get("branch")):
+        if task.pop("deletingBranch", None) is not None:
+            store.save(task)
+    else:
+        other, other_head, other_seen = (text(recorded.get("branch")), text(recorded.get("head")),
+                                         text(recorded.get("seen")))
+        try:
+            require_branch_may_go(store, task, other, other_head, other_seen)
+        except RoostError:
+            forgotten = "branch %s, kept, as it changed since you said to delete it" % other
+            other = None
+            task.pop("deletingBranch")
+            store.save(task)
     store.note_time(task, "checks", time.monotonic() - began)
     with store.timed(task, "stop"):
         stop(store, task)
@@ -8737,15 +8760,16 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
                 unregister_gone(repo, worktree)
             delete_branch(repo, branch, commit)
     # Checked again, as the registry lock was let go for the teardown command.
-    stays, followed = delete_merged_branch(task, other, other_head) if other else (None, None)
-    left = agent_left(task) + ([stays] if stays else [])
+    stays, tracked = delete_merged_branch(task, other, other_head) if other else (None, None)
+    left = agent_left(task) + [said for said in (stays, forgotten) if said]
     # What a retire refused after it kept them had kept: you chose to lose it.
     with kept_locked(store):
         drop_kept(store, task["id"])
     store.remove(task["id"])
     task.update(status="discarded", updatedAt=now(), live=False, leftBehind=left)
-    if followed:
-        task["dropTracking"] = [*followed, other_head]
+    task.pop("deletingBranch", None)
+    if tracked:
+        task["dropTracking"] = [*tracked, other_head]
     return task
 
 
@@ -11303,7 +11327,7 @@ def require_not_removing(store, task, action):
 
 # Kept in task records for the helper's own use, and not sent to Emacs.
 PRIVATE = ("lastReply", "transcript", "requestFrom", "requestCall", "requestQuestion", "activityFrom", "hookAt",
-           "panePid", "endedRun", "integrating")
+           "panePid", "endedRun", "integrating", "deletingBranch")
 
 
 def outgoing(result):
@@ -11355,7 +11379,8 @@ TASK_ACTIONS = {
                                                     request.get("offers"),
                                                     text(request.get("deleteBranch")),
                                                     text(request.get("branchMergedHead")),
-                                                    text(request.get("deleteBranchAt"))),
+                                                    text(request.get("deleteBranchAt")),
+                                                    request.get("deleteBranch") is False),
     "update": lambda store, task, request: update(store, task),
     "take-offer": lambda store, task, request: take_offer(store, task, text(request.get("offer"))),
     "shown": lambda store, task, request: fetch_shown(store, task),
@@ -11475,9 +11500,13 @@ def answer(request):
             if other:
                 with store.locked():
                     task = store.read_to_act_on(request["id"])
+                    # As below, before the wait on the forge.
+                    if task["status"] == "retired":
+                        raise RoostError("Task is retired")
+                    require_not_removing(store, task, action)
                 with store.timed(task, "forge"):
                     merged_head = merged_branch_head(task, other)
-            request = dict(request, deleteBranch=other, branchMergedHead=merged_head)
+            request = dict(request, branchMergedHead=merged_head)
         with store.locked():
             if action == "list":
                 result = list_tasks(store, request)

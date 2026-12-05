@@ -71,7 +71,7 @@ doesn't: interleavings, and the moments between a read and the act on it.
 python3 test/formal/check.py task_on_host
 ```
 
-About four minutes, thirty-six runs. Six must pass: `TaskOnHost.cfg`, and the
+About four minutes, thirty-seven runs. Six must pass: `TaskOnHost.cfg`, and the
 model again at other bounds, as the runner takes one passing config per
 model and all of it at once takes too long. `TaskOnHostRetarget.cfg` has a
 retarget and a fork's start, `TaskOnHostRetargetWork.cfg` those with work
@@ -115,7 +115,7 @@ none of what this table names is theirs.
 | none: `test/formal/git_work` | `keep_before_removing`, `reflog_only`, `ignored_to_keep`, `prune_kept`, `drop_kept` (also in `discard`), `gone_head_log`, `kept_target`, `submodules_in`, `kept_locked`, `keep_found`, and `safe_to_delete` passing over `refs/roost/`, called in `retire` after `stop` for a missing worktree, else by `remove_worktrees` after the teardown command, without the registry lock |
 | `RemoveBegin` … `RemoveEnd` | `remove_worktrees`, `holding_worktree`, `remove_agent_worktrees`, `agent_worktree_seen`, `run_teardown`, `trash_worktree`, `finish_trashed` (in `put_back_removed`), and `unlock_unmade` in `discard` just before |
 | `DeleteBranch`, `RemoveRecord` | `delete_branch`, `Store.remove` |
-| `DeleteFeat`, and `Start`'s check of `feat` | `delete_merged_branch`, and `require_branch_may_go` in `discard`, with `deleteBranch`, `deleteBranchAt` and the head `merged_branch_head` found, which `Ask` sends as `feat` and `featSeen` |
+| `DeleteFeat`, and `Start`'s check of `feat` | `delete_merged_branch`, and `require_branch_may_go` in `discard`, with `deleteBranch`, `deleteBranchAt` and the head `merged_branch_head` found, which `Ask` sends as `feat` and `featSeen`; `featYes` is the record's `deletingBranch`, saved as the discard passes its checks (`NewYes`), which a request saying nothing of feat (`unasked`, as a retry once the worktree has gone) deletes by, which `deleteBranch` false (`featNo`) forgets, and which a feat moved since forgets too |
 | `CommitsFeat`, `ForgeMerges` | anyone committing on the branch the task's worktree went to, as the teardown command may, and its pull request merging, which the forge keeps |
 | `AsMade`, `Ahead`, `Losses`, `Going` | `is_as_made`, `made_since`, `agent_work`, `discard_losses`, `branches_going` |
 | `Hook`, `AgentMakesX`, `AgentEntersX` | `update_hook`, `agent_worktree`, `ClaudeAgent.made_worktree`, `worktree.baseRef` in `claude_hook_settings` |
@@ -279,7 +279,7 @@ as you like.
 `TaskOnHostMergedBranch.cfg`: two units of work, two requests, one crash,
 and feat, the branch the task's worktree went to, which anyone may commit
 on and whose pull request may merge at any moment, with you saying yes or
-no to deleting it, and stopping and resuming the task (36 million states,
+no to deleting it, and stopping and resuming the task (51 million states,
 about two minutes). `TaskOnHostRetarget.cfg`: two requests and one crash, no
 work but the commit a fork starts with, and one retarget, to `main`, your
 branch or the branch of the agent's worktree. `TaskOnHostRetargetWork.cfg`:
@@ -399,7 +399,7 @@ you can resume a task: `TaskOnHost.resume-while-removing.cfg` and its
 the worktree, as `require_not_removing` refuses. It then offers a task that
 goes with the record, or writes a file a discard never counted.
 
-Two break the guards of deleting feat with the task, the branch its
+Three break the guards of deleting feat with the task, the branch its
 worktree went to, on your yes once a pull request merged all of it:
 
 - `TaskOnHost.feat-no-cas.cfg`: feat deleted wherever it is, not only
@@ -407,6 +407,8 @@ worktree went to, on your yes once a pull request merged all of it:
   worktree goes, as by the teardown command, which runs without the
   registry lock, goes with it, which the dry run never counted.
 - `TaskOnHost.feat-unasked.cfg`: feat deleted whatever you said.
+- `TaskOnHost.feat-no-ignored.cfg`: your no, after a discard you said yes
+  to was cut short, leaves that yes in the record, and feat goes.
 
 And five break the guards of a worktree its run makes:
 
