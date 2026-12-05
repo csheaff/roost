@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A task created from an agent's offer keeps the name of the task that
+  offered it, and its panel goes on saying "Started from NAME, a task Roost
+  no longer has" once that task is retired, discarded or forgotten. It
+  said only "a task Roost no longer has". Nothing to do when upgrading;
+  tasks created before it still say that.
+
 - In a checkout with a remote named `upstream` beside `origin`, Roost
   finds and opens pull requests, and lists issues, on origin's repository,
   where it pushes. gh preferred upstream's, so a task's pull request went
