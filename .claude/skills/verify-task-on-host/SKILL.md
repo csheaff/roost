@@ -190,8 +190,13 @@ task whose record isn't saved yet, and trashes one it sets aside under an
 ID no record has. No request finds that task, so no step here meets it:
 it is creation, which `test/formal/worktree_made_ahead` has.
 
-Last confirmed against the code at commit `c1616b6`, which is `SYNC` in
-`covered.py`. Read against the model since `951ce59`, where it was
+Last confirmed against the code at commit `863435d`, which is `SYNC` in
+`covered.py`. Since `c1616b6`, it took in deleting the branch the task's
+worktree went to (`require_branch_may_go`, `delete_merged_branch`, the
+record's `deletingBranch`), with steps of its own behind "merged branch";
+the other changes to `answer` (the `read` action) and `make_task` (where an
+offer's task starts) touch nothing the table names. Read against the model
+since `951ce59`, where it was
 confirmed before: `stop` ending what its agent and shell left running
 (`end_left_running`), `remove_worktrees` checking a worktree with
 submodules again last before `--force`, and `discard` counting its losses

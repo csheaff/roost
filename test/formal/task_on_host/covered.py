@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 # The commit at which the models were last confirmed to describe the code.
-SYNC = "c1616b6"
+SYNC = "863435d"
 
 ROOT = Path(__file__).resolve().parents[3]
 # Top-level functions only: `Store.remove`, `Store.read_to_act_on` and
