@@ -277,7 +277,9 @@ own status is as it would be without it.
   like any other, with one more button, **Dismiss offer**; cancelling it
   leaves the offer waiting, and asks first only if you changed the brief.
   The task you create shows under the one that offered it, each task's
-  panel names the other, and you stay where you were.
+  panel names the other, and you stay where you were. Once the task that
+  offered it is retired, discarded or forgotten, its panel still names
+  that task, as a task Roost no longer has.
 - `e` on it, or **Do it here** from its right-click menu, sends that agent
   `Do this task here: “TITLE”`, as `e` sends a prompt, and the offer no
   longer waits. The agent wrote the brief, so the title is enough.

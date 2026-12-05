@@ -3923,7 +3923,7 @@ registry lock.
 | `name`, `task`, `renamedAt` | `rename` | yes |
 | `setupComplete`, `copyComplete`, `submodulesComplete`, `allSubmodules`, `worktreeComplete` | `runner`, `make_worktree` | yes, fresh read each |
 | `offers`, `offersAt` | `propose_task`, `take_offer`, `make_task` and `list_tasks` (the parent's, through `take_offer`) | yes |
-| `mayOffer`, `parent`, `offer` | `make_task` | yes; never changed |
+| `mayOffer`, `parent`, `parentName`, `offer` | `make_task` | yes; never changed |
 | `conversation`, `remoteControl`, `forkSession`, `forkedFrom`, `attempt` | `make_task` | yes; never changed |
 | `baseRef`, `baseCommit`, `integrationBranch`, `integrationRef`, `retargetedAt` | `make_task`, `retarget` | yes |
 | `startCommit` | `make_task`; `retarget`, for a record without one | yes |

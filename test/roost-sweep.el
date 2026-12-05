@@ -278,7 +278,8 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (shown (id . "1b2c3d4e") (name . "what changed") (kind . "html") (at . "2026-10-03T19:58:00+00:00")))
     ;; Offered by the agent of the state named, and started by you.
     ("started from another task" (status . "running") (live . t) (parentState . "offers a task"))
-    ("started from a task since retired" (status . "ready") (live . t) (parent . "ffffffffffffffff"))
+    ("started from a task since retired" (status . "ready") (live . t) (parent . "ffffffffffffffff")
+     (parentName . "Write the parser"))
     ;; Two of the three tasks a draft made from one prompt: both change
     ;; ledger.py, and each a file the other leaves alone.  The third is finished.
     ("first attempt" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 1)
