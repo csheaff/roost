@@ -9446,6 +9446,62 @@ NewTaskDraft.what-misses-a-field.cfg."
        (should (equal (reverse actions) '("stop" "forget")))
        (should-not (roost-tasks))))))
 
+;; Retiring a task left a window you opened in its tmux session, with a
+;; shell in the worktree that went, where no view of Roost showed it (#308).
+(ert-deftest roost-finishing-a-task-offers-to-close-what-else-is-in-its-session ()
+  (roost-test--isolated
+   (let* ((others '(((pane . "%7") (window . 1) (command . "bash"))
+                    ((pane . "%9") (window . 2))))
+          (task (roost--cache-task "dev" (append `((ahead . 0) (dirty) (sessionOthers ,@others))
+                                                 (roost-test--task nil "ready"))))
+          (close t) questions acted)
+     (cl-letf (((symbol-function 'y-or-n-p)
+                (lambda (prompt) (push prompt questions) (or (not (string-search "Close" prompt)) close)))
+               ((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt questions) t))
+               ((symbol-function 'roost--request-wait)
+                (lambda (&rest _) '((discard (commits . 0) (changes . 0) (commit . "abc123")))))
+               ((symbol-function 'roost--act)
+                (lambda (task action parameters &optional callback &rest _)
+                  (push (cons action parameters) acted)
+                  ;; Forgetting a running agent stops it first.
+                  (when (equal action "stop") (funcall callback task)))))
+       (dolist (command (list #'roost-retire #'roost-merge-retire #'roost-forget #'roost-discard))
+         (setq questions nil acted nil close t)
+         (funcall command task)
+         ;; Named, once you have said to finish it, and closed when you say so.
+         (should (equal (car questions)
+                        (concat "fix auth's tmux session also holds bash in window 1 and a pane in window 2, "
+                                "which would stay.  Close them too? ")))
+         (should (= (length questions) 2))
+         (should (equal (alist-get 'closeOthers (cdar acted)) ["%7" "%9"]))
+         ;; Left as it is when you don't.
+         (setq questions nil acted nil close nil)
+         (funcall command task)
+         (should (= (length questions) 2))
+         (should (car acted))
+         (should-not (assq 'closeOthers (cdar acted)))
+         ;; Nor asked when you don't finish it.
+         (setq questions nil acted nil)
+         (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt questions) nil))
+                   ((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt questions) nil)))
+           (funcall command task))
+         (should (= (length questions) 1))
+         (should-not acted))
+       ;; One alone, and with nothing else there, nothing more is asked.
+       (setq task (roost--cache-task "dev" (append '((sessionOthers ((pane . "%7") (window . 1) (command . "zsh"))))
+                                                   task)))
+       (setq questions nil)
+       (roost-retire task)
+       (should (string-search "holds zsh in window 1, which would stay.  Close it too? " (car questions)))
+       ;; Other replies say nothing of it, and Roost keeps what its list said.
+       (roost--cache-task "dev" (assq-delete-all 'sessionOthers (copy-alist task)))
+       (should (roost--field (gethash (roost--key task) roost--tasks) 'sessionOthers))
+       (setq task (roost--cache-task "dev" (append '((sessionOthers)) task)))
+       (setq questions nil acted nil)
+       (roost-retire task)
+       (should (= (length questions) 1))
+       (should-not (assq 'closeOthers (cdar acted)))))))
+
 (ert-deftest roost-forget-removes-the-task-and-reports-what-remains ()
   (roost-test--isolated
    (let ((task (roost--cache-task "dev" (roost-test--task nil "stopped"))) messages)

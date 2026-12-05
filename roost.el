@@ -1579,10 +1579,11 @@ A reply to create read before then can come after.")
     ;; Quiet polls skip Git and the latest reply; keep the last full refresh's.
     ;; Not what GitHub said of a pull request since recorded otherwise, as
     ;; by another Emacs: closed, or another in its place.
-    ;; Nor whether Git was cut short making its worktree, which a listing alone says.
+    ;; Nor whether Git was cut short making its worktree, nor what else is
+    ;; in its tmux session, which a listing alone says.
     (dolist (field '(diff dirty files size ahead behind worktreeMissing worktreeBranch worktreeHead worktreePr
                             prStatus unpushed lastMessage gitStamp agentWork merging landed conflicts sinceLooked
-                            branchTip worktreeCutShort))
+                            branchTip worktreeCutShort sessionOthers))
       (unless (or (assoc field task)
                   (and (eq field 'prStatus)
                        (not (equal (roost--field task 'pr) (roost--field old 'pr)))))
@@ -9390,7 +9391,8 @@ won't retire, offer to discard it, which keeps that branch.  So too for
 one whose worktree Git was cut short making, as when its host restarts,
 as Roost can't tell that only Git wrote there.  An agent
 that reports work left in the background is stopped first, once you say
-so: its work runs in the worktree this removes."
+so: its work runs in the worktree this removes.  What else you opened
+in its tmux session stays, unless you say to close it too."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9430,8 +9432,9 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
                                               name))
                         ;; Its host's refusal says so before a listing has.
                         (roost-discard (append '((worktreeCutShort . t) (worktreeComplete)) task)))))
+         (close nil)
          (retire (lambda (task)
-                   (roost--act task "retire" (list (roost--offers-named named))
+                   (roost--act task "retire" (cons (roost--offers-named named) close)
                                (lambda (retired)
                                  (roost--retired-workspace retired)
                                  (roost--kill-worktree-buffers retired)
@@ -9464,6 +9467,7 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
      ((y-or-n-p (concat (roost--offers-sentence named)
                         (format "Retire %s, %sremoving its worktree and branch (nothing in them would be lost)? "
                                 name (if background "stopping its agent and " ""))))
+      (setq close (roost--close-others task))
       (if background
           ;; The host retires only a task whose agent has stopped, as
           ;; `roost-forget' finds too; the reply carries it stopped.
@@ -9475,7 +9479,9 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
   "Merge TASK's committed work into its recorded integration branch and retire.
 Dirty worktrees are refused; review and commit in Magit first.  The work
 comes in as one squashed commit, or a merge commit; see `roost-merge-style'.
-A branch that moved while you were asked isn't merged: you look again."
+A branch that moved while you were asked isn't merged: you look again.
+What else you opened in its tmux session stays, unless you say to close
+it too."
   (interactive)
   (setq task (roost--choose task))
   (roost--refuse-conversation task "has no project to merge into")
@@ -9505,7 +9511,8 @@ A branch that moved while you were asked isn't merged: you look again."
                                        ;; agent can commit before you answer.
                                        (when-let* ((tip (roost--field task 'branchTip)))
                                          (list (cons 'expect tip)))
-                                       (list (roost--offers-named named)))
+                                       (list (roost--offers-named named))
+                                       (roost--close-others task))
                   (lambda (merged)
                     (roost--retired-workspace merged)
                     (roost--kill-worktree-buffers merged)
@@ -9538,7 +9545,8 @@ A branch that moved while you were asked isn't merged: you look again."
   "Drop TASK from Roost, leaving its worktree and branch as they are.
 The way out for a task Roost can no longer retire, such as one whose
 repository moved; `roost-retire' finishes a task, or discards it.  A
-running agent is stopped first."
+running agent is stopped first.  What else you opened in its tmux
+session stays, unless you say to close it too."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9547,8 +9555,9 @@ running agent is stopped first."
          ;; Its offers, read once: the question names them, and its host is
          ;; told which, as its agent may offer another while you read.
          (named (roost--offers task))
+         (close nil)
          (forget (lambda (&rest _)
-                   (roost--act task "forget" (list (roost--offers-named named))
+                   (roost--act task "forget" (cons (roost--offers-named named) close)
                                (lambda (forgotten)
                                  (roost--retired-workspace forgotten)
                                  (when-let* ((left (roost--field forgotten 'leftBehind)))
@@ -9560,6 +9569,7 @@ running agent is stopped first."
                                            "Stop %s's agent and forget the task, leaving its worktree and branch as they are? "
                                          "Forget %s, leaving its worktree and branch as they are? ")
                                        name)))
+      (setq close (roost--close-others task))
       (if running
           (roost--act task "stop" nil forget)
         (funcall forget)))))
@@ -9572,7 +9582,9 @@ submodules no remote has and files not committed, here and in worktrees
 its agent made, which go too; to
 lose any, you type the task's name.  A task that holds more by the time
 you answer isn't discarded, and asking again says what.  For an
-experiment you don't want; finished work is merged or retired instead."
+experiment you don't want; finished work is merged or retired instead.
+What else you opened in its tmux session stays, unless you say to close
+it too."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9626,11 +9638,12 @@ experiment you don't want; finished work is merged or retired instead."
                                  (format "Discard %s, %sdeleting its worktree and branch (nothing in them would be lost)? "
                                          label (if (roost--agent-running-p task) "stopping its agent and " ""))))))
         (message "%s was not discarded" name)
-      (roost--act task "discard" (list (cons 'expect (alist-get 'commit told))
-                                       ;; Its host counts again, as its agent may
-                                       ;; have gone on working while you read.
-                                       (cons 'told (assq-delete-all 'commit (copy-alist told)))
-                                       (roost--offers-named named))
+      (roost--act task "discard" (append (list (cons 'expect (alist-get 'commit told))
+                                               ;; Its host counts again, as its agent may
+                                               ;; have gone on working while you read.
+                                               (cons 'told (assq-delete-all 'commit (copy-alist told)))
+                                               (roost--offers-named named))
+                                         (roost--close-others task))
                   (lambda (discarded)
                     (roost--retired-workspace discarded)
                     (roost--kill-worktree-buffers discarded)
@@ -14006,6 +14019,29 @@ the task holds another, which its agent offered while you read, and
 which would go with the task unseen.  A vector, as an empty list would
 say nothing, and its host would then check nothing."
   (cons 'offers (vconcat (mapcar (lambda (offer) (alist-get 'id offer)) offers))))
+
+(defun roost--close-others (task)
+  "Ask whether to close what else is in TASK's tmux session as it finishes.
+That is what its host last listed there besides its agent and its
+shell, which finishing the task leaves, and the session with it: a
+window you opened there, whose shell is in the worktree that goes.
+Asked once you have said to finish it, of TASK as Roost lists it now.
+What the request to finish it says of them, closed only when you say
+so, or nil.  Its host closes only those named, if they are still there."
+  (let* ((listed (gethash (roost--key task) roost--tasks))
+         (others (and listed (roost--field listed 'sessionOthers))))
+    (when (and others
+               (y-or-n-p
+                (format "%s's tmux session also holds %s, which would stay.  Close %s too? "
+                        (roost--field listed 'name)
+                        (roost--names
+                         (mapcar (lambda (other)
+                                   (format "%s in window %s"
+                                           (or (alist-get 'command other) "a pane")
+                                           (alist-get 'window other)))
+                                 others))
+                        (if (cdr others) "them" "it"))))
+      (list (cons 'closeOthers (vconcat (mapcar (lambda (other) (alist-get 'pane other)) others)))))))
 
 (defun roost--finish-refused (task err)
   "Say ERR, with which TASK's host refused to finish it.
