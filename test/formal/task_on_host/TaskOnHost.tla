@@ -845,13 +845,14 @@ DeleteBranch(r) == req[r].pc = "delete branch" /\ Roost(r,
     /\ UNCHANGED <<tw, twDirty, mainCommits, mine, mineCommits, x, xOn, xDirty, wt, wtCommits,
                    recordVars, agent, wtLock>>)
 
-\* `delete_merged_branch`, under the lock again: feat, when you said to
-\* delete it, while its forge has all of it, checked at the commit it
-\* deletes (`update-ref -d` with the old value).  One moved stays.
+\* `delete_merged_branch`, under the lock again, by a discard alone: feat,
+\* when you said to delete it, while its forge has all of it, checked at
+\* the commit it deletes (`update-ref -d` with the old value).  One moved
+\* stays.
 \* Broken: `feat_no_cas` deletes it wherever it is; `feat_unasked`
 \* whatever you said.
 DeleteFeat(r) == req[r].pc = "delete feat" /\ RoostF(r,
-    /\ IF /\ feat /\ (req[r].feat \/ featYes \/ Break = "feat_unasked")
+    /\ IF /\ feat /\ req[r].kind = "discard" /\ (req[r].feat \/ featYes \/ Break = "feat_unasked")
           /\ (featCommits \subseteq forge \/ Break = "feat_no_cas")
        THEN feat' = FALSE /\ featCommits' = {}
        ELSE UNCHANGED <<feat, featCommits>>
