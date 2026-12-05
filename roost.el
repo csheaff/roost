@@ -9218,7 +9218,7 @@ is headed so, and the task's own, if any, named below it."
                 (format "Merged on %s, but not the commits since." (roost--forge-name pr)))
                (branch
                 (substitute-command-keys
-                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, keeping %s."
+                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, and asks whether to delete %s too."
                          (roost--forge-name pr) branch)))
                (t
                 (substitute-command-keys
@@ -9353,7 +9353,10 @@ a pull request from there merged it all."
         (own (roost--field task 'branch))
         (ahead (roost--field task 'ahead)))
     (concat (funcall key "x") " discards the task"
-            (unless (equal branch "HEAD") (format ", keeping %s" branch))
+            (cond ((equal branch "HEAD") nil)
+                  ;; Which it asks about.
+                  ((roost--worktree-merged-p task) (format ", and asks whether to delete %s too" branch))
+                  (t (format ", keeping %s" branch)))
             (when (and (numberp ahead) (> ahead 0) (roost--action-applies-p task 'roost-merge-retire)
                        (not (roost--worktree-merged-p task)))
               (concat "; to merge its work with " (funcall key "m") " or " (funcall key "P") ", "
@@ -9406,24 +9409,30 @@ so: its work runs in the worktree this removes."
          ;; Waiting it out needn't ever end, so offer to stop it instead.
          (background (equal (roost--field task 'status) "background"))
          (offer (lambda (&optional branch)
-                  (when (y-or-n-p
-                         (if branch
-                             ;; Discarding keeps the branch; m won't merge it.
-                             (format "%s's worktree is on %s, not its branch %s%s.  Discard the task%s? "
-                                     name (roost--branch-label branch) (roost--field task 'branch)
-                                     (if (roost--field task 'dirty)
-                                         (substitute-command-keys
-                                          ", with changes not committed (\\<roost-task-info-mode-map>\\[roost-review] commits them in Magit)")
-                                       "")
-                                     (if (equal branch "HEAD") "" (format ", keeping %s" branch)))
-                           (substitute-command-keys
-                            (format "%s has work not merged into %s (%s).  Discard it? "
-                                    name (or (roost--field task 'integrationBranch) "its branch")
-                                    ;; m merges only committed work.
-                                    (if (roost--field task 'dirty)
-                                        "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit"
-                                      "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it")))))
-                    (roost-discard task))))
+                  (if-let* ((pr (and branch (equal branch (roost--other-branch task))
+                                     (roost--worktree-merged-p task) (roost--worktree-pr task)))
+                            ;; Never one of yours unless you say so.
+                            ((y-or-n-p (format "Delete %s too?  Its pull request %s merged all of it "
+                                               branch (roost--pr-number pr)))))
+                      (roost-discard task branch)
+                    (when (y-or-n-p
+                           (if branch
+                               ;; Discarding keeps the branch; m won't merge it.
+                               (format "%s's worktree is on %s, not its branch %s%s.  Discard the task%s? "
+                                       name (roost--branch-label branch) (roost--field task 'branch)
+                                       (if (roost--field task 'dirty)
+                                           (substitute-command-keys
+                                            ", with changes not committed (\\<roost-task-info-mode-map>\\[roost-review] commits them in Magit)")
+                                         "")
+                                       (if (equal branch "HEAD") "" (format ", keeping %s" branch)))
+                             (substitute-command-keys
+                              (format "%s has work not merged into %s (%s).  Discard it? "
+                                      name (or (roost--field task 'integrationBranch) "its branch")
+                                      ;; m merges only committed work.
+                                      (if (roost--field task 'dirty)
+                                          "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit"
+                                        "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it")))))
+                      (roost-discard task)))))
          (cut-short (lambda ()
                       (when (y-or-n-p (format "Git was cut short making %s's worktree, as when its host restarts, \
 so Roost can't tell that only Git wrote there.  Discard the task? "
@@ -9565,14 +9574,17 @@ running agent is stopped first."
         (funcall forget)))))
 
 ;;;###autoload
-(defun roost-discard (&optional task)
+(defun roost-discard (&optional task branch)
   "Delete TASK's worktree, branch and window, and drop it from Roost.
 First says what would be lost, commits no other branch holds, commits in
 submodules no remote has and files not committed, here and in worktrees
 its agent made, which go too; to
 lose any, you type the task's name.  A task that holds more by the time
 you answer isn't discarded, and asking again says what.  For an
-experiment you don't want; finished work is merged or retired instead."
+experiment you don't want; finished work is merged or retired instead.
+BRANCH, the branch its worktree is on, goes too, as `roost-retire'
+offers once a pull request merged all of it: its host deletes it only
+while that pull request, as its forge says then, still has all of it."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9614,27 +9626,39 @@ experiment you don't want; finished work is merged or retired instead."
          (named (roost--offers task)))
     (if (not (if losses
                  (equal (string-trim
-                         (read-string (format "%sDiscarding %s loses %s%s.  Type its name to discard it: "
+                         (read-string (format "%sDiscarding %s loses %s%s%s.  Type its name to discard it: "
                                               (roost--offers-sentence named)
                                               label (if (cdr losses)
                                                         (concat (string-join (butlast losses) ", ")
                                                                 " and " (car (last losses)))
                                                       (car losses))
-                                              (if (roost--agent-running-p task) ", and stops its agent" ""))))
+                                              (if (roost--agent-running-p task) ", and stops its agent" "")
+                                              (if branch (format ", and deletes %s" branch) ""))))
                         name)
                (y-or-n-p (concat (roost--offers-sentence named)
-                                 (format "Discard %s, %sdeleting its worktree and branch (nothing in them would be lost)? "
-                                         label (if (roost--agent-running-p task) "stopping its agent and " ""))))))
+                                 (format "Discard %s, %sdeleting its worktree and branch%s (nothing in them would be lost)? "
+                                         label (if (roost--agent-running-p task) "stopping its agent and " "")
+                                         (if branch (format ", and %s" branch) ""))))))
         (message "%s was not discarded" name)
-      (roost--act task "discard" (list (cons 'expect (alist-get 'commit told))
-                                       ;; Its host counts again, as its agent may
-                                       ;; have gone on working while you read.
-                                       (cons 'told (assq-delete-all 'commit (copy-alist told)))
-                                       (roost--offers-named named))
+      (roost--act task "discard" (append
+                                  (list (cons 'expect (alist-get 'commit told))
+                                        ;; Its host counts again, as its agent may
+                                        ;; have gone on working while you read.
+                                        (cons 'told (assq-delete-all 'commit (copy-alist told)))
+                                        (roost--offers-named named))
+                                  ;; Where it was as you were asked: one moved since stays.
+                                  (when branch
+                                    (list (cons 'deleteBranch branch)
+                                          (cons 'deleteBranchAt (roost--field task 'worktreeHead)))))
                   (lambda (discarded)
                     (roost--retired-workspace discarded)
                     (roost--kill-worktree-buffers discarded)
-                    (message "Discarded %s" name))
+                    (message "Discarded %s%s" name
+                             (if (and branch
+                                      (not (seq-some (lambda (left) (string-prefix-p (concat "branch " branch ",") left))
+                                                     (append (roost--field discarded 'leftBehind) nil))))
+                                 (format ", and deleted %s" branch)
+                               "")))
                   (lambda (err) (roost--finish-refused task err))))))
 
 (defun roost--kill-worktree-buffers (task)

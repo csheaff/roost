@@ -4,6 +4,15 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- When a task's worktree is on a branch of its agent's, `feat`, and a pull
+  request merged all of it, `x` asks "Delete feat too? Its pull request #12
+  merged all of it". On `y`, its host deletes `feat`, which Git calls
+  unmerged after a squash merge, once it checks that the pull request still
+  has all of it, and its remote-tracking branch once the remote has no
+  `feat`. `x` left it behind every time, for `git branch -D` by hand. On
+  `n`, the task goes and `feat` stays, as before. Nothing to do when
+  upgrading.
+
 - In a checkout with a remote named `upstream` beside `origin`, Roost
   finds and opens pull requests, and lists issues, on origin's repository,
   where it pushes. gh preferred upstream's, so a task's pull request went

@@ -25,7 +25,7 @@ COVERED = {
         "rpc", "answer", "require_not_removing", "retire", "discard", "forget", "require_finished",
         "require_clean", "require_agent_work_kept", "require_nothing_kept", "require_offers_named",
         "check_worktree", "put_back_removed", "finish_trashed", "pending_trash", "untrash",
-        "discard_losses", "cut_short",
+        "discard_losses", "cut_short", "require_branch_may_go",
         # GitMerge, AfterMerge, MergeFailed.
         "integrating", "merging_in", "integration_branch", "merge_task",
         # Checkpoint.
@@ -38,6 +38,8 @@ COVERED = {
         "agent_worktree_seen", "run_teardown", "trash_worktree", "relink_removed", "unlock_unmade",
         # DeleteBranch, RemoveRecord.
         "delete_branch", "unregister_gone",
+        # DeleteFeat.
+        "delete_merged_branch",
         # AsMade, Ahead, Losses, Going.
         "is_as_made", "made_since", "agent_work", "agent_branch",
         # Hook, AgentMakesX, AgentEntersX.

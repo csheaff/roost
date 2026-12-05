@@ -57,7 +57,10 @@ CONSTANTS
                     \*   write in what that left;
                     \* "slow clean-up": Git, hung up by `stop` as it makes the
                     \*   worktree, is still removing what it made when `stop`
-                    \*   kills what the pane left running: a finding's timing
+                    \*   kills what the pane left running: a finding's timing;
+                    \* "merged branch": the task's worktree went to a branch of
+                    \*   its agent's, feat, whose pull request may merge, and
+                    \*   `x` asks whether to delete feat too
     Break          \* "none", or a guard turned off, for a TaskOnHost.<variant>.cfg:
                     \* "retire_force", "branch_no_cas", "no_safe_check",
                     \* "agent_only_went", "no_stamp", "agent_any_branch", "no_recount",
@@ -66,7 +69,8 @@ CONSTANTS
                     \* "fork_any_time", "offer_after_stop", "offers_not_named",
                     \* "offers_named_once", "resume_any_time",
                     \* "cut_short_remade", "cut_short_retired",
-                    \* "cut_short_uncounted", "cut_short_made", "run_no_hold"
+                    \* "cut_short_uncounted", "cut_short_made", "run_no_hold",
+                    \* "feat_no_cas", "feat_unasked"
 
 Req   == 1..MaxRequests
 Kinds == {"retire", "merge", "discard", "forget"}
@@ -132,7 +136,12 @@ VARIABLES
     removedOther, \* Roost removed what isn't the task's own
     retargeted,   \* you changed the branch it merges into
     readPartly,   \* a fork read its worktree as Git was removing it
-    untold        \* a request took an offer made since it was asked
+    untold,       \* a request took an offer made since it was asked
+    \* "merged branch": the branch the task's worktree went to, and the forge.
+    feat,         \* feat exists
+    featCommits,  \* its commits
+    forge         \* the commits of feat's pull requests that merged, which the
+                  \* forge keeps
 
 gitVars    == <<tw, twDirty, tb, tbCommits, mainCommits, mine, mineCommits, x, xOn, xDirty, wt, wtCommits>>
 recordVars == <<rec, status, removing, retiringCommit, noted>>
@@ -140,7 +149,8 @@ ghostVars  == <<next, crashes, lost, xRemovedBy, removedOther>>
 \* What `Also` brings.  Only the steps that say so change these: `Outside`
 \* and `Roost` leave them as they are for every other step.
 alsoVars   == <<src, integ, base, offers, reading, retargeted, readPartly, untold, made, making>>
-vars       == <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, alsoVars>>
+featVars   == <<feat, featCommits, forge>>
+vars       == <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, alsoVars, featVars>>
 
 -----------------------------------------------------------------------------
 (* What Git holds, and what Roost reads of it.                              *)
@@ -152,10 +162,12 @@ Exists == (IF tw # "gone" THEN twDirty ELSE {}) \cup (IF tb THEN tbCommits ELSE 
           \cup mainCommits \cup (IF mine THEN mineCommits ELSE {})
           \cup (IF x # "none" THEN xDirty ELSE {}) \cup (IF wt THEN wtCommits ELSE {})
           \cup (IF src # "gone" THEN {Src} ELSE {})
+          \cup (IF feat THEN featCommits ELSE {}) \cup forge
 
 Committed == (IF tb THEN tbCommits ELSE {}) \cup mainCommits
              \cup (IF mine THEN mineCommits ELSE {}) \cup (IF wt THEN wtCommits ELSE {})
              \cup (IF src # "gone" THEN {Src} ELSE {})
+             \cup (IF feat THEN featCommits ELSE {}) \cup forge
 
 \* A branch by its name here: whether it exists, and its commits.
 There(b) == CASE b = "main" -> TRUE [] b = "mine" -> mine [] b = "wt" -> wt
@@ -216,7 +228,7 @@ CanMergeInto(b) == There(b) /\ ~(b \in {"mine", "wt"} /\ x # "none" /\ xOn = b)
 NoRequest == [kind |-> "none", pc |-> "none", expect |-> {}, told |-> Losses, toldBranch |-> TRUE,
               toldOffers |-> 0, tip |-> {}, into |-> "main", commit |-> {}, hadBranch |-> FALSE,
               hadWorktree |-> FALSE, agents |-> FALSE, refused |-> FALSE, seen |-> <<{}, {}>>,
-              stamped |-> FALSE]
+              stamped |-> FALSE, feat |-> FALSE, featSeen |-> {}]
 
 Init ==
     /\ twDirty = {} /\ tb = TRUE /\ mainCommits = {}
@@ -237,6 +249,7 @@ Init ==
     /\ req = [r \in Req |-> NoRequest]
     /\ next = 1 /\ crashes = 0 /\ lost = {} /\ xRemovedBy = {} /\ removedOther = FALSE
     /\ retargeted = FALSE /\ readPartly = FALSE /\ untold = FALSE
+    /\ feat = ("merged branch" \in Also) /\ featCommits = {} /\ forge = {}
 
 -----------------------------------------------------------------------------
 (* Outside Roost: the agent works until its pane is closed, whatever its    *)
@@ -244,7 +257,7 @@ Init ==
 
 Outside(A) ==
     /\ A
-    /\ UNCHANGED <<recordVars, regLock, wtLock, req, crashes, lost, xRemovedBy, removedOther, alsoVars>>
+    /\ UNCHANGED <<recordVars, regLock, wtLock, req, crashes, lost, xRemovedBy, removedOther, alsoVars, featVars>>
 
 Write(var, more) == next <= MaxWork /\ var' = var \cup {next} /\ next' = next + 1 /\ more
 
@@ -257,7 +270,7 @@ Hook == /\ regLock = 0 /\ rec /\ agent \in {"working", "idle"}
         /\ status' = (IF agent = "working" THEN "active" ELSE "ready")
         /\ status' # status
         /\ UNCHANGED <<gitVars, rec, removing, retiringCommit, noted, agent, regLock, wtLock, req,
-                       ghostVars, alsoVars>>
+                       ghostVars, alsoVars, featVars>>
 
 Working == agent = "working"
 
@@ -277,13 +290,14 @@ AgentMakesX == /\ Working /\ regLock = 0 /\ rec /\ x = "none" /\ ~wt /\ noted = 
     /\ x' = "ours" /\ xOn' = "wt" /\ wt' = TRUE /\ wtCommits' = (IF tb THEN tbCommits ELSE {})
     /\ noted' = "made"
     /\ UNCHANGED <<tw, twDirty, tb, tbCommits, mainCommits, mine, mineCommits, xDirty,
-                   rec, status, removing, retiringCommit, agent, regLock, wtLock, req, ghostVars, alsoVars>>
+                   rec, status, removing, retiringCommit, agent, regLock, wtLock, req, ghostVars, alsoVars,
+                   featVars>>
 
 \* "Entered" one someone else made: a hook's cwd lies in it (`agent_worktree`).
 AgentEntersX == /\ Working /\ regLock = 0 /\ rec /\ x = "other" /\ noted = "none"
     /\ noted' = "went"
     /\ UNCHANGED <<gitVars, rec, status, removing, retiringCommit, agent, regLock, wtLock, req, ghostVars,
-                   alsoVars>>
+                   alsoVars, featVars>>
 
 \* The agent switches x to your branch: `git switch mine` there.
 AgentSwitchesX == Outside(Working /\ x # "none" /\ noted # "none" /\ xOn = "wt" /\ xOn' = "mine"
@@ -332,13 +346,24 @@ YouRemoveX == Outside((ReplaceInWindow \/ ~InWindow)
     /\ xOn' = "wt"
     /\ UNCHANGED <<tw, twDirty, tb, tbCommits, mainCommits, mine, mineCommits, agent, next>>)
 
+\* "merged branch": its agent, or anyone, commits on feat, the branch the
+\* task's worktree went to: as the teardown command may, without the
+\* registry lock, as the worktree goes.  And its pull request merges all
+\* of it, which the forge keeps (`merged_branch_head`).  Commits on feat
+\* are units of their own: what the task's branch has stays apart.
+CommitsFeat == /\ feat /\ next <= MaxWork /\ featCommits' = featCommits \cup {next} /\ next' = next + 1
+    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, req, crashes, lost, xRemovedBy, removedOther,
+                   alsoVars, feat, forge>>
+ForgeMerges == /\ feat /\ ~(featCommits \subseteq forge) /\ forge' = forge \cup featCommits
+    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, alsoVars, feat, featCommits>>
+
 -----------------------------------------------------------------------------
 (* What `Also` brings.                                                      *)
 
 \* The steps no other may name: each says what it leaves as it was.
 Aside(A, unchanged) ==
     /\ A
-    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, made, making>>
+    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, req, ghostVars, made, making, featVars>>
     /\ UNCHANGED unchanged
 
 \* `retarget`, whole under the registry lock: `require_not_removing` refuses
@@ -436,7 +461,7 @@ YouStop ==
     /\ making' = "no"
     /\ UNCHANGED <<twDirty, tb, tbCommits, mainCommits, mine, mineCommits, x, xOn, xDirty, wt, wtCommits,
                    rec, removing, retiringCommit, noted, regLock, wtLock, req, ghostVars,
-                   src, integ, base, offers, reading, retargeted, readPartly, untold, made>>
+                   src, integ, base, offers, reading, retargeted, readPartly, untold, made, featVars>>
 
 \* `resume`, whole under the registry lock: a stopped task's agent starts
 \* again in its worktree, its record "starting", and may work and offer as
@@ -452,7 +477,8 @@ YouResume ==
     /\ Break = "resume_any_time" \/ (wtLock = 0 /\ removing = 0)
     /\ agent = "stopped" /\ (tw = "there" \/ ~made)
     /\ agent' = (IF made THEN "working" ELSE "starting") /\ status' = "active"
-    /\ UNCHANGED <<gitVars, rec, removing, retiringCommit, noted, regLock, wtLock, req, ghostVars, alsoVars>>
+    /\ UNCHANGED <<gitVars, rec, removing, retiringCommit, noted, regLock, wtLock, req, ghostVars, alsoVars,
+                   featVars>>
 
 -----------------------------------------------------------------------------
 (* The task's run as it begins, in its terminal (`runner`): with its       *)
@@ -466,7 +492,7 @@ Run(A) ==
     /\ A
     /\ UNCHANGED <<tb, tbCommits, mainCommits, mine, mineCommits, x, xOn, xDirty, wt, wtCommits,
                    rec, removing, retiringCommit, noted, regLock, wtLock, req, xRemovedBy, removedOther,
-                   src, integ, base, offers, reading, retargeted, readPartly, untold>>
+                   src, integ, base, offers, reading, retargeted, readPartly, untold, featVars>>
 
 \* The run ends, saying why in its pane, and its record says `failed`,
 \* which finishing takes for an agent at rest.
@@ -530,7 +556,7 @@ RunCutShort == agent = "starting" /\ crashes < MaxCrashes /\ Run(
 Poll == /\ regLock = 0 /\ rec /\ agent = "stopped" /\ status = "active"
         /\ status' = "ready"
         /\ UNCHANGED <<gitVars, rec, removing, retiringCommit, noted, agent, regLock, wtLock, req,
-                       ghostVars, alsoVars>>
+                       ghostVars, alsoVars, featVars>>
 
 \* Someone writes in what Git left, or in a worktree whose run ended before
 \* its record said it was made: Git's lock doesn't keep anyone out.  Not
@@ -556,9 +582,14 @@ Ask(r, k) ==
     \* a dry run is refused while a request, a fork, or the run making the
     \* worktree holds it
     /\ k = "discard" => (wtLock = 0 /\ reading # "held" /\ (making = "no" \/ Break = "run_no_hold"))
-    /\ req' = [req EXCEPT ![r] = [NoRequest EXCEPT !.kind = k, !.pc = "start", !.expect = tbCommits,
-                                  !.told = Losses, !.toldBranch = tb, !.toldOffers = offers]]
-    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, ghostVars, alsoVars>>
+    \* `x` asks "Delete feat too?" of a feat a pull request merged all of, as
+    \* Emacs last saw it (`roost--worktree-merged-p`), and you may say yes.
+    \* Broken: `feat_unasked` has the discard delete it whatever you said.
+    /\ \E yes \in (IF k = "discard" /\ feat /\ featCommits \subseteq forge THEN {FALSE, TRUE} ELSE {FALSE}) :
+        req' = [req EXCEPT ![r] = [NoRequest EXCEPT !.kind = k, !.pc = "start", !.expect = tbCommits,
+                                   !.told = Losses, !.toldBranch = tb, !.toldOffers = offers,
+                                   !.feat = yes, !.featSeen = featCommits]]
+    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock, ghostVars, alsoVars, featVars>>
 
 -----------------------------------------------------------------------------
 (* The helper's requests.  Each step is what a request does between two    *)
@@ -571,13 +602,17 @@ Refuse(r)  == req' = [req EXCEPT ![r].pc = "done", ![r].refused = TRUE] /\ regLo
 
 \* Every step of a request goes through here, which notes what it took.
 \* The record's offers go with it (`Store.remove`).
-Roost(r, A) ==
+\* A branch it didn't make, feat, goes only on your yes.
+RoostF(r, A) ==
     /\ A
     /\ UNCHANGED <<next, crashes, src, integ, base, offers, reading, retargeted, readPartly, made, making>>
     /\ lost' = lost \cup {<<u, r, IF u \in Committed THEN "commit" ELSE "file">> : u \in Exists \ Exists'}
     /\ xRemovedBy' = IF x # "none" /\ x' = "none" THEN xRemovedBy \cup {r} ELSE xRemovedBy
-    /\ removedOther' = (removedOther \/ (x = "other" /\ x' = "none") \/ (mine /\ ~mine'))
+    /\ removedOther' = (removedOther \/ (x = "other" /\ x' = "none") \/ (mine /\ ~mine')
+                        \/ (feat /\ ~feat' /\ ~req[r].feat))
     /\ untold' = (untold \/ (rec /\ ~rec' /\ offers > req[r].toldOffers))
+
+Roost(r, A) == RoostF(r, A /\ UNCHANGED featVars)
 
 \* `put_back_removed`: a removal cut short took only tracked files, which
 \* Git checks out again.
@@ -658,6 +693,10 @@ Start(r) == req[r].pc = "start" /\ regLock = 0 /\ Roost(r,
                           /\ now.changes <= req[r].told.changes
                           /\ now.x <= req[r].told.x
                      /\ Named(r)
+                     \* `require_branch_may_go`: feat where you were asked, and
+                     \* its forge, asked again, has all of it.  Gone passes.
+                     /\ (req[r].feat /\ feat) =>
+                          featCommits = req[r].featSeen /\ featCommits \subseteq forge
           IN /\ tw' = PutBack
              /\ IF ~ok
                 THEN Refuse(r) /\ UNCHANGED <<agent, status>>
@@ -781,12 +820,26 @@ RemoveEnd(r) == req[r].pc = "remove end" /\ regLock = 0 /\ Roost(r,
 \* and only while it is at the commit verified (`update-ref -d` with the old
 \* value).  Broken: `branch_no_cas` deletes it wherever it is.
 DeleteBranch(r) == req[r].pc = "delete branch" /\ Roost(r,
-    /\ CASE ~req[r].hadBranch \/ ~tb -> Go(r, "remove record") /\ UNCHANGED <<tb, tbCommits, regLock>>
+    /\ CASE ~req[r].hadBranch \/ ~tb -> Go(r, "delete feat") /\ UNCHANGED <<tb, tbCommits, regLock>>
        []   tw = "gone" /\ (tbCommits = req[r].commit \/ Break = "branch_no_cas") ->
-                tb' = FALSE /\ tbCommits' = {} /\ Go(r, "remove record") /\ UNCHANGED regLock
+                tb' = FALSE /\ tbCommits' = {} /\ Go(r, "delete feat") /\ UNCHANGED regLock
        []   OTHER -> Refuse(r) /\ UNCHANGED <<tb, tbCommits>>
     /\ UNCHANGED <<tw, twDirty, mainCommits, mine, mineCommits, x, xOn, xDirty, wt, wtCommits,
                    recordVars, agent, wtLock>>)
+
+\* `delete_merged_branch`, under the lock again: feat, when you said to
+\* delete it, while its forge has all of it, checked at the commit it
+\* deletes (`update-ref -d` with the old value).  One moved stays.
+\* Broken: `feat_no_cas` deletes it wherever it is; `feat_unasked`
+\* whatever you said.
+DeleteFeat(r) == req[r].pc = "delete feat" /\ RoostF(r,
+    /\ IF /\ feat /\ (req[r].feat \/ Break = "feat_unasked")
+          /\ (featCommits \subseteq forge \/ Break = "feat_no_cas")
+       THEN feat' = FALSE /\ featCommits' = {}
+       ELSE UNCHANGED <<feat, featCommits>>
+    /\ UNCHANGED forge
+    /\ Go(r, "remove record")
+    /\ UNCHANGED <<gitVars, recordVars, agent, regLock, wtLock>>)
 
 \* Step 11, `Store.remove`, and the reply.
 RemoveRecord(r) == req[r].pc = "remove record" /\ Roost(r,
@@ -801,11 +854,11 @@ Crash(r) ==
     /\ regLock' = (IF regLock = r THEN 0 ELSE regLock)
     /\ wtLock' = (IF wtLock = r THEN 0 ELSE wtLock)
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<gitVars, recordVars, agent, next, lost, xRemovedBy, removedOther, alsoVars>>
+    /\ UNCHANGED <<gitVars, recordVars, agent, next, lost, xRemovedBy, removedOther, alsoVars, featVars>>
 
 Request(r) == \/ Start(r) \/ GitMerge(r) \/ AfterMerge(r) \/ MergeFailed(r) \/ Checkpoint(r) \/ Stop(r)
               \/ RemoveBegin(r) \/ RemoveAgents(r) \/ RemoveAgentsGo(r) \/ RemoveWorktree(r) \/ WorktreeGoing(r)
-              \/ RemoveEnd(r) \/ DeleteBranch(r) \/ RemoveRecord(r) \/ Crash(r)
+              \/ RemoveEnd(r) \/ DeleteBranch(r) \/ DeleteFeat(r) \/ RemoveRecord(r) \/ Crash(r)
 
 \* Every request has ended, and nothing else need happen.
 Finished == \A r \in Req : req[r].pc \in {"none", "done", "dead"}
@@ -817,6 +870,7 @@ Next ==
     \/ \E b \in Targets : YouRetarget(b)
     \/ SourceBegins \/ SourceEnds \/ ForkBegins \/ ForkReads \/ AgentOffers \/ YouStop \/ YouResume
     \/ RunHolds \/ RunLooks \/ RunGitDone \/ RunSaves \/ RunCutShort \/ Poll \/ SomeoneWrites
+    \/ CommitsFeat \/ ForgeMerges
     \/ \E r \in Req, k \in Kinds : Ask(r, k)
     \/ \E r \in Req : Request(r)
     \/ Finished /\ UNCHANGED vars
