@@ -9508,6 +9508,94 @@ NewTaskDraft.what-misses-a-field.cfg."
        (should (equal (reverse actions) '("stop" "forget")))
        (should-not (roost-tasks))))))
 
+;; Retiring a task left a window you opened in its tmux session, with a
+;; shell in the worktree that went, where no view of Roost showed it (#308).
+(ert-deftest roost-finishing-a-task-offers-to-close-what-else-is-in-its-session ()
+  (roost-test--isolated
+   (let* ((others '(((pane . "%7") (window . 1) (command . "bash") (pid . 70))
+                    ((pane . "%9") (window . 2) (pid . 90))))
+          (task (roost--cache-task "dev" (append `((ahead . 0) (dirty) (sessionOthers ,@others))
+                                                 (roost-test--task nil "ready"))))
+          (close t) questions acted)
+     (cl-letf (((symbol-function 'y-or-n-p)
+                (lambda (prompt) (push prompt questions) (or (not (string-search "Close" prompt)) close)))
+               ((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt questions) t))
+               ((symbol-function 'roost--request-wait)
+                (lambda (&rest _) '((discard (commits . 0) (changes . 0) (commit . "abc123")))))
+               ((symbol-function 'roost--act)
+                (lambda (task action parameters &optional callback &rest _)
+                  (push (cons action parameters) acted)
+                  ;; Forgetting a running agent stops it first.
+                  (when (equal action "stop") (funcall callback task)))))
+       (dolist (command (list #'roost-retire #'roost-merge-retire #'roost-forget #'roost-discard))
+         (setq questions nil acted nil close t)
+         (funcall command task)
+         ;; Named, once you have said to finish it, and closed when you say so.
+         (should (equal (car questions)
+                        (concat "fix auth's tmux session also holds bash in window 1 and a pane in window 2, "
+                                "which would stay.  Close them too? ")))
+         (should (= (length questions) 2))
+         (should (equal (alist-get 'closeOthers (cdar acted))
+                         [((pane . "%7") (pid . 70)) ((pane . "%9") (pid . 90))]))
+         ;; Left as it is when you don't.
+         (setq questions nil acted nil close nil)
+         (funcall command task)
+         (should (= (length questions) 2))
+         (should (car acted))
+         (should-not (assq 'closeOthers (cdar acted)))
+         ;; Nor asked when you don't finish it.
+         (setq questions nil acted nil)
+         (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt questions) nil))
+                   ((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt questions) nil)))
+           (funcall command task))
+         (should (= (length questions) 1))
+         (should-not acted))
+       ;; Retiring refused for work its host found, the discard it offers
+       ;; goes by what you said, and doesn't ask again.
+       (setq questions nil acted nil close t)
+       (cl-letf (((symbol-function 'roost--act)
+                  (lambda (task action parameters &optional _callback failure &rest _)
+                    (push (cons action parameters) acted)
+                    (when (equal action "retire")
+                      (funcall failure "Task branch has unmerged commits; merge it (m) first")
+                      (should (equal (roost--field task 'name) "fix auth")))))
+                 ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed ask) (funcall ask))))
+         (roost-retire task))
+       (should (= (seq-count (lambda (question) (string-search "Close" question)) questions) 1))
+       (should (equal (mapcar #'car acted) '("discard" "retire")))
+       (should (equal (alist-get 'closeOthers (cdar acted))
+                         [((pane . "%7") (pid . 70)) ((pane . "%9") (pid . 90))]))
+       ;; One alone, and with nothing else there, nothing more is asked.
+       (setq task (roost--cache-task "dev" (append '((sessionOthers ((pane . "%7") (window . 1) (command . "zsh"))))
+                                                   task)))
+       (setq questions nil)
+       (roost-retire task)
+       (should (string-search "holds zsh in window 1, which would stay.  Close it too? " (car questions)))
+       ;; Other replies say nothing of it, and Roost keeps what its list said.
+       (roost--cache-task "dev" (assq-delete-all 'sessionOthers (copy-alist task)))
+       (should (roost--field (gethash (roost--key task) roost--tasks) 'sessionOthers))
+       (setq task (roost--cache-task "dev" (append '((sessionOthers)) task)))
+       (setq questions nil acted nil)
+       (roost-retire task)
+       (should (= (length questions) 1))
+       (should-not (assq 'closeOthers (cdar acted)))))))
+
+;; A listing read before a newer reply, which arrives after it, still
+;; says what else is in the task's session, as it alone does.
+(ert-deftest roost-a-late-listing-still-says-what-else-is-in-the-session ()
+  (roost-test--isolated
+   (let* ((task (roost--cache-task "dev" (append '((updatedAt . "2026-12-05T10:00:02Z"))
+                                                 (roost-test--task "1111111111111111" "running"))))
+          (listed (lambda (others)
+                    (roost--cache-task "dev" (append `((updatedAt . "2026-12-05T10:00:01Z")
+                                                       (sessionOthers ,@others))
+                                                     (assq-delete-all 'updatedAt (copy-alist task))))
+                    (roost--field (gethash (roost--key task) roost--tasks) 'sessionOthers))))
+     (should (equal (funcall listed '(((pane . "%7") (window . 1) (pid . 70))))
+                    '(((pane . "%7") (window . 1) (pid . 70)))))
+     ;; And when it says nothing is there now, nothing is.
+     (should-not (funcall listed nil)))))
+
 (ert-deftest roost-forget-removes-the-task-and-reports-what-remains ()
   (roost-test--isolated
    (let ((task (roost--cache-task "dev" (roost-test--task nil "stopped"))) messages)
@@ -17299,6 +17387,36 @@ it of the same ID's, or nil for the first."
        (setq roost--buffer-task-key '("dev" "5555555555555555"))
        (roost--render-task-info)
        (should (string-match-p "Started from +a task Roost no longer has" (buffer-string)))))))
+
+;; Issue #307: a task started from an offer goes on naming the task it
+;; came from once that task is gone, where its record keeps the name.
+(ert-deftest roost-a-started-task-names-its-gone-parent ()
+  (roost-test--isolated
+   (let ((roost--current-task nil))
+     (roost--cache-task "dev" (append '((name . "ledger") (repo . "/srv/ledger"))
+                                      (roost-test--task "1111111111111111" "running")))
+     (roost--cache-task "dev" (append '((name . "docs") (repo . "/srv/ledger")
+                                        (parent . "1111111111111111") (parentName . "ledger"))
+                                      (roost-test--task "2222222222222222" "running")))
+     (roost--cache-task "dev" (append '((name . "notes") (repo . "/srv/ledger")
+                                        (parent . "ffffffffffffffff") (parentName . "budget"))
+                                      (roost-test--task "3333333333333333" "running")))
+     ;; From a helper from before it kept the name.
+     (roost--cache-task "dev" (append '((name . "older") (repo . "/srv/ledger")
+                                        (parent . "eeeeeeeeeeeeeeee"))
+                                      (roost-test--task "4444444444444444" "running")))
+     (with-temp-buffer
+       (roost-task-info-mode)
+       (let ((shown (lambda (id)
+                      (setq roost--buffer-task-key (list "dev" id))
+                      (roost--render-task-info)
+                      (buffer-string))))
+         ;; While the parent is here, it is named as Roost has it.
+         (should (string-match-p "Started from +ledger$" (funcall shown "2222222222222222")))
+         (should (string-match-p "Started from +budget, a task Roost no longer has"
+                                 (funcall shown "3333333333333333")))
+         (should (string-match-p "Started from +a task Roost no longer has"
+                                 (funcall shown "4444444444444444"))))))))
 
 (ert-deftest roost-nested-rows-fit-a-narrow-dashboard ()
   ;; The indent gives way before the name and the columns that always show.

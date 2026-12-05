@@ -118,6 +118,9 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (diff . "1 file +12 −3") (ahead . 2) (files . ,(roost-sweep--files '("report.py" . committed))))
     ("seen" (status . "ready") (live . t) (lastMessage . "Done.") (seen . "2026-10-03T20:00:00+00:00")
      (diff . "") (ahead . 0))
+    ;; Finishing it asks whether to close the window you opened beside it.
+    ("with a window of yours in its session" (status . "ready") (live . t) (diff . "") (ahead . 0)
+     (sessionOthers ((pane . "%9") (window . 1) (command . "bash"))))
     ;; In no project of yours: in the helper's own repository.
     ("conversation" (status . "ready") (live . t) (conversation . t)
      (repo . "/home/user/.local/share/roost/conversations") (integrationBranch . "main")
@@ -278,7 +281,8 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (shown (id . "1b2c3d4e") (name . "what changed") (kind . "html") (at . "2026-10-03T19:58:00+00:00")))
     ;; Offered by the agent of the state named, and started by you.
     ("started from another task" (status . "running") (live . t) (parentState . "offers a task"))
-    ("started from a task since retired" (status . "ready") (live . t) (parent . "ffffffffffffffff"))
+    ("started from a task since retired" (status . "ready") (live . t) (parent . "ffffffffffffffff")
+     (parentName . "Write the parser"))
     ;; Two of the three tasks a draft made from one prompt: both change
     ;; ledger.py, and each a file the other leaves alone.  The third is finished.
     ("first attempt" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 1)

@@ -711,6 +711,14 @@ what the trash holds of the task put back at its worktree's path, or kept as
 `.left-…` where something took it (`untrash`), and `Store.remove`, in one hold
 of the registry lock.
 
+Last, for each of them once it has finished, under the registry lock: the panes
+its question asked to close too (`closeOthers`), those that a listing said were in
+the task's own tmux session beside its agent's and shell's (`session_others`), as
+a window you opened there, and that still are, in no other task's
+(`close_others`). Nothing else in the session closes, and with none named, all
+of it stays, and the session with it. A request refused closes none, and a kill
+before this step leaves them, as it would have.
+
 What `stop` ends, the one rule (`left_running`, with `pane_sessions`), read before the panes close:
 - the agent's and the shell's panes' own sessions;
 - the sessions of the commands the agent, or its relay (which leads one of its own), runs: each begun directly by a process of the agent's;
@@ -1402,7 +1410,8 @@ Invariants:
 - I5. Not owned means the agent isn't in that pane: the tag goes where the pane goes.
 - I6. What Roost closes is the agent's pane and the task's shell, where tmux has
   them as it closes them, each with its window if nothing else is in it
-  (`close_panes`): a pane of yours beside them stays.
+  (`close_panes`): a pane of yours beside them stays, unless finishing the task, you said to close it too, of those
+  its question named (`close_others`).
 
 | From | Event | Guard | To | Effect | Code |
 | --- | --- | --- | --- | --- | --- |
@@ -3960,7 +3969,7 @@ registry lock.
 | `name`, `task`, `renamedAt` | `rename` | yes |
 | `setupComplete`, `copyComplete`, `submodulesComplete`, `allSubmodules`, `worktreeComplete` | `runner`, `make_worktree` | yes, fresh read each |
 | `offers`, `offersAt` | `propose_task`, `take_offer`, `make_task` and `list_tasks` (the parent's, through `take_offer`) | yes |
-| `mayOffer`, `parent`, `offer` | `make_task` | yes; never changed |
+| `mayOffer`, `parent`, `parentName`, `offer` | `make_task` | yes; never changed |
 | `conversation`, `remoteControl`, `forkSession`, `forkedFrom`, `attempt` | `make_task` | yes; never changed |
 | `baseRef`, `baseCommit`, `integrationBranch`, `integrationRef`, `retargetedAt` | `make_task`, `retarget` | yes |
 | `startCommit` | `make_task`; `retarget`, for a record without one | yes |

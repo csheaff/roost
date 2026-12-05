@@ -277,7 +277,10 @@ own status is as it would be without it.
   like any other, with one more button, **Dismiss offer**; cancelling it
   leaves the offer waiting, and asks first only if you changed the brief.
   The task you create shows under the one that offered it, each task's
-  panel names the other, and you stay where you were.
+  panel names the other, and you stay where you were. Once the task that
+  offered it is retired, discarded or forgotten, its panel still names
+  that task, by the name it had when you created this one, as a task Roost
+  no longer has.
 - `e` on it, or **Do it here** from its right-click menu, sends that agent
   `Do this task here: “TITLE”`, as `e` sends a prompt, and the offer no
   longer waits. The agent wrote the brief, so the title is enough.
@@ -1365,6 +1368,10 @@ earlier run cannot overwrite a resumed one. The tag goes with the pane, so a
 pane you move in tmux is still the agent's, wherever it is; what you start in
 it with `respawn-pane` is not. Stopping a task closes the agent's pane and its
 shell, and their window if nothing else is in it: a pane of your own stays.
+So does a window you opened in the task's tmux session, and the session
+with it. When you retire, merge, discard or forget the task, Roost names
+what else is there, as "bash in window 1", and asks whether to close it
+too; it closes only what it named, and only if you say yes.
 What the agent or that shell left running, as a server started with `nohup`,
 stops too, so that nothing writes into the worktree as retiring removes it,
 but for a daemon, such as a build tool's server, which other tasks may share.

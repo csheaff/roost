@@ -5214,6 +5214,112 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(self.request("stop", id=task["id"])["ok"])
         self.assertEqual(roost.tmux(self.socket, "has-session", "-t", "=" + task["session"], check=False).returncode, 1)
 
+    def test_finishing_a_task_leaves_what_else_is_in_its_session_unless_you_say(self):
+        def others(task):
+            return next(t for t in self.request("list")["result"] if t["id"] == task["id"])["sessionOthers"]
+
+        def window(task):
+            pane = roost.tmux(self.socket, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", task["session"] + ":",
+                              "sleep 30").stdout.strip()
+            # tmux runs it through a shell, which it names until sleep starts.
+            deadline = time.monotonic() + 10
+            while (roost.tmux(self.socket, "display", "-p", "-t", pane, "#{pane_current_command}").stdout.strip()
+                   != "sleep" and time.monotonic() < deadline):
+                time.sleep(0.05)
+            return pane
+
+        def session_alive(task):
+            return not roost.tmux(self.socket, "has-session", "-t", "=" + task["session"], check=False).returncode
+
+        # Its agent and its shell are the task's own, and say nothing.
+        task = self.create(name="kept")
+        self.request("shell", id=task["id"])
+        self.assertEqual(others(task), [])
+        yours = window(task)
+        said = others(task)
+        self.assertEqual([(other["pane"], other["command"]) for other in said], [(yours, "sleep")])
+        self.assertEqual(said[0]["window"], roost.pane_inventory(self.socket)[yours]["index"])
+        # Said by a listing alone: a reply to anything else would say it as it was.
+        self.assertNotIn("sessionOthers", self.request("seen", id=task["id"])["result"])
+        # Left as it is unless you say so, and the session with it.
+        self.assertTrue(self.request("retire", id=task["id"])["ok"])
+        self.assertIn(yours, roost.pane_inventory(self.socket))
+        self.assertTrue(session_alive(task))
+        # Closed when you do, and the session with it, by each way to
+        # finish a task; one opened since you were asked stays.
+        for action in ("retire", "discard", "forget"):
+            task = self.create(name=action)
+            named = [window(task)]
+            asked = others(task)
+            self.assertEqual([other["pane"] for other in asked], named)
+            parameters = dict(closeOthers=asked)
+            if action == "discard":
+                parameters["expect"] = self.told(task)[0]
+            if action == "forget":
+                self.assertTrue(self.request("stop", id=task["id"])["ok"])
+            self.assertTrue(self.request(action, id=task["id"], **parameters)["ok"])
+            self.assertFalse(session_alive(task), action)
+            task = self.create(name=action + " later")
+            named = [window(task)]
+            asked = others(task)
+            later = window(task)
+            if action == "forget":
+                self.assertTrue(self.request("stop", id=task["id"])["ok"])
+            parameters = dict(closeOthers=asked, **({"expect": self.told(task)[0]} if action == "discard" else {}))
+            self.assertTrue(self.request(action, id=task["id"], **parameters)["ok"])
+            panes = roost.pane_inventory(self.socket)
+            self.assertNotIn(named[0], panes)
+            self.assertIn(later, panes)
+        # Nor is a pane named of another session, or another task's, closed.
+        def pid(pane):
+            return int(roost.tmux(self.socket, "display", "-p", "-t", pane, "#{pane_pid}").stdout)
+
+        task, other = self.create(name="mine"), self.create(name="another")
+        self.assertTrue(self.request("retire", id=task["id"], closeOthers=[
+            dict(pane=other["paneId"], pid=pid(other["paneId"])), dict(pane=yours, pid=pid(yours))])["ok"])
+        panes = roost.pane_inventory(self.socket)
+        self.assertIn(other["paneId"], panes)
+        self.assertIn(yours, panes)
+        # Nor one whose process isn't the one you were asked about, as a
+        # pane ID tmux, started again, gives another.
+        task = self.create(name="reused")
+        named = window(task)
+        self.assertTrue(self.request("retire", id=task["id"],
+                                     closeOthers=[dict(pane=named, pid=pid(named) + 1)])["ok"])
+        self.assertIn(named, roost.pane_inventory(self.socket))
+        # Nor a window linked into another session too: it goes on there.
+        task = self.create(name="linked")
+        named = window(task)
+        roost.tmux(self.socket, "link-window", "-d", "-s", named, "-t", other["session"] + ":")
+        self.assertEqual(others(task), [])
+        self.assertTrue(self.request("retire", id=task["id"],
+                                     closeOthers=[dict(pane=named, pid=pid(named))])["ok"])
+        self.assertIn(named, roost.pane_inventory(self.socket))
+        # Nor one linked there between one close and the next.
+        task = self.create(name="moved")
+        first, second = window(task), window(task)
+        asked = others(task)
+        original = roost.tmux
+
+        def linking(socket, *args, **kwargs):
+            result = original(socket, *args, **kwargs)
+            if args[:3] == ("kill-pane", "-t", first):
+                original(socket, "link-window", "-d", "-s", second, "-t", other["session"] + ":")
+            return result
+
+        with patch.object(roost, "tmux", linking):
+            roost.close_others(roost.Store(str(self.state)).read(task["id"]), asked)
+        panes = roost.pane_inventory(self.socket)
+        self.assertNotIn(first, panes)
+        self.assertIn(second, panes)
+        # A session the project's tasks shared, as before each had its own,
+        # says nothing of the others there.
+        window(other)
+        record = roost.Store(str(self.state)).read(other["id"])
+        inventory = roost.pane_inventory(self.socket)
+        self.assertEqual(len(roost.session_others(record, inventory, [record])), 1)
+        self.assertEqual(roost.session_others(record, inventory, [record, dict(record, id="0" * 32)]), [])
+
     def test_resuming_and_forgetting_leave_what_you_keep_beside_a_dead_agent(self):
         task = self.create()
         yours = roost.tmux(self.socket, "split-window", "-d", "-P", "-F", "#{pane_id}", "-t", task["paneId"],
@@ -12665,6 +12771,23 @@ console.log(JSON.stringify(seen));
         reply = self.request("create", directory=str(self.repo), name="x", parent="../../etc", socket=self.socket,
                              command=[sys.executable, str(FAKE)])
         self.assertEqual(reply, dict(ok=False, error="Invalid task ID"))
+
+    def test_a_task_from_an_offer_keeps_its_parents_name(self):
+        parent = self.create(name="parent")
+        child = self.started(parent)
+        store = roost.Store(str(self.state))
+        # In its record, so that it still says where it came from once the
+        # parent is gone.
+        self.assertEqual((child["parent"], child["parentName"]), (parent["id"], "parent"))
+        self.assertEqual(store.read(child["id"])["parentName"], "parent")
+        self.wait(child, "ready")
+        # A parent this host has no record of names nothing.
+        reply = self.request("create", directory=str(self.repo), name="orphan", parent="0123456789abcdef",
+                             socket=self.socket, command=[sys.executable, str(FAKE)])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["parent"], "0123456789abcdef")
+        self.assertNotIn("parentName", reply["result"])
+        self.wait(reply["result"], "ready")
 
     def test_a_task_from_an_offer_starts_at_the_upstream_its_branch_lags(self):
         remote = self.root / "remote.git"
