@@ -9690,11 +9690,15 @@ print(json.dumps(dict(data=data)))
         for command, resolved in calls:
             if command[0] in ("pr", "issue"):
                 self.assertEqual(resolved, ["remote.origin.gh-resolved", "base"], command)
-        log.unlink()
-        self.git("config", "remote.upstream.gh-resolved", "base")
-        roost.GitHubForge(None).issues(str(self.repo))
-        [(command, resolved)] = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertIn("remote.upstream.gh-resolved", resolved)
+        # A default you set, on any remote, is left to gh alone.
+        for remote, before in (("upstream", None), ("work", "upstream")):
+            log.unlink()
+            if before:
+                self.git("config", "--unset", "remote.%s.gh-resolved" % before)
+            self.git("config", "remote.%s.gh-resolved" % remote, "base")
+            roost.GitHubForge(None).issues(str(self.repo))
+            [(command, resolved)] = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual(resolved, ["remote.%s.gh-resolved" % remote, "base"])
 
     def test_pr_opens_one_of_its_own_beside_a_forks_of_the_same_branch_name(self):
         self.github()

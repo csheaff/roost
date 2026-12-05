@@ -216,10 +216,11 @@ def gh(cwd, *args, timeout=60, origin=False):
     ORIGIN, in a checkout, gh takes origin's repository as its own, where
     otherwise it would prefer a remote named upstream: as `gh repo
     set-default` would say, but only for this command. A default you set
-    for a remote still wins."""
+    with `gh repo set-default` still wins."""
+    chosen = origin and cwd and read_git(cwd, "config", "--get-regexp", r"^remote\..*\.gh-resolved$").stdout.strip()
     return tool("gh", cwd, args, timeout,
                 "The GitHub CLI (gh) is not installed on this host; install it and run `gh auth login`",
-                env=origin_as_base() if origin else None)
+                env=origin_as_base() if origin and not chosen else None)
 
 
 def origin_as_base():
