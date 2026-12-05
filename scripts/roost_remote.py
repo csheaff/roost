@@ -743,14 +743,14 @@ def close_others(task, named):
     then, as a pane ID tmux started again may name another, in no other
     task's and in no other session, and nothing else, since what Roost
     didn't make it closes only once you say so. The session ends with the
-    last of them."""
+    last of them. Each read again just before it is closed, as you may
+    move or link one into another session meanwhile."""
     session = task.get("session")
     if not isinstance(named, list) or not named or not isinstance(session, str):
         return
-    found = session_panes(task["socket"], session) or {}
     for other in named:
         pane_id = other.get("pane") if isinstance(other, dict) else None
-        pane = found.get(pane_id) if isinstance(pane_id, str) else None
+        pane = (session_panes(task["socket"], session) or {}).get(pane_id) if isinstance(pane_id, str) else None
         if (pane and pane["pid"] is not None and other.get("pid") == pane["pid"] and not pane["linked"]
                 and pane["task"] in ("", task["id"])):
             tmux(task["socket"], "kill-pane", "-t", pane_id, check=False)

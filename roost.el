@@ -1405,7 +1405,7 @@ TASK."
 
 (defconst roost--measured-fields
   '(diff dirty files size ahead behind update worktreeMissing worktreeBranch worktreeHead worktreePr prStatus
-    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip)
+    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip sessionOthers)
   "A task's fields its host measures for each reply, such as Git statistics.
 They are as new as the reply, whatever its `updatedAt': its pull
 request too, which the host records as it finds one on GitHub.")

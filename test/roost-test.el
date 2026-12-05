@@ -9518,6 +9518,22 @@ NewTaskDraft.what-misses-a-field.cfg."
        (should (= (length questions) 1))
        (should-not (assq 'closeOthers (cdar acted)))))))
 
+;; A listing read before a newer reply, which arrives after it, still
+;; says what else is in the task's session, as it alone does.
+(ert-deftest roost-a-late-listing-still-says-what-else-is-in-the-session ()
+  (roost-test--isolated
+   (let* ((task (roost--cache-task "dev" (append '((updatedAt . "2026-12-05T10:00:02Z"))
+                                                 (roost-test--task "1111111111111111" "running"))))
+          (listed (lambda (others)
+                    (roost--cache-task "dev" (append `((updatedAt . "2026-12-05T10:00:01Z")
+                                                       (sessionOthers ,@others))
+                                                     (assq-delete-all 'updatedAt (copy-alist task))))
+                    (roost--field (gethash (roost--key task) roost--tasks) 'sessionOthers))))
+     (should (equal (funcall listed '(((pane . "%7") (window . 1) (pid . 70))))
+                    '(((pane . "%7") (window . 1) (pid . 70)))))
+     ;; And when it says nothing is there now, nothing is.
+     (should-not (funcall listed nil)))))
+
 (ert-deftest roost-forget-removes-the-task-and-reports-what-remains ()
   (roost-test--isolated
    (let ((task (roost--cache-task "dev" (roost-test--task nil "stopped"))) messages)

@@ -5295,6 +5295,23 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(self.request("retire", id=task["id"],
                                      closeOthers=[dict(pane=named, pid=pid(named))])["ok"])
         self.assertIn(named, roost.pane_inventory(self.socket))
+        # Nor one linked there between one close and the next.
+        task = self.create(name="moved")
+        first, second = window(task), window(task)
+        asked = others(task)
+        original = roost.tmux
+
+        def linking(socket, *args, **kwargs):
+            result = original(socket, *args, **kwargs)
+            if args[:3] == ("kill-pane", "-t", first):
+                original(socket, "link-window", "-d", "-s", second, "-t", other["session"] + ":")
+            return result
+
+        with patch.object(roost, "tmux", linking):
+            roost.close_others(roost.Store(str(self.state)).read(task["id"]), asked)
+        panes = roost.pane_inventory(self.socket)
+        self.assertNotIn(first, panes)
+        self.assertIn(second, panes)
         # A session the project's tasks shared, as before each had its own,
         # says nothing of the others there.
         window(other)
