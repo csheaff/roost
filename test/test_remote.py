@@ -5219,8 +5219,14 @@ class Lifecycle(unittest.TestCase):
             return next(t for t in self.request("list")["result"] if t["id"] == task["id"])["sessionOthers"]
 
         def window(task):
-            return roost.tmux(self.socket, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", task["session"] + ":",
+            pane = roost.tmux(self.socket, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", task["session"] + ":",
                               "sleep 30").stdout.strip()
+            # tmux runs it through a shell, which it names until sleep starts.
+            deadline = time.monotonic() + 10
+            while (roost.tmux(self.socket, "display", "-p", "-t", pane, "#{pane_current_command}").stdout.strip()
+                   != "sleep" and time.monotonic() < deadline):
+                time.sleep(0.05)
+            return pane
 
         def session_alive(task):
             return not roost.tmux(self.socket, "has-session", "-t", "=" + task["session"], check=False).returncode
