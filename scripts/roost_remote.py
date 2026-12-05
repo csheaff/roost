@@ -2999,9 +2999,10 @@ def make_task(store, request, create_id):
     if parent is not None:
         store.path(parent)
         task["parent"] = parent
-        # And its name, which the task goes on saying it came from once
-        # that one is gone. A record from before it has only the ID.
-        with contextlib.suppress(RoostError):
+        # And its name as it is now, which the task goes on saying it came
+        # from once that one is gone: only a nicety, so a parent that can't
+        # be read leaves it out. A record from before it has only the ID.
+        with contextlib.suppress(RoostError, OSError):
             name = text(store.read(parent).get("name"))
             if name:
                 task["parentName"] = name
