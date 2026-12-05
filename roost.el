@@ -14058,7 +14058,11 @@ so, or nil.  Its host closes only those named, if they are still there."
                                              (alist-get 'window other)))
                                    others))
                           (if (cdr others) "them" "it"))))
-        (list (cons 'closeOthers (vconcat (mapcar (lambda (other) (alist-get 'pane other)) others))))))))
+        (list (cons 'closeOthers
+                    (vconcat (mapcar (lambda (other)
+                                       `((pane . ,(alist-get 'pane other))
+                                         (pid . ,(alist-get 'pid other))))
+                                     others))))))))
 
 (defun roost--finish-refused (task err)
   "Say ERR, with which TASK's host refused to finish it.

@@ -5250,8 +5250,9 @@ class Lifecycle(unittest.TestCase):
         for action in ("retire", "discard", "forget"):
             task = self.create(name=action)
             named = [window(task)]
-            self.assertEqual([other["pane"] for other in others(task)], named)
-            parameters = dict(closeOthers=named)
+            asked = others(task)
+            self.assertEqual([other["pane"] for other in asked], named)
+            parameters = dict(closeOthers=asked)
             if action == "discard":
                 parameters["expect"] = self.told(task)[0]
             if action == "forget":
@@ -5260,20 +5261,40 @@ class Lifecycle(unittest.TestCase):
             self.assertFalse(session_alive(task), action)
             task = self.create(name=action + " later")
             named = [window(task)]
+            asked = others(task)
             later = window(task)
             if action == "forget":
                 self.assertTrue(self.request("stop", id=task["id"])["ok"])
-            parameters = dict(closeOthers=named, **({"expect": self.told(task)[0]} if action == "discard" else {}))
+            parameters = dict(closeOthers=asked, **({"expect": self.told(task)[0]} if action == "discard" else {}))
             self.assertTrue(self.request(action, id=task["id"], **parameters)["ok"])
             panes = roost.pane_inventory(self.socket)
             self.assertNotIn(named[0], panes)
             self.assertIn(later, panes)
         # Nor is a pane named of another session, or another task's, closed.
+        def pid(pane):
+            return int(roost.tmux(self.socket, "display", "-p", "-t", pane, "#{pane_pid}").stdout)
+
         task, other = self.create(name="mine"), self.create(name="another")
-        self.assertTrue(self.request("retire", id=task["id"], closeOthers=[other["paneId"], yours])["ok"])
+        self.assertTrue(self.request("retire", id=task["id"], closeOthers=[
+            dict(pane=other["paneId"], pid=pid(other["paneId"])), dict(pane=yours, pid=pid(yours))])["ok"])
         panes = roost.pane_inventory(self.socket)
         self.assertIn(other["paneId"], panes)
         self.assertIn(yours, panes)
+        # Nor one whose process isn't the one you were asked about, as a
+        # pane ID tmux, started again, gives another.
+        task = self.create(name="reused")
+        named = window(task)
+        self.assertTrue(self.request("retire", id=task["id"],
+                                     closeOthers=[dict(pane=named, pid=pid(named) + 1)])["ok"])
+        self.assertIn(named, roost.pane_inventory(self.socket))
+        # Nor a window linked into another session too: it goes on there.
+        task = self.create(name="linked")
+        named = window(task)
+        roost.tmux(self.socket, "link-window", "-d", "-s", named, "-t", other["session"] + ":")
+        self.assertEqual(others(task), [])
+        self.assertTrue(self.request("retire", id=task["id"],
+                                     closeOthers=[dict(pane=named, pid=pid(named))])["ok"])
+        self.assertIn(named, roost.pane_inventory(self.socket))
         # A session the project's tasks shared, as before each had its own,
         # says nothing of the others there.
         window(other)

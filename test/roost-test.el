@@ -9450,8 +9450,8 @@ NewTaskDraft.what-misses-a-field.cfg."
 ;; shell in the worktree that went, where no view of Roost showed it (#308).
 (ert-deftest roost-finishing-a-task-offers-to-close-what-else-is-in-its-session ()
   (roost-test--isolated
-   (let* ((others '(((pane . "%7") (window . 1) (command . "bash"))
-                    ((pane . "%9") (window . 2))))
+   (let* ((others '(((pane . "%7") (window . 1) (command . "bash") (pid . 70))
+                    ((pane . "%9") (window . 2) (pid . 90))))
           (task (roost--cache-task "dev" (append `((ahead . 0) (dirty) (sessionOthers ,@others))
                                                  (roost-test--task nil "ready"))))
           (close t) questions acted)
@@ -9473,7 +9473,8 @@ NewTaskDraft.what-misses-a-field.cfg."
                         (concat "fix auth's tmux session also holds bash in window 1 and a pane in window 2, "
                                 "which would stay.  Close them too? ")))
          (should (= (length questions) 2))
-         (should (equal (alist-get 'closeOthers (cdar acted)) ["%7" "%9"]))
+         (should (equal (alist-get 'closeOthers (cdar acted))
+                         [((pane . "%7") (pid . 70)) ((pane . "%9") (pid . 90))]))
          ;; Left as it is when you don't.
          (setq questions nil acted nil close nil)
          (funcall command task)
@@ -9500,7 +9501,8 @@ NewTaskDraft.what-misses-a-field.cfg."
          (roost-retire task))
        (should (= (seq-count (lambda (question) (string-search "Close" question)) questions) 1))
        (should (equal (mapcar #'car acted) '("discard" "retire")))
-       (should (equal (alist-get 'closeOthers (cdar acted)) ["%7" "%9"]))
+       (should (equal (alist-get 'closeOthers (cdar acted))
+                         [((pane . "%7") (pid . 70)) ((pane . "%9") (pid . 90))]))
        ;; One alone, and with nothing else there, nothing more is asked.
        (setq task (roost--cache-task "dev" (append '((sessionOthers ((pane . "%7") (window . 1) (command . "zsh"))))
                                                    task)))

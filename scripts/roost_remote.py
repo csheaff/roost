@@ -689,8 +689,10 @@ def session_others(task, inventory, tasks):
     """What else is in TASK's own tmux session, which closing its agent's
     panes leaves there, and with it the session: a window you opened
     there, say, whose shell is in a worktree that retiring the task
-    removes. Each pane, by window, as {"pane", "window", "command"}, what
-    tmux says runs there. Nothing of a session the project's tasks shared,
+    removes. Each pane, by window, as {"pane", "window", "command", "pid"},
+    what tmux says runs there and its process, which tells it from a pane
+    of the same ID once tmux starts again; none in a window linked into
+    another session too. Nothing of a session the project's tasks shared,
     as before each had its own, nor of one not Roost's, as one you moved
     the agent's window into: what else is there is no part of the task.
     TASKS are all the host's tasks."""
@@ -706,26 +708,51 @@ def session_others(task, inventory, tasks):
                    and other.get("session") == session for other in tasks)):
         return []
     # Asked only of a session that holds more, which few do.
-    result = tmux(task["socket"], "list-panes", "-s", "-t", "=" + session, "-F", "#{pane_id}\t#{pane_current_command}",
+    found = session_panes(task["socket"], session)
+    if found is None:
+        return []
+    return [dict(pane=pane_id, window=pane["index"], command=found[pane_id]["command"], pid=found[pane_id]["pid"])
+            for pane_id, pane in sorted(panes.items(), key=lambda item: (item[1]["index"], item[0]))
+            if pane_id in found and not found[pane_id]["linked"] and found[pane_id]["pid"] is not None]
+
+
+def session_panes(socket, session):
+    """The panes of the tmux SESSION, by ID: what runs in each, its
+    process, its tag, and whether its window is linked into another session
+    too, which the pane inventory, one row a pane, can't say. None when tmux
+    doesn't answer."""
+    result = tmux(socket, "list-panes", "-s", "-t", "=" + session, "-F",
+                  "#{pane_id}\t#{pane_pid}\t#{window_linked}\t#{@roost_task_id}\t#{pane_current_command}",
                   check=False, timeout=INVENTORY_SECONDS)
-    commands = dict(line.split("\t", 1) for line in result.stdout.splitlines() if "\t" in line) \
-        if result.returncode == 0 else {}
-    return [dict(pane=pane_id, window=pane["index"], command=commands.get(pane_id) or None)
-            for pane_id, pane in sorted(panes.items(), key=lambda item: (item[1]["index"], item[0]))]
+    if result.returncode:
+        return None
+    panes = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t", 4)
+        if len(fields) == 5:
+            pane_id, pid, linked, task_id, command = fields
+            panes[pane_id] = dict(pid=int(pid) if pid.isdigit() else None, linked=linked == "1",
+                                  task=task_id, command=command or None)
+    return panes
 
 
 def close_others(task, named):
     """Close the panes NAMED, which `session_others` said were in TASK's
     own tmux session beside its agent's, now that the task is finished,
-    as you were asked: those still there, and in no other task's, and
-    nothing else, since what Roost didn't make it closes only once you say
-    so. The session ends with the last of them."""
-    if not isinstance(named, list) or not named:
+    as you were asked: those still there, running the process they ran
+    then, as a pane ID tmux started again may name another, in no other
+    task's and in no other session, and nothing else, since what Roost
+    didn't make it closes only once you say so. The session ends with the
+    last of them."""
+    session = task.get("session")
+    if not isinstance(named, list) or not named or not isinstance(session, str):
         return
-    inventory = pane_inventory(task["socket"])
-    for pane_id in named:
-        pane = (inventory or {}).get(pane_id) if isinstance(pane_id, str) else None
-        if pane and pane["session_name"] == task.get("session") and pane["task"] in ("", task["id"]):
+    found = session_panes(task["socket"], session) or {}
+    for other in named:
+        pane_id = other.get("pane") if isinstance(other, dict) else None
+        pane = found.get(pane_id) if isinstance(pane_id, str) else None
+        if (pane and pane["pid"] is not None and other.get("pid") == pane["pid"] and not pane["linked"]
+                and pane["task"] in ("", task["id"])):
             tmux(task["socket"], "kill-pane", "-t", pane_id, check=False)
 
 
