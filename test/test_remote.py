@@ -12565,6 +12565,23 @@ console.log(JSON.stringify(seen));
                              command=[sys.executable, str(FAKE)])
         self.assertEqual(reply, dict(ok=False, error="Invalid task ID"))
 
+    def test_a_task_from_an_offer_keeps_its_parents_name(self):
+        parent = self.create(name="parent")
+        child = self.started(parent)
+        store = roost.Store(str(self.state))
+        # In its record, so that it still says where it came from once the
+        # parent is gone.
+        self.assertEqual((child["parent"], child["parentName"]), (parent["id"], "parent"))
+        self.assertEqual(store.read(child["id"])["parentName"], "parent")
+        self.wait(child, "ready")
+        # A parent this host has no record of names nothing.
+        reply = self.request("create", directory=str(self.repo), name="orphan", parent="0123456789abcdef",
+                             socket=self.socket, command=[sys.executable, str(FAKE)])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["parent"], "0123456789abcdef")
+        self.assertNotIn("parentName", reply["result"])
+        self.wait(reply["result"], "ready")
+
     def test_a_task_from_an_offer_starts_at_the_upstream_its_branch_lags(self):
         remote = self.root / "remote.git"
         roost.git(self.root, "clone", "-q", "--bare", str(self.repo), str(remote))

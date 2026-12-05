@@ -17307,6 +17307,36 @@ it of the same ID's, or nil for the first."
        (roost--render-task-info)
        (should (string-match-p "Started from +a task Roost no longer has" (buffer-string)))))))
 
+;; Issue #307: a task started from an offer goes on naming the task it
+;; came from once that task is gone, where its record keeps the name.
+(ert-deftest roost-a-started-task-names-its-gone-parent ()
+  (roost-test--isolated
+   (let ((roost--current-task nil))
+     (roost--cache-task "dev" (append '((name . "ledger") (repo . "/srv/ledger"))
+                                      (roost-test--task "1111111111111111" "running")))
+     (roost--cache-task "dev" (append '((name . "docs") (repo . "/srv/ledger")
+                                        (parent . "1111111111111111") (parentName . "ledger"))
+                                      (roost-test--task "2222222222222222" "running")))
+     (roost--cache-task "dev" (append '((name . "notes") (repo . "/srv/ledger")
+                                        (parent . "ffffffffffffffff") (parentName . "budget"))
+                                      (roost-test--task "3333333333333333" "running")))
+     ;; From a helper from before it kept the name.
+     (roost--cache-task "dev" (append '((name . "older") (repo . "/srv/ledger")
+                                        (parent . "eeeeeeeeeeeeeeee"))
+                                      (roost-test--task "4444444444444444" "running")))
+     (with-temp-buffer
+       (roost-task-info-mode)
+       (let ((shown (lambda (id)
+                      (setq roost--buffer-task-key (list "dev" id))
+                      (roost--render-task-info)
+                      (buffer-string))))
+         ;; While the parent is here, it is named as Roost has it.
+         (should (string-match-p "Started from +ledger$" (funcall shown "2222222222222222")))
+         (should (string-match-p "Started from +budget, a task Roost no longer has"
+                                 (funcall shown "3333333333333333")))
+         (should (string-match-p "Started from +a task Roost no longer has"
+                                 (funcall shown "4444444444444444"))))))))
+
 (ert-deftest roost-nested-rows-fit-a-narrow-dashboard ()
   ;; The indent gives way before the name and the columns that always show.
   (roost-test--isolated

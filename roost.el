@@ -13467,7 +13467,13 @@ UNDER means under the line that folds it, which is its heading."
                      ,@(when (roost--field task 'parent)
                          `(("Started from" . ,(if-let* ((parent (roost--parent-task task)))
                                                   (roost--task-label parent)
-                                                "a task Roost no longer has"))))
+                                                ;; Gone since: by the name it had, where the
+                                                ;; record keeps it.
+                                                (if-let* ((name (roost--field task 'parentName))
+                                                          ((stringp name))
+                                                          ((not (string-empty-p name))))
+                                                    (format "%s, a task Roost no longer has" name)
+                                                  "a task Roost no longer has")))))
                      ,@(when-let* ((started (roost--started-tasks task)))
                          `(("Started" . ,(mapconcat #'roost--task-label started ", "))))
                      ,@(unless (< width roost--wide-panel)
