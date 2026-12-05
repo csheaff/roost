@@ -9380,6 +9380,11 @@ Commits not merged into its integration branch, or files not committed."
            ;; Commits since a pull request merged are not in it.
            (not (roost--landed task)))))
 
+(defvar roost--close-others-answer 'unasked
+  "What you said to closing what else is in a task's tmux session, or `unasked'.
+Bound as `roost-retire' goes on to a discard once you have said, so that
+the discard doesn't ask again.")
+
 ;;;###autoload
 (defun roost-retire (&optional task)
   "Finish with TASK: remove its worktree, branch and window.
@@ -9407,6 +9412,9 @@ in its tmux session stays, unless you say to close it too."
          ;; once it idles -- lives in the worktree retiring removes.
          ;; Waiting it out needn't ever end, so offer to stop it instead.
          (background (equal (roost--field task 'status) "background"))
+         ;; What you said to closing what else is in its session, which a
+         ;; discard its host's refusal offers then doesn't ask again.
+         (close 'unasked)
          (offer (lambda (&optional branch)
                   (when (y-or-n-p
                          (if branch
@@ -9425,16 +9433,17 @@ in its tmux session stays, unless you say to close it too."
                                     (if (roost--field task 'dirty)
                                         "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit"
                                       "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it")))))
-                    (roost-discard task))))
+                    (let ((roost--close-others-answer close))
+                      (roost-discard task)))))
          (cut-short (lambda ()
                       (when (y-or-n-p (format "Git was cut short making %s's worktree, as when its host restarts, \
 so Roost can't tell that only Git wrote there.  Discard the task? "
                                               name))
                         ;; Its host's refusal says so before a listing has.
-                        (roost-discard (append '((worktreeCutShort . t) (worktreeComplete)) task)))))
-         (close nil)
+                        (let ((roost--close-others-answer close))
+                          (roost-discard (append '((worktreeCutShort . t) (worktreeComplete)) task))))))
          (retire (lambda (task)
-                   (roost--act task "retire" (cons (roost--offers-named named) close)
+                   (roost--act task "retire" (cons (roost--offers-named named) (and (listp close) close))
                                (lambda (retired)
                                  (roost--retired-workspace retired)
                                  (roost--kill-worktree-buffers retired)
@@ -14030,18 +14039,20 @@ What the request to finish it says of them, closed only when you say
 so, or nil.  Its host closes only those named, if they are still there."
   (let* ((listed (gethash (roost--key task) roost--tasks))
          (others (and listed (roost--field listed 'sessionOthers))))
-    (when (and others
-               (y-or-n-p
-                (format "%s's tmux session also holds %s, which would stay.  Close %s too? "
-                        (roost--field listed 'name)
-                        (roost--names
-                         (mapcar (lambda (other)
-                                   (format "%s in window %s"
-                                           (or (alist-get 'command other) "a pane")
-                                           (alist-get 'window other)))
-                                 others))
-                        (if (cdr others) "them" "it"))))
-      (list (cons 'closeOthers (vconcat (mapcar (lambda (other) (alist-get 'pane other)) others)))))))
+    (if (not (eq roost--close-others-answer 'unasked))
+        roost--close-others-answer
+      (when (and others
+                 (y-or-n-p
+                  (format "%s's tmux session also holds %s, which would stay.  Close %s too? "
+                          (roost--field listed 'name)
+                          (roost--names
+                           (mapcar (lambda (other)
+                                     (format "%s in window %s"
+                                             (or (alist-get 'command other) "a pane")
+                                             (alist-get 'window other)))
+                                   others))
+                          (if (cdr others) "them" "it"))))
+        (list (cons 'closeOthers (vconcat (mapcar (lambda (other) (alist-get 'pane other)) others))))))))
 
 (defun roost--finish-refused (task err)
   "Say ERR, with which TASK's host refused to finish it.

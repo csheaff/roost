@@ -58,7 +58,7 @@ ENDED = ("stopped", "exited", "failed", "crashed")
 TRANSIENT = ("live", "diff", "dirty", "files", "size", "ahead", "behind", "update", "worktreeMissing",
              "prStatus", "unpushed", "lastMessage", "gitStamp", "agentWork", "merging", "landed", "conflicts",
              "sinceLooked", "teardownFailure", "teardownOutput", "worktreePr", "worktreeHead", "branchTip",
-             "leftBehind", "note", "kept", "worktreeCutShort")
+             "leftBehind", "note", "kept", "worktreeCutShort", "sessionOthers")
 LAST_MESSAGE_TAIL = 256 * 1024
 LAST_MESSAGE_LIMIT = 2000
 INTERRUPT_TAIL = 64 * 1024
@@ -3590,8 +3590,6 @@ def list_tasks(store, request):
             task.update(session=pane["session_name"], windowIndex=pane["index"], windowId=pane["window"])
             changed = True
         task["live"] = bool(pane and not pane["dead"])
-        # Said of each, as Emacs keeps the last that was said.
-        task["sessionOthers"] = session_others(task, inventory, tasks)
         # An agent that reports its status to its terminal needs no guessing.
         guess = task["live"] and task.get("programStatusRun") != task.get("runId")
         if task["live"] and task["status"] == "crashed":
@@ -3620,6 +3618,9 @@ def list_tasks(store, request):
                 changed = True
         if changed:
             store.note(task)
+        # Said of each, as Emacs keeps the last that was said, and only by
+        # a listing: a record noted with it would say it in other replies.
+        task["sessionOthers"] = session_others(task, inventory, tasks)
         # Said of each task yet to have its worktree, whether so or not,
         # as Emacs keeps the last that was said.
         if unmade(task):

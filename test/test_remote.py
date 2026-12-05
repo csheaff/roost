@@ -5233,6 +5233,8 @@ class Lifecycle(unittest.TestCase):
         said = others(task)
         self.assertEqual([(other["pane"], other["command"]) for other in said], [(yours, "sleep")])
         self.assertEqual(said[0]["window"], roost.pane_inventory(self.socket)[yours]["index"])
+        # Said by a listing alone: a reply to anything else would say it as it was.
+        self.assertNotIn("sessionOthers", self.request("seen", id=task["id"])["result"])
         # Left as it is unless you say so, and the session with it.
         self.assertTrue(self.request("retire", id=task["id"])["ok"])
         self.assertIn(yours, roost.pane_inventory(self.socket))

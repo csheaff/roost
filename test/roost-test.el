@@ -9487,6 +9487,20 @@ NewTaskDraft.what-misses-a-field.cfg."
            (funcall command task))
          (should (= (length questions) 1))
          (should-not acted))
+       ;; Retiring refused for work its host found, the discard it offers
+       ;; goes by what you said, and doesn't ask again.
+       (setq questions nil acted nil close t)
+       (cl-letf (((symbol-function 'roost--act)
+                  (lambda (task action parameters &optional _callback failure &rest _)
+                    (push (cons action parameters) acted)
+                    (when (equal action "retire")
+                      (funcall failure "Task branch has unmerged commits; merge it (m) first")
+                      (should (equal (roost--field task 'name) "fix auth")))))
+                 ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed ask) (funcall ask))))
+         (roost-retire task))
+       (should (= (seq-count (lambda (question) (string-search "Close" question)) questions) 1))
+       (should (equal (mapcar #'car acted) '("discard" "retire")))
+       (should (equal (alist-get 'closeOthers (cdar acted)) ["%7" "%9"]))
        ;; One alone, and with nothing else there, nothing more is asked.
        (setq task (roost--cache-task "dev" (append '((sessionOthers ((pane . "%7") (window . 1) (command . "zsh"))))
                                                    task)))
