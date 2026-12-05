@@ -9703,7 +9703,8 @@ print(json.dumps(dict(data=data)))
                 self.assertEqual(sorted(resolved), sorted(["remote.work.gh-resolved", "base",
                                                            "remote.origin.gh-resolved", "base"]))
                 log.unlink()
-                self.git("config", "remote.work.url", "https://github.com/someone/work.git")
+                # A URL to push to is enough.
+                self.git("config", "remote.work.pushurl", "https://github.com/someone/work.git")
                 roost.GitHubForge(None).issues(str(self.repo))
             [(command, resolved)] = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual(resolved, ["remote.%s.gh-resolved" % remote, "base"])

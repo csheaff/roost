@@ -223,11 +223,13 @@ def gh(cwd, *args, timeout=60, origin=False):
 
 
 def gh_default(checkout):
-    """Whether CHECKOUT has a remote set as gh's default, one with a URL,
-    as gh reads only those."""
-    config = read_git(checkout, "config", "--get-regexp", r"^remote\..*\.(gh-resolved|url)$").stdout
+    """Whether CHECKOUT has a remote set as gh's default, one with a URL
+    to fetch or push, as gh reads only those."""
+    config = read_git(checkout, "config", "--get-regexp", r"^remote\..*\.(gh-resolved|url|pushurl)$").stdout
     keys = [line.split(" ", 1)[0] for line in config.splitlines()]
-    return any(key.endswith(".gh-resolved") and key[:-len("gh-resolved")] + "url" in keys for key in keys)
+    return any(key.endswith(".gh-resolved") and {key[:-len("gh-resolved")] + "url",
+                                                  key[:-len("gh-resolved")] + "pushurl"} & set(keys)
+               for key in keys)
 
 
 def origin_as_base():
