@@ -5030,7 +5030,7 @@ BODY gets the window and the last task's key."
        (roost-discard task)
        (should (string-match-p "loses 2 commits no other branch has and 1 uncommitted file" asked))
        ;; What you were told goes with it, for its host to count again.
-       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 2) (changes . 1)) (offers . [])))))
+       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 2) (changes . 1)) (offers . []) (deleteBranch . :false)))))
        ;; Another name: nothing happens.
        (setq acted nil)
        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "fix")))
@@ -5051,14 +5051,14 @@ BODY gets the window and the last task's key."
                                asked))
        (should (equal acted '(("discard" (expect . "abc123")
                                (told (commits . 1) (submoduleCommits . 2) (unreadSubmodules . 1) (changes . 3))
-                               (offers . [])))))
+                               (offers . []) (deleteBranch . :false)))))
        (setq acted nil)
        ;; Nothing to lose: a plain question.
        (setq told '((commits . 0) (changes . 0) (commit . "abc123")))
        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
                  ((symbol-function 'read-string) (lambda (&rest _) (error "Not asked to type"))))
          (roost-discard task))
-       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 0) (changes . 0)) (offers . [])))))
+       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 0) (changes . 0)) (offers . []) (deleteBranch . :false)))))
        ;; x on a task holding work merged nowhere offers to discard it.
        (setq acted nil)
        (let ((unmerged (roost--cache-task "dev" (append '((ahead . 1)) (roost-test--task nil "ready"))))
@@ -5540,7 +5540,16 @@ BODY gets the window and the last task's key."
          (roost-retire task)
          (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
          (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
-                                 (deleteBranch . :false))))))))))
+                                 (deleteBranch . :false))))))
+       ;; Discarding it straight, which names no branch to delete, tells its
+       ;; host so too, whatever yes it kept: only once its worktree went
+       ;; does its host finish one.
+       (setq asked nil acted nil)
+       (roost-discard task)
+       (should (equal (alist-get 'deleteBranch (cdar acted)) :false))
+       (setq acted nil)
+       (roost-discard (append '((worktreeMissing . t)) task))
+       (should-not (assq 'deleteBranch (cdar acted)))))))
 
 (ert-deftest roost-finishing-a-task-runs-its-projects-teardown-and-warns-if-it-fails ()
   (roost-test--isolated

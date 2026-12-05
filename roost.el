@@ -9675,7 +9675,11 @@ it too."
                                   (cond (branch
                                          (list (cons 'deleteBranch branch)
                                                (cons 'deleteBranchAt (roost--field task 'worktreeHead))))
-                                        (keep (list (cons 'deleteBranch :false))))
+                                        ;; Nor, from a yes you gave before, one you weren't
+                                        ;; asked about now: that goes on only once its
+                                        ;; worktree has.
+                                        ((or keep (not (roost--field task 'worktreeMissing)))
+                                         (list (cons 'deleteBranch :false))))
                                   (roost--close-others task))
                   (lambda (discarded)
                     (roost--retired-workspace discarded)
