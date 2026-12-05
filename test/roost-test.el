@@ -5030,7 +5030,7 @@ BODY gets the window and the last task's key."
        (roost-discard task)
        (should (string-match-p "loses 2 commits no other branch has and 1 uncommitted file" asked))
        ;; What you were told goes with it, for its host to count again.
-       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 2) (changes . 1)) (offers . [])))))
+       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 2) (changes . 1)) (offers . []) (deleteBranch . :false)))))
        ;; Another name: nothing happens.
        (setq acted nil)
        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "fix")))
@@ -5051,14 +5051,14 @@ BODY gets the window and the last task's key."
                                asked))
        (should (equal acted '(("discard" (expect . "abc123")
                                (told (commits . 1) (submoduleCommits . 2) (unreadSubmodules . 1) (changes . 3))
-                               (offers . [])))))
+                               (offers . []) (deleteBranch . :false)))))
        (setq acted nil)
        ;; Nothing to lose: a plain question.
        (setq told '((commits . 0) (changes . 0) (commit . "abc123")))
        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
                  ((symbol-function 'read-string) (lambda (&rest _) (error "Not asked to type"))))
          (roost-discard task))
-       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 0) (changes . 0)) (offers . [])))))
+       (should (equal acted '(("discard" (expect . "abc123") (told (commits . 0) (changes . 0)) (offers . []) (deleteBranch . :false)))))
        ;; x on a task holding work merged nowhere offers to discard it.
        (setq acted nil)
        (let ((unmerged (roost--cache-task "dev" (append '((ahead . 1)) (roost-test--task nil "ready"))))
@@ -5372,7 +5372,7 @@ BODY gets the window and the last task's key."
    (let ((task (roost--cache-task "dev" (roost-test--task nil "ready"))) discarded)
      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
                ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-               ((symbol-function 'roost-discard) (lambda (task) (setq discarded (roost--field task 'id))))
+               ((symbol-function 'roost-discard) (lambda (task &rest _) (setq discarded (roost--field task 'id))))
                ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed ask) (funcall ask)))
                ((symbol-function 'roost--request)
                 (lambda (_host _action _params _success failure)
@@ -5453,7 +5453,7 @@ BODY gets the window and the last task's key."
   (roost-test--isolated
    (let ((own "codex/roost/fix-auth-123456") asked discarded)
      (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt &rest _) (push prompt asked) t))
-               ((symbol-function 'roost-discard) (lambda (task) (setq discarded (roost--field task 'id))))
+               ((symbol-function 'roost-discard) (lambda (task &rest _) (setq discarded (roost--field task 'id))))
                ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed ask) (funcall ask)))
                ((symbol-function 'roost--request) (lambda (&rest _) (error "Asked its host"))))
        (roost-retire (roost--cache-task "dev" (append '((ahead . 1) (dirty) (worktreeBranch . "feat"))
@@ -5479,6 +5479,77 @@ BODY gets the window and the last task's key."
        (should (string-match-p "nothing in them would be lost" (cadr asked)))
        (should (string-suffix-p "Discard the task, keeping feat? " (car asked)))
        (should discarded)))))
+
+(ert-deftest roost-retire-asks-to-delete-the-branch-a-pull-request-merged ()
+  ;; Its agent switched the worktree to a branch of its own, whose pull
+  ;; request merged all of it, often squashed: x left that branch behind
+  ;; every time, as `git branch -d' refuses it.
+  (roost-test--isolated
+   (let* ((task (roost--cache-task "dev" (roost-test--worktree-pr-task '(state . "MERGED") '(unpushed . :none))))
+          (answer t)
+          asked acted reply said)
+     (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt &rest _) (push prompt asked) answer))
+               ((symbol-function 'message)
+                (lambda (format &rest args) (setq said (and format (apply #'format-message format args)))))
+               ((symbol-function 'read-string) (lambda (&rest _) (error "Not asked to type")))
+               ((symbol-function 'roost--request-wait)
+                (lambda (_host action parameters &rest _)
+                  (should (equal action "discard"))
+                  (should (eq (alist-get 'dryRun parameters) t))
+                  '((discard (commits . 0) (changes . 0) (commit . "a1")))))
+               ((symbol-function 'roost--act)
+                (lambda (_task action parameters &optional callback &rest _)
+                  (push (cons action parameters) acted)
+                  (when callback (funcall callback reply))))
+               ((symbol-function 'roost--retired-workspace) #'ignore)
+               ((symbol-function 'roost--request) (lambda (&rest _) (error "Asked its host"))))
+       ;; Yes: one question about the branch, then the discard's own, which
+       ;; names it; its host is told the branch, and where it was.
+       (setq reply (roost--cache-task "dev" (append '((status . "discarded")) (roost-test--task))))
+       (roost-retire task)
+       (should (equal (nreverse asked)
+                      (list "Delete PROJ-1-fix too?  Its pull request #12 merged all of it "
+                            (concat "Discard fix auth, stopping its agent and deleting its worktree and branch, and PROJ-1-fix "
+                                    "(nothing in them would be lost)? "))))
+       (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                               (deleteBranch . "PROJ-1-fix") (deleteBranchAt . "b2")))))
+       (should (equal said "Discarded fix auth, and deleted PROJ-1-fix"))
+       ;; Its host kept it, as it had moved: no word of deleting it.
+       (setq asked nil acted nil
+             reply (append '((status . "discarded")
+                             (leftBehind "branch PROJ-1-fix, which has moved since its pull request merged"))
+                           (roost-test--task)))
+       (roost-retire task)
+       (should (equal said "Discarded fix auth"))
+       ;; No: as before, keeping it, and its host is told of no branch.
+       (setq asked nil acted nil)
+       (let ((answers '(nil t t)))
+         (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt &rest _) (push prompt asked) (pop answers))))
+           (roost-retire task)))
+       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
+       (should (string-suffix-p "Discard the task, keeping PROJ-1-fix? " (cadr asked)))
+       ;; Its host is told you kept it.
+       (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                               (deleteBranch . :false)))))
+       ;; Not asked of a branch whose pull request is open, nor one merged
+       ;; at a head it has gone past.
+       (dolist (task (list (roost--cache-task "dev" (roost-test--worktree-pr-task))
+                           (roost--cache-task "dev" (append '((worktreeHead . "c3"))
+                                                            (roost-test--worktree-pr-task '(state . "MERGED"))))))
+         (setq asked nil acted nil)
+         (roost-retire task)
+         (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
+         (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                                 (deleteBranch . :false))))))
+       ;; Discarding it straight, which names no branch to delete, tells its
+       ;; host so too, whatever yes it kept: only once its worktree went
+       ;; does its host finish one.
+       (setq asked nil acted nil)
+       (roost-discard task)
+       (should (equal (alist-get 'deleteBranch (cdar acted)) :false))
+       (setq acted nil)
+       (roost-discard (append '((worktreeMissing . t)) task))
+       (should-not (assq 'deleteBranch (cdar acted)))))))
 
 (ert-deftest roost-finishing-a-task-runs-its-projects-teardown-and-warns-if-it-fails ()
   (roost-test--isolated
@@ -11083,14 +11154,15 @@ field (FIELD . :none) is left out."
                    t))
        (should (equal opened "https://github.com/o/r/pull/4")))
      ;; Merged on GitHub with all of the branch: x discards the task,
-     ;; keeping the branch, losing nothing; no merge of the task's is told.
+     ;; asking whether to delete the branch, losing nothing; no merge of
+     ;; the task's is told.
      (let* ((merged (roost--cache-task "dev" (roost-test--worktree-pr-task
                                               '(state . "MERGED") '(unpushed . :none) '(checkedAt . :none))))
             (text (funcall panel merged))
             ran)
        (should (equal (substring-no-properties (roost--next-step merged))
-                      "#12 from PROJ-1-fix is merged: x discards the task, keeping PROJ-1-fix"))
-       (should (string-search "Merged on GitHub. x discards this task, keeping PROJ-1-fix." text))
+                      "#12 from PROJ-1-fix is merged: x discards the task, and asks whether to delete PROJ-1-fix too"))
+       (should (string-search "Merged on GitHub. x discards this task, and asks whether to delete PROJ-1-fix too." text))
        (should (string-search (format "\n▲ On PROJ-1-fix, not the task's branch %s, so the changes below are PROJ-1-fix's.\n"
                                       own)
                               text))

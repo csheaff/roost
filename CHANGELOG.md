@@ -4,6 +4,15 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- When a task's worktree is on a branch of its agent's, `feat`, and a pull
+  request merged all of it, `x` asks "Delete feat too? Its pull request #12
+  merged all of it". On `y`, its host deletes `feat`, which Git calls
+  unmerged after a squash merge, once it checks that the pull request still
+  has all of it, and its remote-tracking branch once the remote has no
+  `feat`. `x` left it behind every time, for `git branch -D` by hand. On
+  `n`, the task goes and `feat` stays, as before. Nothing to do when
+  upgrading.
+
 - Retiring, merging, discarding or forgetting a task whose tmux session
   holds a window you opened there names what is in it, as "bash in window
   1", and asks whether to close it too. Before, it stayed, with its shell

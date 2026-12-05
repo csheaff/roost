@@ -3836,7 +3836,8 @@ def switched_branch(qa, repo):
     and pushed, says which branch the work is on, and shows the pull
     request from that branch, its checks and its status, though P and m
     act on the task's branch. x offers to discard the task, keeping that
-    branch, rather than to merge it with m, which refuses."""
+    branch, rather than to merge it with m, which refuses; once its pull
+    request merged, x asks first whether to delete that branch too."""
     origin(qa, repo)
     # Its own names: a journey taken again in the same repository.
     feat = "feat-" + uuid.uuid4().hex[:4]
@@ -3885,13 +3886,19 @@ def switched_branch(qa, repo):
     qa.keys("C-c r g")
     qa.wait("its merge", lambda s: "is merged" in panel_text(qa, s))
     qa.step("Its branch's pull request merged", expect=[
-        ("the panel says x discards the task, keeping that branch",
-         lambda s: "#23 from %s is merged: x discards the task, keeping %s\n" % (feat, feat) in panel_text(qa, s)),
+        ("the panel says x discards the task, and asks about that branch",
+         lambda s: ("#23 from %s is merged: x discards the task, and asks whether to delete %s too\n"
+                    % (feat, feat)) in panel_text(qa, s)),
         ("not m or P", lambda s: "to merge its work" not in panel_text(qa, s)),
         ("its row doesn't say merged, as the task's branch isn't",
          lambda s: not sidebar_row(qa, s, name).endswith("merged"))])
     qa.keys("C-c r x")
     qa.wait("the question", lambda s: s["prompt"])
+    qa.step("Retiring asks whether to delete the merged branch", expect=[
+        ("it names the branch and its pull request",
+         lambda s: ("Delete %s too?  Its pull request #23 merged all of it" % feat) in (s["prompt"] or ""))])
+    qa.type("n")
+    qa.wait("the next question", lambda s: "Discard the task" in (s["prompt"] or ""))
     qa.step("Retiring offers to discard it", expect=[
         ("it names the branch, and that discarding keeps it",
          lambda s: re.search(r"worktree is on %s, not its branch roost/.*Discard the task, keeping %s\?" % (feat, feat),

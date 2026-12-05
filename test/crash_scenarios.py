@@ -204,6 +204,59 @@ class DiscardDirty(Discard):
         super().prepare(box)
 
 
+class DiscardMergedBranch(Discard):
+    """A task whose agent switched its worktree to a branch of its own, feat,
+    whose pull request GitHub squashed, deleting the branch there: discarded
+    with feat too, as you say yes to at `x`."""
+
+    def arrange(self, box):
+        box.origin()
+        super().arrange(box)
+
+    def prepare(self, box):
+        worktree = Path(self.task["worktree"])
+        box.git("switch", "-q", "-c", "feat", cwd=worktree)
+        self.feat = box.commit(self.task, "feat-work")
+        box.git("push", "-q", "-u", "origin", "feat", cwd=worktree)
+        (box.gh_dir / "prs").write_text("feat\n")
+        (box.gh_dir / "merged").write_text(self.feat + "\n")
+        box.git("--git-dir", str(box.root / "origin.git"), "branch", "-q", "-D", "feat")
+        super().prepare(box)
+
+    def request(self, box):
+        return dict(super().request(box), deleteBranch="feat", deleteBranchAt=self.feat)
+
+    def again(self, box):
+        dry = box.helper("discard", id=self.task["id"], dryRun=True)
+        if not dry or not dry.get("ok"):
+            return dry
+        told = dry["result"]["discard"]
+        # As Emacs asks again: about feat only while the worktree is on it.
+        worktree = Path(self.task["worktree"])
+        on = (box.git("symbolic-ref", "-q", "HEAD", cwd=worktree, check=False)
+              if (worktree / ".git").exists() else "")
+        asked = dict(deleteBranch="feat", deleteBranchAt=self.feat) if on == "refs/heads/feat" else {}
+        return box.helper("discard", id=self.task["id"], expect=told["commit"], told=told, **asked)
+
+    def holds(self, box, problems):
+        super().holds(box, problems)
+        tip = box.git("rev-parse", "--verify", "--quiet", "refs/heads/feat", check=False)
+        if tip and tip != self.feat:
+            problems.append("feat moved to %s" % tip)
+        # Unless it says so, as when Git, killed, didn't delete it.
+        if (self.final and self.final.get("ok") and tip
+                and not any(left.startswith("branch feat,") for left in self.final["result"].get("leftBehind") or [])):
+            problems.append("said discarded, with feat, and feat stays: %s" % self.final["result"].get("leftBehind"))
+        if self.final and self.final.get("ok") and tip and any(
+                "moved" in left for left in self.final["result"].get("leftBehind") or []):
+            problems.append("feat said to have moved, and it hasn't")
+        if not tip and box.git("config", "--get-regexp", r"^branch\.feat\.", check=False):
+            problems.append("feat went, and what Git kept of it stays")
+        if box.git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/feat", check=False) and not tip \
+                and self.final and self.final.get("ok"):
+            problems.append("feat went, and its remote-tracking branch of a branch the remote has no more stays")
+
+
 class DiscardWritingPage(Discard):
     """A Pi task discarded as its model wrote a page: what it kept of the
     page for an Emacs on its machine goes with the task (`way_out`)."""
@@ -747,7 +800,8 @@ class CreateConversation(Create):
 
 
 ALL = [Merge, MergeSquash, MergeAway, SquashAway, MergeTeardown, MergeSubmodule, MergeAgentWorktree, Retire, RetireMerged, RetireResetAway,
-       RetireDead, RetireSquashedOnGitHub, Update, UpdateConflict, Discard, DiscardDirty, DiscardTeardown, DiscardWritingPage,
+       RetireDead, RetireSquashedOnGitHub, Update, UpdateConflict, Discard, DiscardDirty, DiscardTeardown, DiscardMergedBranch,
+       DiscardWritingPage,
        Forget, Rename,
        Retarget,
        Stop, Resume, Seen, Turn, Send, Leave, Tell, Shell, Attach, Inspect, Look, PullRequest, PullRequestPush, Create, CreateFromRemote,

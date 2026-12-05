@@ -749,7 +749,8 @@ request from `feat`, below. To finish it:
   worktree and merge `feat` into it.
 - `x` discards the task: its worktree, its own branch and its window go,
   and `feat` keeps its commits. It first says what that loses, as files not
-  committed, or commits made on a detached HEAD.
+  committed, or commits made on a detached HEAD. For a `feat` that a pull
+  request merged all of, it asks whether to delete `feat` too (below).
 
 Once `feat` is pushed, Roost also looks up pull requests from it, as when
 the agent made it to follow a team's naming and opened one, and shows the
@@ -765,10 +766,19 @@ GitHub: `P` still acts on the task's branch, so it neither pushes to that
 pull request nor opens it; its number in the panel opens it. Roost doesn't
 record it, so the task's own pull request, `m`, retiring and
 `roost-task-merged-functions` stay the task branch's. Once it merged all of
-`feat`, the next step says so, and that `x` discards the task, keeping
-`feat`, which then loses no commits; the task doesn't say `merged`, which
-means its own branch is. When the worktree goes back to the task's branch,
-or on to a third, the task's own pull request shows again at once.
+`feat`, the next step says so, and that `x` discards the task, which loses
+no commits; the task doesn't say `merged`, which means its own branch is.
+`x` then asks first: "Delete feat too? Its pull request #12 merged all of
+it". Answer `y`, and its host asks GitHub again and deletes `feat`, though
+Git, after a squash merge, would call it unmerged, but only while that pull
+request still has all of it: a commit on `feat` since you were asked keeps
+the task and `feat` as they are, and one made as the worktree goes keeps
+`feat`, which Roost then says it left in place. A remote-tracking branch,
+`origin/feat`, goes too once the remote has no `feat`, unless it has
+commits the pull request lacks; the branch on the remote never does.
+Answer `n` to discard the task keeping `feat`. When the worktree goes back
+to the task's branch, or on to a third, the task's own pull request shows
+again at once.
 
 ### How many agents you keep up with
 
@@ -1625,7 +1635,9 @@ What Roost never does:
   no branch points at, made with a copy of the index, until Git prunes
   it (see [How it works](#how-it-works));
 - delete commits no other branch holds, or uncommitted or untracked
-  files, unless you discard the task and type its name. Removing a
+  files, unless you discard the task and type its name; nor a branch it
+  didn't make, but the one a task's worktree went to, once a pull request
+  merged all of it and you say to. Removing a
   worktree, as merging and retiring do, deletes the files Git ignores in
   it, such as build output or a `.env` made there.
 

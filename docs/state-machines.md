@@ -677,6 +677,35 @@ making unlocked (`unlock_unmade`), so that one refused stays cut short,
 removal with force, branch, record. No checkpoint: `expect`, `told` and
 `offers` are the guards, and a retry asks Emacs for a new dry run.
 
+A discard told to delete the branch its worktree went to as well
+(`deleteBranch`, which `x` sends once you say yes to "Delete feat too?") asks
+the forge first, as step 1 does, for a pull request that merged all of that
+branch (`merged_branch_head`), without the lock. Before `stop` it refuses,
+nothing changed, unless the branch is where it was when you were asked
+(`deleteBranchAt`), that pull request's head has all of it, and it is no
+task's branch or the branch one merges into, nor checked out in any other
+worktree (`require_branch_may_go`). After the task's own branch goes, under
+the lock again, it deletes that branch at the commit it checks there, if that
+head still has all of it and no worktree has it (`delete_merged_branch`): one
+moved meanwhile, as by the teardown command, stays, and `leftBehind` says
+so. Once those checks pass, before `stop`, the record keeps your yes
+(`deletingBranch`), with the head and where the branch was: a request cut
+short after that may leave Emacs nothing to ask about, as it no longer sees
+the branch once the worktree has gone, and a discard that says nothing of the
+branch deletes it by the record, checked as before, or, where that no longer
+holds, keeps it, forgets the yes and says so in `leftBehind`. Emacs says no
+(`deleteBranch` false) whenever it sees the worktree on a branch and you
+didn't say yes, which forgets a yes kept before. A branch
+already gone, as after a request cut short there, passes both,
+and what that request had yet to drop goes then: the config Git keeps of the
+branch, and its remote-tracking branch, by whose commit the forge is asked.
+Then, without the lock, its remote-tracking branch goes, by its own commit,
+if that head has all of it and `git ls-remote` finds no such branch on the
+remote (`drop_gone_tracking`); the remote's branch never. Holds, by
+`TaskOnHostMergedBranch.cfg` in `test/formal/task_on_host`, whose
+`feat-no-cas`, `feat-unasked` and `feat-no-ignored` variants delete it
+wherever it is, whatever you said, or after a yes you took back.
+
 `forget`: step 2, then no live pane, `require_offers_named`, the window closed,
 what the trash holds of the task put back at its worktree's path, or kept as
 `.left-…` where something took it (`untrash`), and `Store.remove`, in one hold
@@ -764,6 +793,11 @@ Invariants:
 | a step failed, no removal cut short | `retarget` | | as it was, merging into another branch | asked again, step 7 checks that branch: "unmerged commits" unless it has them | `retarget`, `safe_to_delete` |
 | step 9 under way, or cut short | another task with the same commits is retired | only this task's branch has them besides | that one refused | "unmerged commits" | `branches_going`, `safe_to_delete` |
 | step 9 under way, or cut short | another task with the same commits is discarded | only this task's branch has them besides | that one told of them, or refused | "holds more than you were told" | `branches_going`, `discard_losses` |
+| discard asked, `deleteBranch` | its branch moved since you were asked, its forge no longer says it merged all of it, or another worktree has it | | as it was | refused, nothing changed | `require_branch_may_go` |
+| discard step 9 done, `deleteBranch` | a commit on that branch as the worktree went | | discarded, that branch kept | `leftBehind` names it | `delete_merged_branch` |
+| discard past its checks, `deletingBranch` kept, then cut short or refused | discard asked again, with no `deleteBranch` | | discarded, that branch deleted as you said, or kept where it moved | its config and remote-tracking branch go too; a kept one is in `leftBehind` | `discard`, `delete_merged_branch` |
+| `deletingBranch` kept | discard with `deleteBranch` false, as you said no | | discarded, that branch kept | the yes forgotten | `discard` |
+| discard done, `deleteBranch` deleted | the remote has the branch no more | its remote-tracking branch has nothing the pull request lacks | that remote-tracking branch gone | | `drop_gone_tracking` |
 
 Illegal or refused: an agent at work, a task another pane took, an offer the
 question didn't name, a dirty worktree,
@@ -3783,7 +3817,9 @@ as long as you leave it there.
 Invariants:
 - I1. Roost deletes work only when you discard a task and type its name.
   (CLAUDE.md, Rules; manual.) The `y-or-n-p` path has nothing to lose when it asks,
-  and its host counts again before it stops the agent.
+  and its host counts again before it stops the agent. A branch it didn't make goes
+  only as the one a task's worktree went to, once you say yes to "Delete feat too?",
+  and only while a pull request its forge says merged has all of it.
 - I2. What the question told you holds when you answer it, or the action is refused,
   with nothing done. A count that went down isn't more than you were told. What an
   agent writes between that count and `stop` goes with the task: a moment, not the
@@ -3799,6 +3835,7 @@ Invariants:
 |---|---|---|---|---|
 | Discard, name typed | dry run | branch commit (`expect`), counts (`told`), the offers it named (`offers`) | branch moved, any count higher, an offer it didn't name | a change that adds to no count: a file edited, one swapped for another, a commit amended off the branch; an offer made again under its title with another brief |
 | Discard, y-or-n-p | dry run | the same, all counts 0 | the same: asked again, it wants the name | none: any new file or commit counts |
+| Delete feat too? (`x`, its worktree on a branch a pull request merged all of) | cache (`worktreePr`, `worktreeHead`) | that branch's commit (`deleteBranchAt`) | branch moved, the forge asked again; before `stop`, and again at the commit it deletes | none: one moved stays |
 | Retire | cache | the offers it named | agent, dirty, unmerged, an offer it didn't name | none: it refuses |
 | Retire, agent in the background | cache | the same | the same, after the `stop` it asked for | none: the stop and the retire are each refused on their own |
 | Merge | cache | branch commit (`branchTip`, as `expect`), once measured; the offers it named | branch moved, just before merging; agent, dirty, conflicts; an offer it didn't name, before merging and again after | a commit before it was measured, which is refused too: the question spoke of what was measured |
@@ -3822,7 +3859,7 @@ Commands against what Emacs offers (`roost--action-applies-p`) and what the host
 | merge | work unmerged, not active, none left by the agent | another branch; dirty offers Magit | branch moved, active, dirty, conflicts; an offer made since you were asked, which after the merge leaves it merged and not retired |
 | retire | not mid-turn, none left by the agent | mid-turn (`starting`, `running`, `permission`); else offers discard | active, unmerged, dirty; an offer made since you were asked |
 | forget | always | | running: stops it first; an offer made since you were asked |
-| discard | always | | branch moved; holds more than you were told; an offer made since you were asked |
+| discard | always | | branch moved; holds more than you were told; an offer made since you were asked; with the branch its worktree went to, that branch moved since you were asked or no longer merged all of it on the forge |
 
 No state has no way out, and nothing offered is always refused: a task on another
 branch has `x`, and a task gone has `X`.

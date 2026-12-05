@@ -9602,6 +9602,188 @@ sys.exit(status)
         with patch.object(roost, "agent_path", lambda inherited: str(self.gh_dir)):
             self.assertNotIn("worktreePr", self.request("list", full=True)["result"][0])
 
+    def merged_on_another_branch(self):
+        """A task whose agent switched its worktree to a branch of its own,
+        feat, pushed it and had its pull request squash-merged, GitHub
+        deleting the branch: so `git branch -d feat` refuses it. The task,
+        and feat's tip."""
+        self.github()
+        task = self.create()
+        wt = Path(task["worktree"])
+        self.git("switch", "-q", "-c", "feat", cwd=wt)
+        there = self.commit_in(task, "there")
+        self.git("push", "-q", "-u", "origin", "feat", cwd=wt)
+        (self.gh_dir / "list.json").write_text(json.dumps([
+            dict(number=12, url="https://github.com/octo/repo/pull/12", headRefName="feat", state="MERGED",
+                 headRefOid=there, baseRefName="main")]))
+        self.git("branch", "-D", "feat", cwd=self.origin)
+        return task, there
+
+    def discard_told(self, task, **args):
+        told = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+        return self.request("discard", id=task["id"], expect=told.pop("commit"), told=told, **args)
+
+    def has_ref(self, ref, cwd=None):
+        return roost.git(cwd or self.repo, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 0
+
+    def test_discard_deletes_the_branch_a_pull_request_merged_all_of_when_you_say_so(self):
+        # x left feat behind every time (#309).
+        task, there = self.merged_on_another_branch()
+        self.assertEqual(roost.git(self.repo, "branch", "-d", "feat", check=False).returncode, 1)
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"], [])
+        self.assertNotIn("dropTracking", reply["result"])
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertFalse(self.has_ref("refs/heads/" + task["branch"]))
+        # With what Git kept of it, as `git branch -D` leaves nothing, and
+        # the remote-tracking branch of a branch the remote has no more.
+        self.assertEqual(roost.git(self.repo, "config", "--get-regexp", r"^branch\.feat\.", check=False).stdout, "")
+        self.assertFalse(self.has_ref("refs/remotes/origin/feat"))
+        # GitHub was asked again, of feat.
+        self.assertIn(["pr", "list", "--head", "feat"], [call[:4] for call in self.gh_calls()])
+
+    def test_discard_keeps_the_branch_a_pull_request_merged_unless_you_say_so(self):
+        task, there = self.merged_on_another_branch()
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+        self.assertTrue(self.has_ref("refs/remotes/origin/feat"))
+        self.assertEqual(self.git("config", "--get", "branch.feat.remote"), "origin")
+        self.assertFalse(self.has_ref("refs/heads/" + task["branch"]))
+
+    def test_discard_keeps_a_merged_branch_that_moved_since_you_were_asked(self):
+        task, there = self.merged_on_another_branch()
+        later = self.commit_in(task, "later")
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertEqual(reply, {"ok": False, "error": "feat has moved since you were asked; nothing was "
+                                                        "discarded, so look at it again"})
+        # Nothing was discarded.
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        self.assertTrue(self.has_ref("refs/heads/" + task["branch"]))
+        self.assertTrue(self.has_ref("refs/remotes/origin/feat"))
+        # Asked at the commit after the merge: GitHub merged none of it.
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=later)
+        self.assertEqual(reply, {"ok": False, "error": "Its forge doesn't say now that a pull request merged all "
+                                                        "of feat; nothing was discarded"})
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        # A yes refused leaves nothing behind for a discard you said no to.
+        self.assertNotIn("deletingBranch", roost.Store(str(self.state)).read(task["id"]))
+        self.assertTrue(self.discard_told(task)["ok"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
+
+    def test_discard_asked_again_once_the_worktree_went_deletes_the_branch_you_said_to(self):
+        # Emacs no longer sees the branch the worktree was on, so asks again
+        # without it.
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "delete_branch", side_effect=roost.RoostError("Killed")):
+            reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertEqual(reply, {"ok": False, "error": "Killed"})
+        self.assertFalse(Path(task["worktree"]).exists())
+        self.assertTrue(self.has_ref("refs/heads/feat"))
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertFalse(self.has_ref("refs/remotes/origin/feat"))
+
+    def test_discard_you_say_no_to_after_a_yes_keeps_the_branch(self):
+        # Your yes, refused once the agent stopped, then no when asked again.
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "stop", side_effect=roost.RoostError("Refused")):
+            self.assertFalse(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)["ok"])
+        self.assertEqual(roost.Store(str(self.state)).read(task["id"])["deletingBranch"]["branch"], "feat")
+        reply = self.discard_told(task, deleteBranch=False)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+
+    def test_a_yes_kept_for_a_branch_that_moved_since_keeps_it(self):
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "stop", side_effect=roost.RoostError("Refused")):
+            self.assertFalse(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)["ok"])
+        later = self.commit_in(task, "later")
+        # Asked by an Emacs that no longer sees feat.
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"],
+                         ["branch feat, kept, as it changed since you said to delete it"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
+
+    def test_discard_keeps_a_merged_branch_that_moves_as_its_worktree_goes(self):
+        # The teardown command runs in the worktree, on feat, without the
+        # registry lock: whatever commits there then stays.
+        task, there = self.merged_on_another_branch()
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there,
+                                  teardown="git commit -q --allow-empty -m late")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"],
+                         ["branch feat, which has moved since its pull request merged"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat~"), there)
+        self.assertEqual(self.git("config", "--get", "branch.feat.remote"), "origin")
+        self.assertTrue(self.has_ref("refs/remotes/origin/feat"))
+        self.assertFalse(self.has_ref("refs/heads/" + task["branch"]))
+
+    def test_discard_keeps_a_merged_branch_another_task_takes_as_its_worktree_goes(self):
+        # A task retargeted to merge into feat while the registry lock was
+        # let go for the teardown has it now.
+        task, there = self.merged_on_another_branch()
+        other = self.create(name="other")
+        original = roost.remove_worktrees
+
+        def retargeting(store, *args, **kwargs):
+            record = store.read(other["id"])
+            record["integrationBranch"] = "feat"
+            store.save(record)
+            return original(store, *args, **kwargs)
+
+        with patch.object(roost, "remove_worktrees", retargeting):
+            reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"], ["branch feat, which a task now works on or merges into"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+
+    def test_discard_keeps_the_remote_tracking_branch_of_a_branch_the_remote_still_has(self):
+        task, there = self.merged_on_another_branch()
+        self.git("push", "-q", "origin", "feat")
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertEqual(self.git("rev-parse", "refs/remotes/origin/feat"), there)
+        # Nor ever the remote's branch.
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat", cwd=self.origin), there)
+
+    def test_discard_keeps_a_remote_tracking_branch_that_has_more_than_merged(self):
+        task, there = self.merged_on_another_branch()
+        wt = Path(task["worktree"])
+        later = self.commit_in(task, "later")
+        self.git("update-ref", "refs/remotes/origin/feat", later)
+        self.git("reset", "-q", "--hard", there, cwd=wt)
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertEqual(self.git("rev-parse", "refs/remotes/origin/feat"), later)
+
+    def test_discard_deletes_only_a_branch_of_the_tasks_worktree_its_forge_merged(self):
+        task, there = self.merged_on_another_branch()
+        main = self.git("rev-parse", "main")
+        for branch, at, error in (
+                ("main", main, "main is a branch a task works on or merges into, so Roost won't delete it; "
+                               "nothing was discarded"),
+                (task["branch"], task["baseCommit"], "%r is not a branch Roost can delete with the task"
+                 % task["branch"]),
+                ("--force", there, "'--force' is not a branch Roost can delete with the task")):
+            self.assertEqual(self.discard_told(task, deleteBranch=branch, deleteBranchAt=at),
+                             {"ok": False, "error": error})
+        # Checked out elsewhere.
+        other = self.root / "elsewhere"
+        self.git("worktree", "add", "-q", "--detach", str(other), there)
+        self.git("switch", "-q", "--ignore-other-worktrees", "feat", cwd=other)
+        self.assertEqual(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there),
+                         {"ok": False, "error": "feat is checked out in %s; nothing was discarded"
+                          % roost.shown(os.path.realpath(other))})
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        self.assertTrue(self.has_ref("refs/heads/feat"))
+
     def test_a_pull_request_from_a_branch_of_the_same_name_is_not_the_worktrees(self):
         # A task retired earlier, or someone else's fork, with a branch of
         # the name its agent chose.
