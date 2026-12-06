@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Roost asks for Ghostel 0.68.0. Ghostel 0.67.0 stopped Emacs crashing
+  when a terminal grew wider without its lines wrapped again, and sizes a
+  terminal's cells by the window it shows in, as on a frame with another
+  font. When upgrading, update Ghostel and its native module if
+  `M-x roost-doctor` says it is older.
+
 - A task whose pull request merged after its agent's last reply says
   `merged`, though you never opened it, as when you merged it from another
   conversation: merging it acted on that reply. It said `ready` until you

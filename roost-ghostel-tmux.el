@@ -11,7 +11,7 @@
 ;; when `roost-terminal-backend' is `ghostel-tmux', its default; with
 ;; tmux-control it is never loaded.
 ;;
-;; It needs Ghostel 0.65.0 and ghostel-tmux 0.4.0 or newer.  Each
+;; It needs Ghostel 0.68.0 and ghostel-tmux 0.4.0 or newer.  Each
 ;; function here has the name and arguments of
 ;; the one of tmux-control it stands for, after the prefix.  A definition
 ;; that still has to work around something in ghostel-tmux says so,

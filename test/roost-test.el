@@ -14401,7 +14401,7 @@ nil), it is discarded."
             (checks (roost--doctor-local-checks)))
        (should (nth 1 (assoc "ghostel-tmux" checks)))
        (should-not (nth 1 (assoc "Ghostel" checks)))
-       (should (string-match-p "0.65.0 or newer" (nth 3 (assoc "Ghostel" checks))))
+       (should (string-match-p "0.68.0 or newer" (nth 3 (assoc "Ghostel" checks))))
        (should-not (assoc "tmux-control" checks))
        (should-not (assoc "Eat" checks)))
      (let* ((roost-terminal-backend 'tmux-control)
