@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Roost asks for Ghostel 0.68.0. Ghostel 0.67.0 stopped Emacs crashing
+  when a terminal grew wider without its lines wrapped again, and sizes a
+  terminal's cells by the window it shows in, as on a frame with another
+  font. When upgrading, update Ghostel and its native module if
+  `M-x roost-doctor` says it is older.
+
 - Discarding a task with work to lose asks you to type `discard`, not the
   task's name, which was long to type for a long name with spaces, and
   hard to dictate. `Discard.`, with a capital and a full stop, does too.
