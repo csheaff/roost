@@ -1071,6 +1071,77 @@ From the window it is in, or the one beside it, as from a terminal."
                     problems))))))
     (nreverse problems)))
 
+(defun roost-sweep--check-hover (view state width)
+  "Problems hovering over STATE's row in VIEW at WIDTH, a sidebar.
+Each row but the current task's shows its button while the mouse is
+over it: over its status, in the window under the mouse alone, keeping
+the row's width; its click shows that task's actions; a redraw keeps
+it; and it goes once the mouse leaves the window."
+  (let (problems)
+    (dolist (layout '(selected both))
+      (roost-sweep--world
+        (save-window-excursion
+          (let* ((buffer (roost-sweep--draw view state width layout))
+                 (row (roost-sweep--row state))
+                 (help (and row (get-text-property row 'help-echo)))
+                 (windows (get-buffer-window-list buffer))
+                 (window (car windows))
+                 (place (roost-sweep--layout layout))
+                 (shown (lambda ()
+                          (let* ((row (roost-sweep--row state))
+                                 (end (save-excursion (goto-char row) (line-end-position)))
+                                 (overlay (seq-find (lambda (o) (overlay-get o 'display)) (overlays-in row end))))
+                            (and overlay
+                                 (cons overlay (concat (buffer-substring-no-properties row (overlay-start overlay))
+                                                       (overlay-get overlay 'display))))))))
+            (unwind-protect
+                (when (and row (get-text-property row 'roost-row-hover) (functionp help))
+                  (let ((width (save-excursion (goto-char row)
+                                               (string-width (buffer-substring row (line-end-position))))))
+                    (condition-case err
+                        (progn
+                          (funcall help window buffer row)
+                          (pcase-let ((`(,overlay . ,text) (funcall shown)))
+                            (cond
+                             ((not overlay) (push (format "hovering, shown %s, shows no button" place) problems))
+                             (t
+                              (unless (eq (overlay-get overlay 'window) window)
+                                (push (format "hovering, shown %s, shows its button in another window" place)
+                                      problems))
+                              (unless (= (string-width text) width)
+                                (push (format "hovering, shown %s, makes the row %d columns, not %d"
+                                              place (string-width text) width)
+                                      problems))
+                              (let* ((display (overlay-get overlay 'display))
+                                     (at (1- (length display))))
+                                (unless (and (eq (get-text-property at 'keymap display) roost--row-menu-map)
+                                             (equal (get-text-property at 'roost-task display)
+                                                    (roost-sweep--key state)))
+                                  (push (format "hovering, shown %s, shows a button not for this task" place)
+                                        problems))
+                                ;; Clicked, as Emacs gives a click on a string.
+                                (let ((click (list 'mouse-1 (list window row '(0 . 0) 0 (cons display at)))))
+                                  (condition-case err
+                                      (roost-dashboard-mouse-menu click)
+                                    (roost-sweep-outside
+                                     (unless (eq (cadr err) 'popup-menu)
+                                       (push (format "its button, shown %s, reaches %s" place (cadr err))
+                                             problems)))
+                                    (error (push (format "its button, shown %s, fails: %S" place err) problems)))))
+                              (roost-sweep--at-width width (funcall (roost-sweep--view view :render)))
+                              (unless (funcall shown)
+                                (push (format "a redraw, shown %s, hides the button under the mouse" place)
+                                      problems))
+                              (cl-letf (((symbol-function 'mouse-pixel-position)
+                                         (lambda () (cons (selected-frame) (cons -50 10)))))
+                                (roost--row-hover-check (list nil 0) 0.25))
+                              (when (or (funcall shown) roost--row-hover-timer)
+                                (push (format "leaving, shown %s, keeps the button" place) problems))))))
+                      (error (push (format "hovering, shown %s, fails: %S" place err) problems)))))
+              (roost--row-hover-hide)
+              (kill-buffer buffer))))))
+    (delete-dups (nreverse problems))))
+
 (defun roost-sweep--check-named-keys (view state width)
   "Problems with the keys VIEW for STATE at WIDTH tells you to press.
 Each key in what to do next must be bound there to a command that
@@ -1489,6 +1560,11 @@ Return them as (PROBLEM . PLACES), PLACES naming the view, state and width."
   :tags '(sliced)
   (roost-test--isolated
    (roost-sweep--report (roost-sweep--run #'roost-sweep--check-key-clicks '(panel)))))
+
+(ert-deftest roost-sweep-a-sidebar-row-shows-its-button-on-hover ()
+  :tags '(sliced)
+  (roost-test--isolated
+   (roost-sweep--report (roost-sweep--run #'roost-sweep--check-hover '(sidebar)))))
 
 (ert-deftest roost-sweep-a-narrow-sidebar-hides-no-status ()
   "At any width, each task's row fits, and ends in its status or its mark."

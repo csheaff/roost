@@ -13776,6 +13776,163 @@ task's actions, as mouse-3 on the row does."
                          'pointer 'hand)
                    (plist-put (copy-sequence row) 'keymap roost--row-menu-map)))))
 
+;;;; Trial: the button only on the row under the mouse
+
+(defvar roost--row-hover-method 'help-echo
+  "How a sidebar row shows its button, in this trial.
+nil: every row that has room ends with it, as on main.  Otherwise only
+the current task's row does, and another shows it over its status
+while the mouse is over the row, found by: `help-echo', the row's
+`help-echo' function, which Emacs calls as the mouse moves over it, and
+a timer that looks where the mouse is till it leaves; `track', the
+mouse's every movement, while `roost--row-hover-tracking' is on.")
+
+(defvar roost--row-hover nil
+  "The overlay that shows a row's button over its status, or nil.")
+
+(defvar roost--row-hover-timer nil
+  "The timer that hides `roost--row-hover' once the mouse leaves its row.")
+
+(defvar roost--row-hover-calls 0
+  "How many times a trial's hook ran, to measure what it costs.")
+
+(defun roost--row-hover-range (pos)
+  "The start and end of what the button covers on the row at POS.
+Its status, and the gap before it, or the row's last three columns."
+  (save-excursion
+    (goto-char pos)
+    (let* ((bol (line-beginning-position))
+           (end (line-end-position))
+           (start (if (and (> end bol) (get-text-property (1- end) 'roost-row-status))
+                      (previous-single-property-change end 'roost-row-status nil bol)
+                    end)))
+      (while (and (> start bol) (< (string-width (buffer-substring start end)) 3))
+        (setq start (1- start)))
+      (when (and (> start bol) (eq (char-before start) ?\s))
+        (setq start (1- start)))
+      (cons start end))))
+
+(defun roost--row-hover-show (window pos)
+  "Show the button on the row at POS in WINDOW, a sidebar's, if it has none.
+Hide any other row's."
+  (cl-incf roost--row-hover-calls)
+  (with-current-buffer (window-buffer window)
+    (let ((key (get-text-property pos 'roost-task)))
+      (if (not (and key (get-text-property pos 'roost-row-hover)))
+          (roost--row-hover-hide)
+        (pcase-let ((`(,start . ,end) (roost--row-hover-range pos))
+                    (shown roost--row-hover))
+          (unless (and shown (eq (overlay-buffer shown) (current-buffer))
+                       (eq (overlay-get shown 'window) window)
+                       (= (overlay-start shown) start))
+            (roost--row-hover-hide)
+            (let* ((row (list 'roost-task key 'keymap roost--dashboard-row-map))
+                   (overlay (make-overlay start end nil t nil))
+                   (echo (get-text-property pos 'roost-row-echo)))
+              ;; In that window alone: another frame's sidebar shows the
+              ;; same buffer, and its mouse is elsewhere.
+              (overlay-put overlay 'window window)
+              (overlay-put overlay 'roost-task key)
+              (overlay-put overlay 'display
+                           (concat (apply #'propertize
+                                          (make-string (- (string-width (buffer-substring start end)) 2) ?\s)
+                                          'mouse-face 'highlight 'help-echo echo row)
+                                   (roost--row-menu-button row (roost--row-menu-frame (current-buffer)))))
+              (setq roost--row-hover overlay)
+              (when (eq roost--row-hover-method 'help-echo)
+                (roost--row-hover-watch roost--note-mouse-interval)))))))))
+
+(defun roost--row-hover-watch (interval &optional state)
+  "Look at the mouse every INTERVAL seconds, with STATE as it was last seen.
+As `roost--note-watch-mouse' does for the note button."
+  (when (timerp roost--row-hover-timer) (cancel-timer roost--row-hover-timer))
+  (setq roost--row-hover-timer
+        (run-with-timer interval interval #'roost--row-hover-check (or state (list nil 0)) interval)))
+
+(defun roost--row-hover-hide ()
+  "Hide the button `roost--row-hover-show' showed, if any.
+Return its window and its task's key, or nil."
+  (when (timerp roost--row-hover-timer)
+    (cancel-timer roost--row-hover-timer)
+    (setq roost--row-hover-timer nil))
+  (when-let* ((shown roost--row-hover))
+    (setq roost--row-hover nil)
+    (prog1 (and (overlay-buffer shown) (window-live-p (overlay-get shown 'window))
+                (cons (overlay-get shown 'window) (overlay-get shown 'roost-task)))
+      (delete-overlay shown))))
+
+(defun roost--row-hover-echo (window object pos)
+  "The row's tooltip, for Emacs to show as the mouse is at POS in WINDOW.
+Shows the row's button: OBJECT is the sidebar's buffer."
+  (when (and (window-live-p window) (bufferp object))
+    (roost--row-hover-show window pos))
+  (and (bufferp object) (get-text-property pos 'roost-row-echo object)))
+
+(defun roost--row-hover-under-mouse ()
+  "The window and position under the mouse, as (WINDOW . POS), or nil.
+Nil too when the mouse is over no window's text.  Outside its frames,
+Emacs gives the last frame the mouse was in, at a place outside it, as
+`roost--note-follow-mouse' found."
+  (pcase-let ((`(,frame ,x . ,y) (mouse-pixel-position)))
+    (when-let* (((and frame x y (frame-visible-p frame)))
+                (window (window-at-x-y x y frame))
+                (posn (posn-at-x-y x y frame))
+                ((eq (posn-window posn) window))
+                ((not (posn-area posn)))
+                (pos (posn-point posn)))
+      (cons window pos))))
+
+(defun roost--row-hover-same-row-p (window pos)
+  "Whether POS in WINDOW is on the row whose button shows."
+  (when-let* ((shown roost--row-hover)
+              ((eq window (overlay-get shown 'window)))
+              ((eq (window-buffer window) (overlay-buffer shown))))
+    (with-current-buffer (overlay-buffer shown)
+      (equal (get-text-property pos 'roost-task) (overlay-get shown 'roost-task)))))
+
+(defun roost--row-hover-check (state interval)
+  "Hide the row's button once the mouse is off its row.
+Emacs reports the mouse only over text that has a help-echo, and not
+as it leaves the frame, so this runs every INTERVAL seconds while the
+button shows.  STATE holds the mouse's last position and how many looks
+it has rested there; while it rests, the looks slow down."
+  (cl-incf roost--row-hover-calls)
+  (let ((mouse (mouse-pixel-position)))
+    (if (equal mouse (car state))
+        (cl-incf (cadr state))
+      (setcar state mouse)
+      (setcar (cdr state) 0))
+    (pcase-let ((`(,window . ,pos) (roost--row-hover-under-mouse)))
+      (cond ((not (and window (roost--row-hover-same-row-p window pos)))
+             (roost--row-hover-hide))
+            ((and (= interval roost--note-mouse-interval) (> (cadr state) 8))
+             (roost--row-hover-watch 1 state))
+            ((and (/= interval roost--note-mouse-interval) (zerop (cadr state)))
+             (roost--row-hover-watch roost--note-mouse-interval state))))))
+
+(defun roost--row-hover-moved (event)
+  "Show the button on the sidebar row the mouse moved to in EVENT, or hide it."
+  (interactive "e")
+  (cl-incf roost--row-hover-calls)
+  (let* ((posn (event-start event))
+         (window (posn-window posn))
+         (pos (posn-point posn)))
+    (if (and (windowp window) (not (posn-area posn)) pos
+             (equal (buffer-name (window-buffer window)) roost--sidebar-buffer))
+        (unless (roost--row-hover-same-row-p window pos)
+          (roost--row-hover-show window pos))
+      (roost--row-hover-hide))))
+
+(define-minor-mode roost--row-hover-tracking
+  "Watch every movement of the mouse, for the `track' trial."
+  :global t
+  (if roost--row-hover-tracking
+      (progn (setq track-mouse t)
+             (define-key special-event-map [mouse-movement] #'roost--row-hover-moved))
+    (setq track-mouse nil)
+    (define-key special-event-map [mouse-movement] nil)
+    (roost--row-hover-hide)))
+
 (defvar-keymap roost--project-row-map
   :doc "Keys on a project the sidebar lists for a new task."
   "RET" #'roost-sidebar-new-task
@@ -15539,6 +15696,8 @@ under a dozen columns, `roost--status-mark' stands for it."
                                              (if-let* ((own (get-text-property 0 'face label)))
                                                  (delq nil (list own face))
                                                face)
+                                             ;; What a button on hover covers.
+                                             'roost-row-status t
                                              'roost-tint
                                              (and (equal label status) (not idle)
                                                   (car (memq (roost--status-word-face attention)
@@ -15625,6 +15784,7 @@ Collapsed, it is a strip with a button to expand it; see
          ;; The line each window showing it starts at, which erasing loses.
          (starts (mapcar (lambda (shown) (cons shown (line-number-at-pos (window-start shown))))
                          (get-buffer-window-list (current-buffer) nil t)))
+         (hovered (roost--row-hover-hide))
          (inhibit-read-only t))
     (erase-buffer)
     (setq header-line-format
@@ -15696,24 +15856,38 @@ Collapsed, it is a strip with a button to expand it; see
                    ;; shows its actions, where the row still says its
                    ;; status in a word beside a dozen columns of its name,
                    ;; and fits.  A narrower row keeps those, and mouse-3.
-                   (text (roost--sidebar-row task (- width 3)))
-                   (button (and (<= (+ (string-width text) 3) width)
+                   ;; On hover, any row but the current task's shows its
+                   ;; button only while the mouse is over it, over its
+                   ;; status: see `roost--row-hover-show'.
+                   (hover (and roost--row-hover-method (not (roost--current-task-p task))))
+                   (text (roost--sidebar-row task (if hover width (- width 3))))
+                   (button (and (not hover)
+                                (<= (+ (string-width text) 3) width)
                                 (not (and (> (length text) 0)
-                                          (get-text-property (1- (length text)) 'roost-mark text))))))
-              (if (not button)
-                  (setq text (roost--sidebar-row task width))
-                ;; Out to the row's end, as a status word is, so that each
-                ;; button lines up at the window's edge, apart from the name.
-                (setq text (concat text (make-string (max 0 (- width 3 (string-width text))) ?\s))))
+                                          (get-text-property (1- (length text)) 'roost-mark text)))))
+                   (echo (format "%s\n%s\n%s · %s\n%smouse-1: open · mouse-3: actions"
+                                 (roost--field task 'name)
+                                 ;; In full, which a narrow row has no room for.
+                                 (roost--with-since-looked task (roost--row-word task))
+                                 (roost--host-label host)
+                                 (or repo "?")
+                                 (roost--large-change-echo task))))
+              (cond (hover
+                     ;; Out to the window's edge, where the button goes.
+                     (setq text (concat text (make-string (max 0 (- width (string-width text))) ?\s))))
+                    ((not button)
+                     (setq text (roost--sidebar-row task width)))
+                    (t
+                     ;; Out to the row's end, as a status word is, so that each
+                     ;; button lines up at the window's edge, apart from the name.
+                     (setq text (concat text (make-string (max 0 (- width 3 (string-width text))) ?\s)))))
               (insert (apply #'propertize text
                              'mouse-face 'highlight
-                             'help-echo (format "%s\n%s\n%s · %s\n%smouse-1: open · mouse-3: actions"
-                                                (roost--field task 'name)
-                                                ;; In full, which a narrow row has no room for.
-                                                (roost--with-since-looked task (roost--row-word task))
-                                                (roost--host-label host)
-                                                (or repo "?")
-                                                (roost--large-change-echo task))
+                             'help-echo (if (eq roost--row-hover-method 'help-echo)
+                                            #'roost--row-hover-echo
+                                          echo)
+                             'roost-row-echo echo
+                             'roost-row-hover hover
                              row)
                       (if (not button) ""
                         (let ((gap (apply #'propertize " " 'mouse-face 'highlight row))
@@ -15781,7 +15955,10 @@ Collapsed, it is a strip with a button to expand it; see
             (set-window-parameter shown 'roost-followed current)
             (roost--sidebar-bring-row shown row)))))
     ;; Redrawing removed the highlight with the text.
-    (roost--sidebar-mark-selection)))
+    (roost--sidebar-mark-selection)
+    ;; And the button on the row the mouse is over.
+    (when-let* ((row (and hovered (roost--task-row (cdr hovered)))))
+      (roost--row-hover-show (car hovered) row))))
 
 (defun roost--sidebar-current (window)
   "The key of the task WINDOW, a sidebar's, marks as the one you work on.

@@ -3632,9 +3632,11 @@ terminal's, on a pty.  Skips the test where it can't be made."
          (forward-line)
          (should-not (memq 'roost-current (ensure-list (get-text-property (point) 'face))))
          ;; Long names are cut to fit, keeping the status when it fits.
+         ;; Another task's row shows its button only on hover, so its
+         ;; name has those columns.
          (should (seq-some (lambda (line) (and (string-prefix-p " a-task" line)
-                                                (string-suffix-p "running  ⋯" line)
-                                                (string-match-p "a-task-with-a-ver…" line)
+                                                (string-suffix-p "running" line)
+                                                (string-match-p "a-task-with-a-very-l…" line)
                                                 (<= (string-width line) roost-sidebar-width)))
                            lines)))
        ;; Task commands find the task on the line, as in the dashboard.
@@ -3642,7 +3644,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
        (search-forward "budget-alerts")
        (should (equal (roost--field (roost--task-at-point) 'id) "1111111111111111"))
        (search-forward "a-task")
-       (let ((help (get-text-property (1- (point)) 'help-echo)))
+       (let ((help (get-text-property (1- (point)) 'roost-row-echo)))
          (should (string-match-p "a-task-with-a-very-long-name-indeed" help))
          (should (string-match-p "dev · /srv/ledger" help)))
        ;; On the heading, a new task's draft starts in that project.
@@ -3655,6 +3657,73 @@ terminal's, on a pty.  Skips the test where it can't be made."
            (search-forward "+")
            (push-button (1- (point))))
          (should (string-suffix-p ":dev:/srv/ledger/" started)))))))
+
+;; Trial: the row button on hover.
+(ert-deftest roost-sidebar-shows-a-row-button-on-hover ()
+  (roost-test--isolated
+   (let ((roost--current-task '("dev" "1111111111111111")) (roost-watch-mode t)
+         (roost--row-hover-method 'help-echo))
+     (roost--cache-task "dev" (append '((name . "budget-alerts") (repo . "/srv/ledger"))
+                                      (roost-test--task "1111111111111111" "permission")))
+     (roost--cache-task "dev" (append '((name . "parser") (repo . "/srv/ledger"))
+                                      (roost-test--task "2222222222222222" "running")))
+     (roost--cache-task "dev" (append '((name . "docs") (repo . "/srv/ledger"))
+                                      (roost-test--task "3333333333333333" "idle")))
+     (save-window-excursion
+       (with-current-buffer (get-buffer-create roost--sidebar-buffer)
+         (roost-sidebar-list-mode)
+         (set-window-buffer (selected-window) (current-buffer))
+         (unwind-protect
+             (let* ((window (selected-window))
+                    (shown (lambda (key)
+                             (save-excursion
+                               (goto-char (roost--task-row key))
+                               (let ((overlay (seq-find (lambda (o) (overlay-get o 'display))
+                                                        (overlays-in (point) (line-end-position)))))
+                                 (concat (buffer-substring-no-properties
+                                          (point) (if overlay (overlay-start overlay) (line-end-position)))
+                                         (and overlay (substring-no-properties (overlay-get overlay 'display)))))))))
+               (roost--render-sidebar)
+               ;; Only the current task's row has its button without hover.
+               (should (string-suffix-p "permission  ⋯" (funcall shown '("dev" "1111111111111111"))))
+               (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222"))))
+               (should-not (seq-find (lambda (o) (overlay-get o 'display)) (overlays-in (point-min) (point-max))))
+               ;; Emacs calls the row's help-echo as the mouse moves over it:
+               ;; the button covers its status, in that window alone.
+               (let* ((row (roost--task-row '("dev" "2222222222222222")))
+                      (help (get-text-property row 'help-echo))
+                      (before (funcall shown '("dev" "2222222222222222"))))
+                 (should (functionp help))
+                 (should (string-prefix-p "parser\nrunning" (funcall help window (current-buffer) row)))
+                 (let ((after (funcall shown '("dev" "2222222222222222"))))
+                   (should (string-suffix-p "  ⋯" after))
+                   (should-not (string-match-p "running" after))
+                   (should (= (string-width after) (string-width before))))
+                 (should (eq (overlay-get roost--row-hover 'window) window))
+                 (should (timerp roost--row-hover-timer))
+                 ;; A click on it shows that task's actions.
+                 (let ((button (overlay-get roost--row-hover 'display)))
+                   (should (eq (get-text-property (1- (length button)) 'keymap button) roost--row-menu-map))
+                   (should (equal (get-text-property (1- (length button)) 'roost-task button)
+                                  '("dev" "2222222222222222"))))
+                 ;; A redraw keeps it where the mouse is.
+                 (roost--render-sidebar)
+                 (should (string-suffix-p "  ⋯" (funcall shown '("dev" "2222222222222222"))))
+                 ;; A row with no status shows it in its last columns.
+                 (let ((idle (roost--task-row '("dev" "3333333333333333"))))
+                   (funcall help window (current-buffer) idle)
+                   (should (string-suffix-p "  ⋯" (funcall shown '("dev" "3333333333333333"))))
+                   (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222")))))
+                 ;; Once the mouse is off the row, or outside the frames, it goes.
+                 (dolist (mouse (list (cons (selected-frame) (cons -50 10)) (list nil)))
+                   (funcall help window (current-buffer) row)
+                   (cl-letf (((symbol-function 'mouse-pixel-position) (lambda () mouse)))
+                     (roost--row-hover-check (list nil 0) 0.25))
+                   (should-not roost--row-hover)
+                   (should-not roost--row-hover-timer)
+                   (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222")))))))
+           (roost--row-hover-hide)
+           (kill-buffer)))))))
 
 (ert-deftest roost-reads-a-state-file-holding-no-list-as-empty ()
   ;; Damaged, a file of projects, hosts or notes is as good as missing,
@@ -6035,7 +6104,7 @@ Read from the layout transient keeps, whose form varies by version."
          ;; Its mark stands for a word there, and it has no button.
          (should (string-suffix-p " ?" (buffer-substring (line-beginning-position) (line-end-position))))
          (should (string-prefix-p "budget-alerts\npermission\n"
-                                  (get-text-property (match-beginning 0) 'help-echo)))))
+                                  (get-text-property (match-beginning 0) 'roost-row-echo)))))
      ;; A name another task shares keeps the ID that tells them apart.
      (let ((twin (funcall task "6666666666666666" "budget-alerts" "permission")))
        (dolist (width '(12 16 30))
@@ -9095,11 +9164,11 @@ the host records, and the host what each sends."
          ;; Nothing waits.
          (should (equal (string-trim (substring-no-properties (car header-line-format))) "Roost"))
          (goto-char (roost--task-row (roost--key task)))
-         (should (looking-at " fix auth ± +⋯\n"))
+         (should (looking-at " fix auth ± +\n"))
          (search-forward "±")
          (should (eq (get-text-property (1- (point)) 'face) 'roost-dim))
          (should (string-match-p "\n± 560 lines in 12 files, 3 top-level directories\nmouse-1"
-                                 (get-text-property (1- (point)) 'help-echo)))
+                                 (get-text-property (1- (point)) 'roost-row-echo)))
          (goto-char (roost--task-row (roost--key small)))
          (should-not (string-match-p "±" (buffer-substring (point) (line-end-position)))))
        (let ((tasks (list task small)))
@@ -11057,7 +11126,7 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
      (with-temp-buffer
        (roost-sidebar-list-mode)
        (roost--render-sidebar)
-       (should (= (how-many "merged  ⋯$" (point-min) (point-max)) 2)))
+       (should (= (how-many "merged$" (point-min) (point-max)) 2)))
      ;; Retiring it asks only whether to.
      (let (asked)
        (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt asked) nil)))
@@ -17460,7 +17529,7 @@ it of the same ID's, or nil for the first."
      (with-temp-buffer
        (roost-sidebar-list-mode)
        (roost--render-sidebar)
-       (let ((names (seq-keep (lambda (line) (and (string-match "^\\( *[a-z ]*[a-z]\\) +running  ⋯$" line)
+       (let ((names (seq-keep (lambda (line) (and (string-match "^\\( *[a-z ]*[a-z]\\) +running$" line)
                                                   (match-string 1 line)))
                               (split-string (buffer-string) "\n"))))
          (should (equal names '(" orphan" " ledger" "   docs" "     docs tests" " budget")))))
