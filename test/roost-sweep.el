@@ -196,6 +196,11 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
     ("merged, seen" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 2) (landed . t) (dirty)
      (diff . "1 file +12 −3") (files . ,(roost-sweep--files '("report.py" . committed)))
      (pr (number . 14) (url . "https://github.com/o/r/pull/14") (state . "MERGED")))
+    ;; Merged from another conversation after its agent's last reply, unopened here.
+    ("merged after its reply" (status . "ready") (live . t) (ahead . 2) (landed . t) (dirty)
+     (updatedAt . "2026-10-03T20:00:00+00:00")
+     (pr (number . 17) (url . "https://github.com/o/r/pull/17") (state . "MERGED")
+         (mergedAt . "2026-10-03T20:05:00Z")))
     ("commits since a merge" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 3)
      (landed) (dirty) (pr (number . 15) (url . "https://github.com/o/r/pull/15")) (prStatus (state . "MERGED")))
     ("merged, stopped" (status . "stopped") (live) (seen . "2026-10-03T20:00:00+00:00") (ahead . 0) (landed . t)
