@@ -9125,7 +9125,12 @@ the host records, and the host what each sends."
            (should (<= (string-width row) 11))
            (should (string-match-p "\\` … 444444 \\?\\'" row)))
          (should (string-match-p "\\`  … 444444 \\?\\'" (roost--sidebar-row twin 12)))
-         (should (string-match-p "\\`   fix auth 444444 ± +permission\\'" (roost--sidebar-row twin 32)))))
+         (should (string-match-p "\\`   fix auth 444444 ± +permission\\'" (roost--sidebar-row twin 32)))
+         ;; Started from a task in another repository, it is listed in its
+         ;; own, with nothing above it to sit under.
+         (setq twin (roost--cache-task "dev" (cons '(repo . "/srv/other") twin)))
+         (should (= (roost--nesting twin) 0))
+         (should (string-match-p "\\` fix auth ± +permission\\'" (roost--sidebar-row twin 32)))))
      ;; The panel says how large, and where.
      (with-temp-buffer
        (roost-task-info-mode)

@@ -288,6 +288,9 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
     ("started from another task" (status . "running") (live . t) (parentState . "offers a task"))
     ("started from a task since retired" (status . "ready") (live . t) (parent . "ffffffffffffffff")
      (parentName . "Write the parser"))
+    ;; Offered for another repository, which lists it at the top of its own.
+    ("started for another project" (status . "running") (live . t) (parentState . "offers a task")
+     (repo . "/home/user/parser"))
     ;; Two of the three tasks a draft made from one prompt: both change
     ;; ledger.py, and each a file the other leaves alone.  The third is finished.
     ("first attempt" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 1)

@@ -9,6 +9,10 @@ What each release changes, and what to do when upgrading. Newest first.
   reads why and offers it again with a few words, the rest in its brief.
   Offers waiting from before you upgrade keep their titles. Nothing to do
   when upgrading.
+- A task an agent offered for another project, and you started, is no
+  longer indented in that project's list in the sidebar and dashboard, as
+  if it sat under a task there. It starts its own line. Nothing to do when
+  upgrading.
 
 - Each task's row in the sidebar ends with a small `⋯` button. A click
   on it shows the task's actions, as `mouse-3` on the row does, so you can
