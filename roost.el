@@ -13731,14 +13731,28 @@ off or the display draws no such image."
             (svg-rectangle svg x y side side :rx (* 0.25 side) :fill fill)
             (dolist (i '(-1 0 1))
               (svg-circle svg (+ (/ width 2.0) (* i 0.27 side)) (/ height 2.0) r :fill dots))
-            (puthash key (svg-image svg :ascent 'center) roost--row-menu-images))))))
+            ;; A pixel for a pixel: scaled, it would outgrow its two columns.
+            (puthash key (svg-image svg :ascent 'center :scale 1) roost--row-menu-images))))))
+
+(defun roost--row-menu-frame (buffer)
+  "The frame to draw BUFFER's row buttons for, or nil to draw none.
+Its buffer is one, shown in each frame that has a sidebar: an image is
+as many pixels in each, so drawn for frames whose characters differ in
+size it would fill too few columns in one and too many in another."
+  (let* ((frames (delete-dups (mapcar #'window-frame (get-buffer-window-list buffer nil t))))
+         (frame (or (car frames) (selected-frame))))
+    (and (seq-every-p (lambda (other)
+                        (and (= (frame-char-width other) (frame-char-width frame))
+                             (= (frame-char-height other) (frame-char-height frame))))
+                      frames)
+         frame)))
 
 (defun roost--row-menu-button (row &optional frame)
   "The button that ends a sidebar row, ROW being the task's text properties.
 Two columns: a button drawn for FRAME, or ` ⋯' where none can be drawn
-\(` …' in a font without it).  A click on it shows the task's actions,
-as mouse-3 on the row does."
-  (let ((image (roost--row-menu-image frame)))
+or FRAME is nil \(` …' in a font without it).  A click on it shows the
+task's actions, as mouse-3 on the row does."
+  (let ((image (and frame (roost--row-menu-image frame))))
     (apply #'propertize (cond (image "⋯⋯")
                               ((char-displayable-p ?⋯) " ⋯")
                               (t " …"))
@@ -15661,9 +15675,16 @@ Collapsed, it is a strip with a button to expand it; see
             (put-text-property start (point) 'roost-directory
                                (roost--project-directory (cadr group))))
           (dolist (task (cdr group))
-            (let ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map)))
-              ;; Three columns kept for a space and the button that shows its actions.
-              (insert (apply #'propertize (roost--sidebar-row task (- width 3))
+            (let* ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map))
+                   ;; Three columns kept for a space and the button that
+                   ;; shows its actions, where the least of the row leaves
+                   ;; them: a narrow row keeps its name, ID and status, and
+                   ;; mouse-3.
+                   (text (roost--sidebar-row task (- width 3)))
+                   (button (<= (+ (string-width text) 3) width)))
+              (unless button
+                (setq text (roost--sidebar-row task width)))
+              (insert (apply #'propertize text
                              'mouse-face 'highlight
                              'help-echo (format "%s\n%s\n%s · %s\n%smouse-1: open · mouse-3: actions"
                                                 (roost--field task 'name)
@@ -15673,12 +15694,13 @@ Collapsed, it is a strip with a button to expand it; see
                                                 (or repo "?")
                                                 (roost--large-change-echo task))
                              row)
-                      (let ((gap (apply #'propertize " " 'mouse-face 'highlight row))
-                            (button (roost--row-menu-button row (and window (window-frame window)))))
-                        (when (roost--current-task-p task)
-                          (add-face-text-property 0 1 'roost-current t gap)
-                          (add-face-text-property 0 (length button) 'roost-current t button))
-                        (concat gap button))
+                      (if (not button) ""
+                        (let ((gap (apply #'propertize " " 'mouse-face 'highlight row))
+                              (button (roost--row-menu-button row (roost--row-menu-frame (current-buffer)))))
+                          (when (roost--current-task-p task)
+                            (add-face-text-property 0 1 'roost-current t gap)
+                            (add-face-text-property 0 (length button) 'roost-current t button))
+                          (concat gap button)))
                       ;; As in the dashboard: unhighlighted, still the task's,
                       ;; and the current task's band reaches the window's edge.
                       (apply #'propertize "\n" (if (roost--current-task-p task)
