@@ -58,7 +58,7 @@ A Pi task can show a page as the model writes it (here at twice its speed).
 ## Get started
 
 Roost needs Emacs 29.1+, [Ghostel](https://github.com/dakra/ghostel)
-0.65.0+ and [ghostel-tmux](https://github.com/dakra/ghostel-tmux) 0.4.0+.
+0.68.0+ and [ghostel-tmux](https://github.com/dakra/ghostel-tmux) 0.4.0+.
 Each host needs Python 3.9+, Git, tmux 3.1+ and a signed-in agent CLI. With
 Emacs 30:
 
