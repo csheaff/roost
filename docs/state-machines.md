@@ -3815,7 +3815,8 @@ Kind: implicit. Lives in: each command's closure, and a question in the minibuff
 as long as you leave it there.
 
 Invariants:
-- I1. Roost deletes work only when you discard a task and type its name.
+- I1. Roost deletes work only when you discard a task and type its name, and a branch it
+  didn't make only once a pull request merged all of it and you say yes.
   (CLAUDE.md, Rules; manual.) The `y-or-n-p` path has nothing to lose when it asks,
   and its host counts again before it stops the agent. A branch it didn't make goes
   only as the one a task's worktree went to, once you say yes to "Delete feat too?",
