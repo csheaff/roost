@@ -912,9 +912,9 @@ def next_waiting(qa, repo):
             qa.wait("the narrow sidebar", lambda s: qa.window(s, "roost-sidebar-list-mode")["total"] == 18)
             qa.step("A narrow sidebar", expect=[
                 ("the one asking keeps its name, and has a ?",
-                 lambda s: re.fullmatch(re.escape(asking[:12]) + r".* \?", sidebar_row(qa, s, asking))),
+                 lambda s: cut_name(asking, sidebar_row(qa, s, asking), r" \?")),
                 ("the one that finished has a disc",
-                 lambda s: re.fullmatch(re.escape(streaming[:12]) + r".* ●", sidebar_row(qa, s, streaming)))])
+                 lambda s: cut_name(streaming, sidebar_row(qa, s, streaming), r" ●"))])
         finally:
             qa.emacs.eval(widen % (default, default))
         qa.wait("the sidebar as it was", lambda s: qa.window(s, "roost-sidebar-list-mode")["total"] == default)
@@ -3928,7 +3928,7 @@ def merged(qa, repo):
     qa.status(name, "merged")
     qa.step("Merged", expect=[
         ("its row in the sidebar says so",
-         lambda s: [line for line in sidebar_rows(s).splitlines() if line.rstrip().endswith(" merged")]),
+         lambda s: sidebar_row(qa, s, name).endswith(" merged")),
         ("the panel says x retires it", lambda s: "Its work is merged; x retires it" in panel_text(qa, s)),
         ("and not to bring it up to date with main, which merged it",
          lambda s: "has moved on" not in panel_text(qa, s))])
@@ -3985,9 +3985,25 @@ def sidebar_rows(screen):
 
 def sidebar_row(qa, screen, name):
     """NAME's row in the sidebar, as drawn, or "". The name may be cut
-    short there, to leave room for its status."""
-    return next((line.strip() for line in sidebar_rows(screen).splitlines()
-                 if line.strip().startswith(name[:12])), "")
+    short there, with a …, to leave room for its status: of the rows
+    whose name NAME starts with, the one that shows most of it. Without
+    the button that ends it, ⋯ or …, which a space sets apart from a
+    name cut short."""
+    best, shown = "", 0
+    for line in sidebar_rows(screen).splitlines():
+        row = re.sub(r"\s+(?:⋯+|…)$", "", line.strip())
+        if row.startswith(name):
+            return row
+        cut = re.match(r"(.+?)…", row)
+        if cut and name.startswith(cut.group(1)) and len(cut.group(1)) > shown:
+            best, shown = row, len(cut.group(1))
+    return best
+
+
+def cut_name(name, row, end):
+    """Whether ROW is NAME, cut short or not, then END, a regexp."""
+    match = re.fullmatch(r"(.+?)…?" + end, row)
+    return bool(match and name.startswith(match.group(1)))
 
 
 def origin(qa, repo):
