@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Discarding a task with work to lose asks you to type `discard`, not the
+  task's name, which was long to type for a long name with spaces, and
+  hard to dictate. `Discard.`, with a capital and a full stop, does too.
+  Anything else, its name among them, keeps the task. Nothing to do when
+  upgrading.
+
 - When a task's worktree is on a branch of its agent's, `feat`, and a pull
   request merged all of it, `x` asks "Delete feat too? Its pull request #12
   merged all of it". On `y`, its host deletes `feat`, which Git calls

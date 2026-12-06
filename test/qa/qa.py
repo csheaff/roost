@@ -1586,8 +1586,8 @@ def draft_fields(qa, repo):
         qa.keys("C-c r x")
         qa.wait("the question", lambda s: "Discard it?" in (s["prompt"] or ""))
         qa.type("y")
-        qa.wait("its name", lambda s: "Type its name" in (s["prompt"] or ""))
-        qa.type(name + "\r")
+        qa.wait("the word to type", lambda s: "Type discard" in (s["prompt"] or ""))
+        qa.type("discard\r")
         qa.wait("the task to go", lambda s: qa.task(s, name) is None, timeout=30)
     finally:
         qa.emacs.eval("(setq roost-agent-commands (cdr qa-agents))")
@@ -2262,10 +2262,11 @@ def retire(qa, repo):
     qa.keys("C-c r x")
     qa.wait("the question", lambda s: s["prompt"])
     qa.type("y")
-    qa.wait("the name to type", lambda s: s["prompt"] and dirty in s["prompt"])
-    qa.step("Discarding asks for its name", expect=[
-        ("the prompt names it", lambda s: dirty in (s["prompt"] or ""))])
-    qa.type(dirty + "\r")
+    qa.wait("the word to type", lambda s: s["prompt"] and dirty in s["prompt"])
+    qa.step("Discarding asks for the word discard", expect=[
+        ("the prompt names it", lambda s: dirty in (s["prompt"] or "")),
+        ("and asks for discard", lambda s: "Type discard" in (s["prompt"] or ""))])
+    qa.type("discard\r")
     qa.wait("the task to go", lambda s: qa.task(s, dirty) is None, timeout=30)
     qa.step("Discarded", expect=[
         ("its branch is gone", lambda s: not qa.git(repo, "branch", "--list", "roost/" + dirty + "*"))])
@@ -2284,11 +2285,12 @@ def retire(qa, repo):
         ("its branch is gone", lambda s: not qa.git(repo, "branch", "--list", "roost/" + named + "*"))])
 
 
-@journey("Discard a task, typing its name")
+@journey("Discard a task, typing discard")
 def discard(qa, repo):
     """M-x roost-discard says what discarding a task would lose: its commits
     no other branch has, its files not committed, and its agent, stopped.  A
-    name typed wrong keeps it, and its name discards it, worktree, branch
+    task's name typed instead keeps it, and discard, as dictation gives it,
+    discards it, worktree, branch
     and all.  From its row's menu, a task with nothing to lose goes once a
     dialog asks."""
     name = new_task(qa, "ask printf 'kept\\n' > KEPT.md && git add KEPT.md && git commit -qm 'Keep a file'"
@@ -2299,23 +2301,23 @@ def discard(qa, repo):
     worktree = task_worktree(qa, name)
     branch = qa.git(repo, "branch", "--list", "--format=%(refname:short)", "roost/%s-*" % name)
     asks = "Discarding %s loses 1 commit no other branch has and 1 uncommitted file, and stops its agent.  " % name
-    for typed in ("not-" + name, name):
+    for typed in (name, "Discard."):
         qa.keys("M-x")
         qa.wait("the question", lambda s: s["prompt"])
         qa.type("roost-discard\r")
-        qa.wait("what it would lose", lambda s: "Type its name" in (s["prompt"] or ""))
-        if typed != name:
+        qa.wait("what it would lose", lambda s: "Type discard" in (s["prompt"] or ""))
+        if typed == name:
             qa.step("Discarding says what it would lose", expect=[
                 ("its commit, its file not committed, and its agent",
-                 lambda s: s["prompt"] == asks + "Type its name to discard it: ")])
+                 lambda s: s["prompt"] == asks + "Type discard to discard it: ")])
         qa.type(typed + "\r")
-        if typed != name:
-            qa.step("A name typed wrong keeps it", expect=[
+        if typed == name:
+            qa.step("Its name typed instead keeps it", expect=[
                 ("the echo area says so", lambda s: s["echo"] == "%s was not discarded" % name),
                 ("the task is still there", lambda s: qa.task(s, name)),
                 ("and its worktree", lambda s: Path(worktree).is_dir())])
     qa.wait("the task to go", lambda s: qa.task(s, name) is None, timeout=30)
-    qa.step("Its name discards it", expect=[
+    qa.step("Discard discards it", expect=[
         ("the echo area says so", lambda s: s["echo"] == "Discarded " + name),
         ("its worktree is gone", lambda s: not Path(worktree).exists()),
         ("its branch too", lambda s: branch and not qa.git(repo, "branch", "--list", branch)),
@@ -2756,11 +2758,11 @@ def leave_note_box(qa, tasks):
 
 
 def leave_discard_question(qa, tasks):
-    # Its file not committed: discarding it asks for its name.
+    # Its file not committed: discarding it asks you to type discard.
     qa.keys("M-x")
     qa.wait("the question", lambda s: s["prompt"])
     qa.type("roost-discard\r")
-    qa.wait("its name", lambda s: "Type its name" in (s["prompt"] or ""))
+    qa.wait("the word to type", lambda s: "Type discard" in (s["prompt"] or ""))
     qa.leave_question()
 
 

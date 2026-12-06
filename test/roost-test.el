@@ -5013,7 +5013,7 @@ BODY gets the window and the last task's key."
                                   'branchTip)
                     "def456")))))
 
-(ert-deftest roost-discarding-says-what-is-lost-and-wants-the-name-to-lose-it ()
+(ert-deftest roost-discarding-says-what-is-lost-and-wants-discard-typed-to-lose-it ()
   (roost-test--isolated
    (let ((task (roost--cache-task "dev" (roost-test--task nil "ready")))
          (told '((commits . 2) (changes . 1) (commit . "abc123")))
@@ -5026,16 +5026,25 @@ BODY gets the window and the last task's key."
                ((symbol-function 'roost--act)
                 (lambda (_task action parameters &rest _) (push (cons action parameters) acted)))
                ((symbol-function 'read-string)
-                (lambda (prompt &rest _) (setq asked prompt) "fix auth")))
+                (lambda (prompt &rest _) (setq asked prompt) "discard")))
        (roost-discard task)
        (should (string-match-p "loses 2 commits no other branch has and 1 uncommitted file" asked))
+       (should (string-suffix-p "Type discard to discard it: " asked))
        ;; What you were told goes with it, for its host to count again.
        (should (equal acted '(("discard" (expect . "abc123") (told (commits . 2) (changes . 1)) (offers . []) (deleteBranch . :false)))))
-       ;; Another name: nothing happens.
+       ;; As dictation gives it, too.
+       (dolist (said '("Discard." " DISCARD " "discard."))
+         (setq acted nil)
+         (cl-letf (((symbol-function 'read-string) (lambda (&rest _) said)))
+           (roost-discard task))
+         (should acted))
+       ;; Anything else, the task's name among them: nothing happens.
+       (dolist (said (list "" "fix" (roost--field task 'name) "discard it" "discards" "y"))
+         (setq acted nil)
+         (cl-letf (((symbol-function 'read-string) (lambda (&rest _) said)))
+           (roost-discard task))
+         (should-not acted))
        (setq acted nil)
-       (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "fix")))
-         (roost-discard task))
-       (should-not acted)
        ;; Commits only in its submodules, which go with its worktree.
        (setq told '((commits . 0) (submoduleCommits . 1) (changes . 0) (commit . "abc123")))
        (roost-discard task)
@@ -18150,7 +18159,7 @@ it of the same ID's, or nil for the first."
          (setq asked nil)
          (funcall finish task)
          (should (string-prefix-p "Its offer Fix add goes with it.  " asked)))
-       ;; Where you would type its name, too.
+       ;; Where you would type discard, too.
        (setq losses '((commits . 1) (changes . 0) (commit . "abc123")))
        (roost-discard task)
        (should (string-prefix-p "Its offer Fix add goes with it.  Discarding" asked))
@@ -18181,7 +18190,7 @@ it of the same ID's, or nil for the first."
                             reply)))
                 ((symbol-function 'y-or-n-p) (funcall answer t))
                 ((symbol-function 'yes-or-no-p) (funcall answer t))
-                ((symbol-function 'read-string) (funcall answer "budget"))
+                ((symbol-function 'read-string) (funcall answer "discard"))
                 ((symbol-function 'roost--release-terminal) #'ignore)
                 ((symbol-function 'roost--request-wait)
                  (lambda (&rest _) '((discard (commits . 0) (changes . 0) (commit . "abc123")))))
