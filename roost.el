@@ -13764,13 +13764,12 @@ size it would fill too few columns in one and too many in another."
 
 (defun roost--row-menu-button (row &optional frame)
   "The button that ends a sidebar row, ROW being the task's text properties.
-Two columns: a button drawn for FRAME, or ` ⋯' where none can be drawn
-or FRAME is nil \(` …' in a font without it).  A click on it shows the
+Two columns, ` ⋯' (` …' in a font without it), drawn as a button for
+FRAME where it can be: not where FRAME is nil.  A click on it shows the
 task's actions, as mouse-3 on the row does."
   (let ((image (and frame (roost--row-menu-image frame))))
-    (apply #'propertize (cond (image "⋯⋯")
-                              ((char-displayable-p ?⋯) " ⋯")
-                              (t " …"))
+    ;; Drawn or not, the same text, which only its look tells apart.
+    (apply #'propertize (if (or image (char-displayable-p ?⋯)) " ⋯" " …")
            (append (if image (list 'display image) (list 'face 'roost-dim))
                    ;; Not the row's own, so it lights up alone.
                    (list 'mouse-face 'mode-line-highlight 'help-echo "mouse-1: actions"
@@ -15518,13 +15517,15 @@ under a dozen columns, `roost--status-mark' stands for it."
                                                      (max 14 (- room (string-width (roost--row-name task)) 6))
                                                      nil nil "…")))
                                     'face 'roost-status-permission))))
+         ;; A mark says it stands for a word, for the button after it.
          (label (cond (astray (if (funcall fits astray) astray
-                                (propertize "!" 'face 'roost-status-permission)))
+                                (propertize "!" 'face 'roost-status-permission 'roost-mark t)))
                       ((not status) nil)
                       (idle (seq-find (lambda (text) (funcall fits text t))
                                       (list status (roost--since-looked-text task t))))
                       ((funcall fits status) status)
-                      (t (roost--status-mark attention waiting))))
+                      (t (when-let* ((mark (roost--status-mark attention waiting)))
+                           (propertize mark 'roost-mark t)))))
          (name (roost--row-name task (if label (max 1 (- room (string-width label) 1)) room)
                                 (if current 'roost-heading 'default))))
     (let ((row (concat " " indent name
@@ -15692,13 +15693,18 @@ Collapsed, it is a strip with a button to expand it; see
           (dolist (task (cdr group))
             (let* ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map))
                    ;; Three columns kept for a space and the button that
-                   ;; shows its actions, where the least of the row leaves
-                   ;; them: a narrow row keeps its name, ID and status, and
-                   ;; mouse-3.
+                   ;; shows its actions, where the row still says its
+                   ;; status in a word beside a dozen columns of its name,
+                   ;; and fits.  A narrower row keeps those, and mouse-3.
                    (text (roost--sidebar-row task (- width 3)))
-                   (button (<= (+ (string-width text) 3) width)))
-              (unless button
-                (setq text (roost--sidebar-row task width)))
+                   (button (and (<= (+ (string-width text) 3) width)
+                                (not (and (> (length text) 0)
+                                          (get-text-property (1- (length text)) 'roost-mark text))))))
+              (if (not button)
+                  (setq text (roost--sidebar-row task width))
+                ;; Out to the row's end, as a status word is, so that each
+                ;; button lines up at the window's edge, apart from the name.
+                (setq text (concat text (make-string (max 0 (- width 3 (string-width text))) ?\s))))
               (insert (apply #'propertize text
                              'mouse-face 'highlight
                              'help-echo (format "%s\n%s\n%s · %s\n%smouse-1: open · mouse-3: actions"

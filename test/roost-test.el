@@ -3586,6 +3586,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
            (goto-char (roost--task-row '("dev" "1111111111111111")))
            (let ((button (1- (line-end-position))))
              (should (equal (char-after button) ?⋯))
+             ;; Each button at the window's edge.
+             (should (= (string-width (buffer-substring (line-beginning-position) (line-end-position))) 30))
              ;; A click there shows that task's actions, lit up apart from its row.
              (should (eq (key-binding [mouse-1] t nil button) 'roost-dashboard-mouse-menu))
              (should (equal (get-text-property button 'roost-task) '("dev" "1111111111111111")))
@@ -6030,7 +6032,8 @@ Read from the layout transient keeps, whose form varies by version."
          (roost--render-sidebar)
          (goto-char (point-min))
          (search-forward "budget-al")
-         (should (string-suffix-p " ?  ⋯" (buffer-substring (line-beginning-position) (line-end-position))))
+         ;; Its mark stands for a word there, and it has no button.
+         (should (string-suffix-p " ?" (buffer-substring (line-beginning-position) (line-end-position))))
          (should (string-prefix-p "budget-alerts\npermission\n"
                                   (get-text-property (match-beginning 0) 'help-echo)))))
      ;; A name another task shares keeps the ID that tells them apart.
@@ -9092,7 +9095,7 @@ the host records, and the host what each sends."
          ;; Nothing waits.
          (should (equal (string-trim (substring-no-properties (car header-line-format))) "Roost"))
          (goto-char (roost--task-row (roost--key task)))
-         (should (looking-at " fix auth ±  ⋯\n"))
+         (should (looking-at " fix auth ± +⋯\n"))
          (search-forward "±")
          (should (eq (get-text-property (1- (point)) 'face) 'roost-dim))
          (should (string-match-p "\n± 560 lines in 12 files, 3 top-level directories\nmouse-1"
