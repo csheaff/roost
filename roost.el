@@ -1648,6 +1648,12 @@ A reply to create read before then can come after.")
     (when (and previous (not (equal previous status)))
       (roost--run-task-hook 'roost-task-status-functions task previous status))
     (when (gethash key roost--tasks)
+      ;; Its pull request merged after its agent's last reply: you acted
+      ;; on that reply, so it counts as seen, on its host too, for your
+      ;; workload and other Emacs, and a notification held about it goes.
+      (when (and (roost--merged-since-reply-p task) (roost--merged-p task)
+                 (not (roost--seen-p task)))
+        (roost--mark-seen task))
       (roost--report-turn task)
       (roost--tell-agent task)
       (roost--note-shown host task old))
@@ -10148,7 +10154,7 @@ while its pull request waits on you, and \"conflicts\" as
 Its commits are in its integration branch or a pull request GitHub
 merged, nothing is left uncommitted, its worktree is on its branch, and
 its agent is not at work, did not fail, and has said nothing you haven't
-seen."
+seen, or merged its pull request since, as `roost--merged-since-reply-p'."
   (and (eq (roost--landed task t) t)
        (not (roost--field task 'dirty))
        (not (roost--field task 'merging))
@@ -10158,7 +10164,16 @@ seen."
        (not (member (roost--field task 'status)
                     '("starting" "running" "permission" "background" "failed" "crashed")))
        ;; Stopped too: its host keeps it seen only if it was before.
-       (roost--seen-p task)))
+       (or (roost--seen-p task) (roost--merged-since-reply-p task))))
+
+(defun roost--merged-since-reply-p (task)
+  "Whether TASK's pull request merged after its agent's last event.
+Merging it acts on what the agent said, as when you merge it from
+another conversation without opening the task.  The forge's time, as
+TASK's host recorded it; a reply after the merge is news again."
+  (when-let* ((merged (roost--time (alist-get 'mergedAt (roost--field task 'pr))))
+              (updated (roost--time (roost--field task 'updatedAt))))
+    (time-less-p updated merged)))
 
 (defun roost--status-face (status)
   "Face for STATUS."

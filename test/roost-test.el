@@ -10977,6 +10977,19 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
        (setq stopped (funcall cache "5555555555555555" seen '(landed . t) '(status . "stopped") '(live)))
        (should (equal (roost--display-status stopped) "merged"))
        (should (equal (roost--next-step stopped) "Its work is merged; x retires it")))
+     ;; Its pull request merged after its agent's last reply, as from another
+     ;; conversation, unopened here: merging it acted on that reply.  A reply
+     ;; after the merge is news again.
+     (let ((merged-at (lambda (time)
+                        (prog1 (funcall cache "9999999999999999" '(landed . t)
+                                        `(pr . ((number . 12) (url . "https://github.com/o/r/pull/12")
+                                                (state . "MERGED") (mergedAt . ,time))))
+                          (remhash '("dev" "9999999999999999") roost--tasks)
+                          (remhash '("dev" "9999999999999999") roost--seen)))))
+       (should (equal (roost--display-status (funcall merged-at "2026-10-03T20:05:00Z")) "merged"))
+       (should-not (roost--waiting-p (funcall merged-at "2026-10-03T20:05:00Z")))
+       (should (equal (roost--display-status (funcall merged-at "2026-10-03T19:55:00Z")) "ready"))
+       (should (equal (roost--display-status (funcall merged-at "not a time")) "ready")))
      (should (equal (roost--display-status (funcall cache "6666666666666666" '(landed . t) '(status . "running")))
                     "running"))
      ;; A failure shows, seen or not.
@@ -11004,6 +11017,23 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
        (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt asked) nil)))
          (roost-retire (assq-delete-all 'prStatus (copy-tree merged))))
        (should (string-prefix-p "Retire fix auth" (car asked)))))))
+
+(ert-deftest roost-a-reply-counts-seen-once-its-pull-request-merged-after-it ()
+  ;; So its host's history, for your workload, and your other Emacs agree.
+  (roost-test--isolated
+   (let ((task (lambda (merged-at)
+                 (append `((landed . t) (live . t) (ahead . 2) (dirty)
+                           (pr . ((number . 12) (state . "MERGED") (mergedAt . ,merged-at))))
+                         (roost-test--task "9999999999999999"))))
+         sent)
+     (cl-letf (((symbol-function 'roost--record-seen) roost-test--record-seen)
+               ((symbol-function 'roost--request)
+                (lambda (_host op args &rest _) (push (cons op args) sent))))
+       (roost--apply-snapshot "dev" (list (funcall task "2026-10-03T19:55:00Z")))
+       (should-not sent)
+       (roost--apply-snapshot "dev" (list (funcall task "2026-10-03T20:05:00Z")))
+       (should (equal sent '(("seen" (id . "9999999999999999") (updatedAt . "2026-10-03T20:00:00+00:00")))))
+       (should (roost--seen-p (gethash '("dev" "9999999999999999") roost--tasks)))))))
 
 (ert-deftest roost-a-pull-request-shows-its-recorded-state-before-github-answers ()
   (roost-test--isolated

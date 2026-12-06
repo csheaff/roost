@@ -691,7 +691,8 @@ as Roost does the telling.
 
 A task whose work is merged, on GitHub or GitLab or into the branch it
 merges into, says `merged` in the dashboard and sidebar once you've seen its
-agent's last reply, so you can tell which tasks to retire without opening them.
+agent's last reply, or merged its pull request after it, as from another
+conversation, so you can tell which tasks to retire without opening them.
 Nothing is lost by retiring it with `x`: nothing is left uncommitted, and its
 commits are all in what was merged. Commits made after its pull request merged
 keep it from saying so. One made on GitHub or GitLab before it merged doesn't, as
