@@ -4466,13 +4466,14 @@ def check_pull_requests(store, tasks):
                 record["mergedBases"] = bases
             # When the latest of them merged, for Emacs to count the agent's
             # reply before it as seen: you acted on it.
-            # Those recorded too, while their merge stands, as a later lookup
-            # can list them no more.
-            times = [other["mergedAt"] for other in merged if parse_time(other.get("mergedAt"))]
-            if recorded_merge_at(task, tip) and parse_time(recorded.get("mergedAt")):
-                times.append(recorded["mergedAt"])
+            # The one recorded too, while its own head has the tip, as a later
+            # lookup can list it no more; not one that merged only before it.
+            times = [(other["mergedAt"], other["headRefOid"]) for other in merged
+                     if parse_time(other.get("mergedAt"))]
+            if parse_time(recorded.get("mergedAt")) and has_tip(task, recorded.get("mergedAtHead"), tip):
+                times.append((recorded["mergedAt"], recorded["mergedAtHead"]))
             if times:
-                record["mergedAt"] = max(times, key=parse_time)
+                record["mergedAt"], record["mergedAtHead"] = max(times, key=lambda each: parse_time(each[0]))
         try:
             with store.locked():
                 current = store.read(task["id"])

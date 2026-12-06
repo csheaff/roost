@@ -9532,8 +9532,18 @@ sys.exit(status)
                                                            for n in range(20, 10, -1)]))
         self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
         # Gone with the merge, once the branch has commits since.
-        self.commit_in(task, "more")
+        later = self.commit_in(task, "more")
         self.assertNotIn("mergedAt", self.request("list", full=True)["result"][0]["pr"])
+        # Only a merge that has the tip gives its time: not a later one of an
+        # earlier commit, recorded while that was the tip.
+        self.push(task)
+        (self.gh_dir / "list.json").write_text(json.dumps([
+            dict(number=13, state="MERGED", headRefOid=later, mergedAt="2026-10-03T20:21:00Z"),
+            dict(number=12, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:25:00Z")]))
+        self.git("reset", "-q", "--hard", tip, cwd=Path(task["worktree"]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:25:00Z")
+        self.git("reset", "-q", "--hard", later, cwd=Path(task["worktree"]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:21:00Z")
 
     def test_a_merge_at_the_tip_stays_when_a_later_lookup_lists_it_no_more(self):
         # A branch with more than a page of pull requests.

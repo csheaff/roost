@@ -2116,7 +2116,7 @@ requests, as the code does. The word is derived from the rest, so it comes last.
 
 Kind: implicit, over one explicit field. Lives in: the record's `pr`
 (`number`, `url`, `state`, `head`, `base`, `forge`, `mergedHead`,
-`mergedBases`, `mergedAt`, `unfetched`), written by `check_pull_requests`, `rpc`'s `pr` branch
+`mergedBases`, `mergedAt`, `mergedAtHead`, `unfetched`), written by `check_pull_requests`, `rpc`'s `pr` branch
 and `record_push`; what the forge lists; `worktreePr`, never recorded.
 
 It says which pull request is the task's, and whether it merged, so that views
@@ -2181,7 +2181,7 @@ Invariants:
 | closed | Poll says OPEN (reopened) | | open | | `check_pull_requests` |
 | closed | Agent opens another | | open | The newer one replaces it | `shown_pull_request` |
 | closed | `P` with a title | | fresh | Another opened, in its place | `rpc`, `pull_request` |
-| open | Poll says MERGED at tip | | merged at tip | `mergedHead`, `mergedBases`, `mergedAt` the latest merge's time | `check_pull_requests` |
+| open | Poll says MERGED at tip | | merged at tip | `mergedHead`, `mergedBases`, `mergedAt` the latest time of a merge whose head (`mergedAtHead`) has the tip | `check_pull_requests` |
 | open | Poll says MERGED, head after tip | that head here, or fetched | merged at tip | `mergedHead` is that head | `fetch_heads`, `merged_tip` |
 | open | Poll says MERGED, head not here | it doesn't come | merged, commits since | `unfetched`, tried no more | `fetch_heads` |
 | open, merged | Poll: the forge's head isn't here, and hasn't failed | 5 s left | same | Fetched, or `unfetched`; with less left, the next poll tries | `fetch_heads` |
