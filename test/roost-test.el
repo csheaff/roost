@@ -3658,11 +3658,9 @@ terminal's, on a pty.  Skips the test where it can't be made."
            (push-button (1- (point))))
          (should (string-suffix-p ":dev:/srv/ledger/" started)))))))
 
-;; Trial: the row button on hover.
 (ert-deftest roost-sidebar-shows-a-row-button-on-hover ()
   (roost-test--isolated
-   (let ((roost--current-task '("dev" "1111111111111111")) (roost-watch-mode t)
-         (roost--row-hover-method 'help-echo))
+   (let ((roost--current-task '("dev" "1111111111111111")) (roost-watch-mode t))
      (roost--cache-task "dev" (append '((name . "budget-alerts") (repo . "/srv/ledger"))
                                       (roost-test--task "1111111111111111" "permission")))
      (roost--cache-task "dev" (append '((name . "parser") (repo . "/srv/ledger"))

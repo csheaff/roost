@@ -1095,7 +1095,11 @@ it; and it goes once the mouse leaves the window."
                                  (cons overlay (concat (buffer-substring-no-properties row (overlay-start overlay))
                                                        (overlay-get overlay 'display))))))))
             (unwind-protect
-                (when (and row (get-text-property row 'roost-row-hover) (functionp help))
+                (if (not (and row (get-text-property row 'roost-row-hover) (functionp help)))
+                    ;; Nothing to hover is right only on the current task's row.
+                    (when (and row (not (roost--current-task-p
+                                         (gethash (roost-sweep--key state) roost--tasks))))
+                      (push (format "its row, shown %s, has no button for the mouse" place) problems))
                   (let ((width (save-excursion (goto-char row)
                                                (string-width (buffer-substring row (line-end-position))))))
                     (condition-case err
