@@ -48,7 +48,7 @@ doesn't: interleavings, and the moments between a read and the act on it.
   agent's path that its agent didn't make (one it only went to, or one made
   there since). Harm: Roost deletes someone else's work.
 - **DiscardTold.** A discard takes no more commits, files or agent
-  worktrees than its dry run told you. Harm: you typed the name for less
+  worktrees than its dry run told you. Harm: you typed discard for less
   than you lost.
 - **ForkWhole.** A fork starts from its source's worktree as it stood,
   never from one Git was removing. Harm: the fork begins with half its

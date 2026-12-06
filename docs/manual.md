@@ -827,7 +827,7 @@ redraws the panel and `q` closes it:
 | `u` | `roost-update` | Bring the task up to date: merge the branch it merges into, such as `main`, into it; for uncommitted changes or conflicts, offers to have its agent do it |
 | `P` | `roost-pr` | Draft a pull request for the task; if it has one, push new commits and open it (`C-u`: open only); after one closed, or merged with commits since, draft another |
 | `m` | `roost-merge-retire` | Merge committed work as one commit, then retire the task (a merge commit with `roost-merge-style` set to `merge`) |
-| `x` | `roost-retire` | Finish with a task: retire it when its work is merged or it has none, otherwise offer to discard it (`roost-discard`), first saying what would be lost; to lose commits or files you type its name. An agent with work left in the background is stopped first, once you say so; one in the middle of a turn is refused, and `K` stops it |
+| `x` | `roost-retire` | Finish with a task: retire it when its work is merged or it has none, otherwise offer to discard it (`roost-discard`), first saying what would be lost; to lose commits or files you type `discard`. An agent with work left in the background is stopped first, once you say so; one in the middle of a turn is refused, and `K` stops it |
 | `X` | `roost-forget` | Drop the task from Roost, leaving its worktree and branch as they are |
 | `K` | `roost-stop` | Stop the agent's window, and what it left running; keep all work |
 | `s` | `roost-resume` | Restart a stopped, exited or crashed task in its recorded conversation; when other agents crashed on its host too, as after it restarted, ask whether to resume those as well. Refuses while the agent runs in the task's shell or another window of its tmux session, which Roost didn't start |
@@ -1635,7 +1635,7 @@ What Roost never does:
   no branch points at, made with a copy of the index, until Git prunes
   it (see [How it works](#how-it-works));
 - delete commits no other branch holds, or uncommitted or untracked
-  files, unless you discard the task and type its name; nor a branch it
+  files, unless you discard the task and type `discard`; nor a branch it
   didn't make, but the one a task's worktree went to, once a pull request
   merged all of it and you say to. Removing a
   worktree, as merging and retiring do, deletes the files Git ignores in

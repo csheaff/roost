@@ -82,7 +82,7 @@ The [manual](docs/manual.md#how-it-works) says how it fits together.
 - Roost never answers an agent's prompts, never changes global agent
   settings (`~/.claude`, `~/.codex`), and never stages or commits the
   user's work. It deletes work only when the user discards a task and types
-  its name, and a branch it didn't make only once a pull request merged all
+  `discard`, and a branch it didn't make only once a pull request merged all
   of it and the user says yes.
 - Emacs 29.1 and transient 0.4.1 are the floor. Magit, Evil and Org are
   optional: declare their functions, never require them at load.

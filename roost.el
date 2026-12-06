@@ -9600,7 +9600,7 @@ session stays, unless you say to close it too."
 First says what would be lost, commits no other branch holds, commits in
 submodules no remote has and files not committed, here and in worktrees
 its agent made, which go too; to
-lose any, you type the task's name.  A task that holds more by the time
+lose any, you type discard.  A task that holds more by the time
 you answer isn't discarded, and asking again says what.  For an
 experiment you don't want; finished work is merged or retired instead.
 BRANCH, the branch its worktree is on, goes too, as `roost-retire'
@@ -9650,16 +9650,15 @@ it too."
          ;; told which, as its agent may offer another while you read.
          (named (roost--offers task)))
     (if (not (if losses
-                 (equal (string-trim
-                         (read-string (format "%sDiscarding %s loses %s%s%s.  Type its name to discard it: "
-                                              (roost--offers-sentence named)
-                                              label (if (cdr losses)
-                                                        (concat (string-join (butlast losses) ", ")
-                                                                " and " (car (last losses)))
-                                                      (car losses))
-                                              (if (roost--agent-running-p task) ", and stops its agent" "")
-                                              (if branch (format ", and deletes %s" branch) ""))))
-                        name)
+                 (roost--typed-discard-p
+                  (read-string (format "%sDiscarding %s loses %s%s%s.  Type discard to discard it: "
+                                       (roost--offers-sentence named)
+                                       label (if (cdr losses)
+                                                 (concat (string-join (butlast losses) ", ")
+                                                         " and " (car (last losses)))
+                                               (car losses))
+                                       (if (roost--agent-running-p task) ", and stops its agent" "")
+                                       (if branch (format ", and deletes %s" branch) ""))))
                (y-or-n-p (concat (roost--offers-sentence named)
                                  (format "Discard %s, %sdeleting its worktree and branch%s (nothing in them would be lost)? "
                                          label (if (roost--agent-running-p task) "stopping its agent and " "")
@@ -9691,6 +9690,11 @@ it too."
                                  (format ", and deleted %s" branch)
                                "")))
                   (lambda (err) (roost--finish-refused task err))))))
+
+(defun roost--typed-discard-p (answer)
+  "Whether ANSWER, typed to lose a task's work, is the word discard.
+As dictation gives it too, with a capital and a full stop."
+  (string-match-p "\\`discard\\.?\\'" (downcase (string-trim answer))))
 
 (defun roost--kill-worktree-buffers (task)
   "Kill the Magit and Dired buffers left in TASK's removed worktree.
