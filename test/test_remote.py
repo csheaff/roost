@@ -9522,6 +9522,11 @@ sys.exit(status)
             dict(number=11, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:05:00Z"),
             dict(number=10, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:01:00Z")]))
         self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
+        # The later kept when only the earlier is listed, as on a full page.
+        (self.gh_dir / "list.json").write_text(json.dumps(
+            [dict(number=n, state="CLOSED", headRefOid=tip) for n in range(20, 11, -1)]
+            + [dict(number=10, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:01:00Z")]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
         # Kept when a later lookup lists them no more.
         (self.gh_dir / "list.json").write_text(json.dumps([dict(number=n, state="CLOSED", headRefOid=tip)
                                                            for n in range(20, 10, -1)]))
