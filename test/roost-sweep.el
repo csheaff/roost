@@ -1093,7 +1093,8 @@ it; and it goes once the mouse leaves the window."
                                  (overlay (seq-find (lambda (o) (overlay-get o 'display)) (overlays-in row end))))
                             (and overlay
                                  (cons overlay (concat (buffer-substring-no-properties row (overlay-start overlay))
-                                                       (overlay-get overlay 'display))))))))
+                                                       (overlay-get overlay 'display)
+                                                       (overlay-get overlay 'after-string))))))))
             (unwind-protect
                 (if (not (and row (get-text-property row 'roost-row-hover) (functionp help)))
                     ;; Nothing to hover is right only on the current task's row.
@@ -1116,7 +1117,7 @@ it; and it goes once the mouse leaves the window."
                                 (push (format "hovering, shown %s, makes the row %d columns, not %d"
                                               place (string-width text) width)
                                       problems))
-                              (let* ((display (overlay-get overlay 'display))
+                              (let* ((display (overlay-get overlay 'after-string))
                                      (at (1- (length display))))
                                 (unless (and (eq (get-text-property at 'keymap display) roost--row-menu-map)
                                              (equal (get-text-property at 'roost-task display)

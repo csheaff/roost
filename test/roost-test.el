@@ -3680,7 +3680,9 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                                         (overlays-in (point) (line-end-position)))))
                                  (concat (buffer-substring-no-properties
                                           (point) (if overlay (overlay-start overlay) (line-end-position)))
-                                         (and overlay (substring-no-properties (overlay-get overlay 'display)))))))))
+                                         (and overlay (substring-no-properties
+                                                       (concat (overlay-get overlay 'display)
+                                                               (overlay-get overlay 'after-string))))))))))
                (roost--render-sidebar)
                ;; Only the current task's row has its button without hover.
                (should (string-suffix-p "permission  ⋯" (funcall shown '("dev" "1111111111111111"))))
@@ -3700,7 +3702,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
                  (should (eq (overlay-get roost--row-hover 'window) window))
                  (should (timerp roost--row-hover-timer))
                  ;; A click on it shows that task's actions.
-                 (let ((button (overlay-get roost--row-hover 'display)))
+                 (let ((button (overlay-get roost--row-hover 'after-string)))
                    (should (eq (get-text-property (1- (length button)) 'keymap button) roost--row-menu-map))
                    (should (equal (get-text-property (1- (length button)) 'roost-task button)
                                   '("dev" "2222222222222222"))))

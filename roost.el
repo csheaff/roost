@@ -13820,11 +13820,16 @@ Hide any other row's."
               ;; same buffer, and its mouse is elsewhere.
               (overlay-put overlay 'window window)
               (overlay-put overlay 'roost-task key)
+              ;; Spaces in place of the status, and the button after them:
+              ;; Emacs draws no image inside a display string.
               (overlay-put overlay 'display
-                           (concat (apply #'propertize
-                                          (make-string (- (string-width (buffer-substring start end)) 2) ?\s)
-                                          'mouse-face 'highlight 'help-echo echo row)
-                                   (roost--row-menu-button row (roost--row-menu-frame (current-buffer)))))
+                           (apply #'propertize
+                                  (make-string (- (string-width (buffer-substring start end)) 2) ?\s)
+                                  ;; Not on the status's own background, which
+                                  ;; a string with no face would take.
+                                  'face 'default 'mouse-face 'highlight 'help-echo echo row))
+              (overlay-put overlay 'after-string
+                           (roost--row-menu-button row (roost--row-menu-frame (current-buffer))))
               (setq roost--row-hover overlay)
               (roost--row-hover-watch roost--note-mouse-interval))))))))
 
@@ -15917,7 +15922,8 @@ Collapsed, it is a strip with a button to expand it; see
     ;; Redrawing removed the highlight with the text.
     (roost--sidebar-mark-selection)
     ;; And the button on the row the mouse is over.
-    (when-let* ((row (and hovered (roost--task-row (cdr hovered)))))
+    (when-let* ((row (and hovered (eq (window-buffer (car hovered)) (current-buffer))
+                          (roost--task-row (cdr hovered)))))
       (roost--row-hover-show (car hovered) row))))
 
 (defun roost--sidebar-current (window)
