@@ -2025,6 +2025,7 @@ Invariants:
 |---|---|---|---|---|---|
 | Unseen | Terminal or panel selected, Emacs focused | status ready, interrupted, error, failed, crashed, exited, stopped | Seen everywhere | `seen` sent, reply ignored | `roost--mark-seen` |
 | Unseen | Same | other status | Seen here | | `roost--mark-seen` |
+| Unseen | Poll: its pull request merged after `updatedAt` (`pr.mergedAt`) | `roost--merged-p` | Seen everywhere | As above: merging it acted on the reply | `roost--cache-task` |
 | Seen everywhere | Stop | it was seen | Seen everywhere | Helper carries it over | `stop` |
 | any | Agent event | | Unseen | | hook |
 
@@ -2115,7 +2116,7 @@ requests, as the code does. The word is derived from the rest, so it comes last.
 
 Kind: implicit, over one explicit field. Lives in: the record's `pr`
 (`number`, `url`, `state`, `head`, `base`, `forge`, `mergedHead`,
-`mergedBases`, `unfetched`), written by `check_pull_requests`, `rpc`'s `pr` branch
+`mergedBases`, `mergedAt`, `unfetched`), written by `check_pull_requests`, `rpc`'s `pr` branch
 and `record_push`; what the forge lists; `worktreePr`, never recorded.
 
 It says which pull request is the task's, and whether it merged, so that views
@@ -2140,7 +2141,7 @@ Invariants:
   commits count from (`baseCommit`): one not yet recorded, whose head is no later
   than where the task's branch and the branch named part, counts no more.
 - I2. A merge stays a merge while the tip stands: a later listing that no longer
-  has it doesn't undo it (`record["mergedHead"]`, `mergedBases`).
+  has it doesn't undo it (`record["mergedHead"]`, `mergedBases`, `mergedAt`).
 - I3. A lookup never overwrites a record newer than the one it read
   (`check_pull_requests`: `stale`, a compare-and-swap under the lock). Only `pr`
   is compared and written, so a branch `B` named meanwhile stays.
@@ -2180,7 +2181,7 @@ Invariants:
 | closed | Poll says OPEN (reopened) | | open | | `check_pull_requests` |
 | closed | Agent opens another | | open | The newer one replaces it | `shown_pull_request` |
 | closed | `P` with a title | | fresh | Another opened, in its place | `rpc`, `pull_request` |
-| open | Poll says MERGED at tip | | merged at tip | `mergedHead`, `mergedBases` | `check_pull_requests` |
+| open | Poll says MERGED at tip | | merged at tip | `mergedHead`, `mergedBases`, `mergedAt` the latest merge's time | `check_pull_requests` |
 | open | Poll says MERGED, head after tip | that head here, or fetched | merged at tip | `mergedHead` is that head | `fetch_heads`, `merged_tip` |
 | open | Poll says MERGED, head not here | it doesn't come | merged, commits since | `unfetched`, tried no more | `fetch_heads` |
 | open, merged | Poll: the forge's head isn't here, and hasn't failed | 5 s left | same | Fetched, or `unfetched`; with less left, the next poll tries | `fetch_heads` |
@@ -2773,7 +2774,8 @@ Invariants:
 
 Words the manual doesn't quite cover, all as designed by comments in the code:
 a stopped task you hadn't seen stays `stopped`, not `merged` or `to merge`, until
-you open it, and a failed or crashed agent you've seen stays so rather than
+you open it or its pull request merges after its last event (`roost--merged-since-reply-p`,
+which counts as seeing it for `merged` alone), and a failed or crashed agent you've seen stays so rather than
 `conflicts` or `merged`, though it does show `ci failed`.
 
 The word goes by inputs, so wrong inputs give a wrong word. A review that requests

@@ -3708,7 +3708,7 @@ def first_failure(rollup):
     return min(times, key=parse_time) if times and all(parse_time(t) for t in times) else None
 
 
-PULL_REQUEST_FIELDS = "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName"
+PULL_REQUEST_FIELDS = "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName,mergedAt"
 # Seconds that asking GitHub about every task's pull requests may take.
 PULL_REQUEST_DEADLINE = 20
 # Seconds of that a poll needs left to fetch a pull request's head: one that
@@ -3938,7 +3938,7 @@ class GitHubForge:
 # how it starts and when its last note came.
 GITLAB_PULL_REQUESTS = """query($path: ID!, $branch: String!) { project(fullPath: $path) {
   mergeRequests(sourceBranches: [$branch], first: 10, sort: CREATED_DESC) { nodes {
-    iid webUrl state draft diffHeadSha targetBranch conflicts detailedMergeStatus
+    iid webUrl state draft diffHeadSha targetBranch mergedAt conflicts detailedMergeStatus
     approvalsLeft approvedBy { nodes { username } }
     reviewers { nodes { username mergeRequestInteraction { reviewState } } }
     headPipeline { status jobs(first: 100, retried: false) { pageInfo { hasNextPage }
@@ -4051,7 +4051,7 @@ class GitLabForge:
                     state=GITLAB_STATES.get(found.get("state")), isDraft=found.get("draft") is True,
                     reviewDecision=review, statusCheckRollup=checks,
                     headRefOid=found.get("diffHeadSha"), baseRefName=found.get("targetBranch"),
-                    reviewState=reviewed, **self.mark)
+                    mergedAt=found.get("mergedAt"), reviewState=reviewed, **self.mark)
 
     @staticmethod
     def check(job):
@@ -4464,6 +4464,13 @@ def check_pull_requests(store, tasks):
                     bases.append(other["baseRefName"])
             if bases:
                 record["mergedBases"] = bases
+            # When the latest of them merged, for Emacs to count the agent's
+            # reply before it as seen: you acted on it.
+            times = [other["mergedAt"] for other in merged if parse_time(other.get("mergedAt"))]
+            if times:
+                record["mergedAt"] = max(times, key=parse_time)
+            elif not merged and recorded.get("mergedAt"):
+                record["mergedAt"] = recorded["mergedAt"]
         try:
             with store.locked():
                 current = store.read(task["id"])

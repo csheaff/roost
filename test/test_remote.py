@@ -8340,7 +8340,7 @@ sys.exit(status)
         self.assertEqual(listed["unpushed"], 0)
         self.assertEqual(self.gh_calls()[-2],
                          ["pr", "list", "--head", task["branch"], "--state", "all", "--limit", "10", "--json",
-                          "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName"])
+                          "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName,mergedAt"])
         self.assertEqual(self.gh_calls()[-1][:3], ["api", "graphql", "--hostname"])
         self.assertNotIn("prStatus", store.read(task["id"]))
         self.assertNotIn("unpushed", store.read(task["id"]))
@@ -9511,6 +9511,24 @@ sys.exit(status)
         (self.gh_dir / "gh").unlink()
         with patch.object(roost, "agent_path", lambda inherited: str(self.gh_dir)):
             self.assertEqual(roost.merged_pull_request_head(roost.Store(str(self.state)).read(task["id"]))[0], tip)
+
+    def test_a_merge_records_when_the_latest_merged(self):
+        # For Emacs to count an agent's reply before it as seen.
+        self.github()
+        task = self.create()
+        tip = self.commit_in(task)
+        self.push(task)
+        (self.gh_dir / "list.json").write_text(json.dumps([
+            dict(number=11, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:05:00Z"),
+            dict(number=10, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:01:00Z")]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
+        # Kept when a later lookup lists them no more.
+        (self.gh_dir / "list.json").write_text(json.dumps([dict(number=n, state="CLOSED", headRefOid=tip)
+                                                           for n in range(20, 10, -1)]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
+        # Gone with the merge, once the branch has commits since.
+        self.commit_in(task, "more")
+        self.assertNotIn("mergedAt", self.request("list", full=True)["result"][0]["pr"])
 
     def test_a_merge_at_the_tip_stays_when_a_later_lookup_lists_it_no_more(self):
         # A branch with more than a page of pull requests.

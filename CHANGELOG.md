@@ -4,6 +4,13 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A task whose pull request merged after its agent's last reply says
+  `merged`, though you never opened it, as when you merged it from another
+  conversation: merging it acted on that reply. It said `ready` until you
+  opened it. A reply after the merge still says `ready`. A pull request
+  that merged before you upgrade counts once its host's next poll records
+  when it merged. Nothing to do when upgrading.
+
 - Discarding a task with work to lose asks you to type `discard`, not the
   task's name, which was long to type for a long name with spaces, and
   hard to dictate. `Discard.`, with a capital and a full stop, does too.
