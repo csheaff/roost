@@ -3928,7 +3928,7 @@ def merged(qa, repo):
     qa.status(name, "merged")
     qa.step("Merged", expect=[
         ("its row in the sidebar says so",
-         lambda s: [line for line in sidebar_rows(s).splitlines() if line.rstrip().endswith(" merged")]),
+         lambda s: sidebar_row(qa, s, name).endswith(" merged")),
         ("the panel says x retires it", lambda s: "Its work is merged; x retires it" in panel_text(qa, s)),
         ("and not to bring it up to date with main, which merged it",
          lambda s: "has moved on" not in panel_text(qa, s))])

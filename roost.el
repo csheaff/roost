@@ -13712,13 +13712,13 @@ are told apart."
   "A button two columns of FRAME wide: three dots on a faint rounded square.
 FRAME is the selected one unless given.  Nil where `roost-decorate' is
 off or the display draws no such image."
-  (when (and (roost--decorated-p) (display-images-p) (image-type-available-p 'svg)
+  (when (and (roost--decorated-p) (display-images-p frame) (image-type-available-p 'svg)
              (require 'svg nil t))
-    (let* ((background (face-background 'default nil t))
-           (dots (roost--svg-colour (face-foreground 'roost-dim nil 'default)))
-           (fill (roost--svg-colour (roost--mix (face-foreground 'default nil t) background 0.12)))
-           ;; The sidebar's own frame, which a redraw from a timer may not
-           ;; have selected.
+    ;; In the sidebar's own frame's sizes and colours, which a redraw from
+    ;; a timer may not have selected.
+    (let* ((background (face-background 'default frame t))
+           (dots (roost--svg-colour (face-foreground 'roost-dim frame 'default)))
+           (fill (roost--svg-colour (roost--mix (face-foreground 'default frame t) background 0.12)))
            (width (* 2 (frame-char-width frame)))
            (height (frame-char-height frame))
            (key (list fill dots width height)))
