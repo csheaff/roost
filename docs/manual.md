@@ -856,6 +856,10 @@ it and closes the draft. The other
 keys act on the task it sits under.
 
 `j`/`k`, or `TAB` and `S-TAB`, move between tasks; `mouse-1` opens one and `mouse-3` shows its actions.
+In the sidebar, the small `⋯` button at the end of a task's row shows
+them too, so a click there and one on "Retire or discard…" finishes a
+task. Where Emacs can't draw images, or `roost-decorate` is off, the
+button is a plain `⋯`.
 Outside the dashboard, commands act on the task of the current terminal,
 worktree file, Org entry or perspective, or ask. In an agent's terminal, where
 every other key goes to the agent, `C-c ?` opens the menu for its task (while

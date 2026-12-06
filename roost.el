@@ -11228,6 +11228,8 @@ there are no tasks at all."
 
 (defconst roost--task-menu-items
   '(["Open agent terminal" roost-open-task :active (roost--menu-applies-p 'roost-open-task)]
+    ;; Near the top, as finishing is most of what a click there is for.
+    ["Retire or discard…" roost-retire :active (roost--menu-applies-p 'roost-retire)]
     ["Shell beside agent" roost-shell :active (roost--menu-applies-p 'roost-shell)]
     ["Browse files" roost-files :active (roost--menu-applies-p 'roost-files)]
     ["Send prompt…" roost-send :active (roost--menu-applies-p 'roost-send)]
@@ -11240,7 +11242,6 @@ there are no tasks at all."
     "---"
     ["Pull request…" roost-pr :active (roost--menu-applies-p 'roost-pr)]
     ["Merge and retire…" roost-merge-retire :active (roost--menu-applies-p 'roost-merge-retire)]
-    ["Retire or discard…" roost-retire :active (roost--menu-applies-p 'roost-retire)]
     ["Forget…" roost-forget :active (roost--menu-applies-p 'roost-forget)]
     ["Discard…" roost-discard :active (roost--menu-applies-p 'roost-discard)]
     "---"
@@ -13699,6 +13700,54 @@ are told apart."
   "<mouse-1>" #'roost-dashboard-mouse-open
   "<mouse-3>" #'roost-dashboard-mouse-menu)
 
+(defvar-keymap roost--row-menu-map
+  :doc "Mouse actions on the button at the end of a sidebar row."
+  "<mouse-1>" #'roost-dashboard-mouse-menu
+  "<mouse-3>" #'roost-dashboard-mouse-menu)
+
+(defvar roost--row-menu-images (make-hash-table :test 'equal)
+  "The images of `roost--row-menu-image', by (FILL DOTS WIDTH HEIGHT).")
+
+(defun roost--row-menu-image (&optional frame)
+  "A button two columns of FRAME wide: three dots on a faint rounded square.
+FRAME is the selected one unless given.  Nil where `roost-decorate' is
+off or the display draws no such image."
+  (when (and (roost--decorated-p) (display-images-p) (image-type-available-p 'svg)
+             (require 'svg nil t))
+    (let* ((background (face-background 'default nil t))
+           (dots (roost--svg-colour (face-foreground 'roost-dim nil 'default)))
+           (fill (roost--svg-colour (roost--mix (face-foreground 'default nil t) background 0.12)))
+           ;; The sidebar's own frame, which a redraw from a timer may not
+           ;; have selected.
+           (width (* 2 (frame-char-width frame)))
+           (height (frame-char-height frame))
+           (key (list fill dots width height)))
+      (or (gethash key roost--row-menu-images)
+          (let* ((svg (svg-create width height))
+                 (side (min (- width 2) (- height 2)))
+                 (x (/ (- width side) 2.0))
+                 (y (/ (- height side) 2.0))
+                 (r (max 1.0 (* 0.08 side))))
+            (svg-rectangle svg x y side side :rx (* 0.25 side) :fill fill)
+            (dolist (i '(-1 0 1))
+              (svg-circle svg (+ (/ width 2.0) (* i 0.27 side)) (/ height 2.0) r :fill dots))
+            (puthash key (svg-image svg :ascent 'center) roost--row-menu-images))))))
+
+(defun roost--row-menu-button (row &optional frame)
+  "The button that ends a sidebar row, ROW being the task's text properties.
+Two columns: a button drawn for FRAME, or ` ⋯' where none can be drawn
+\(` …' in a font without it).  A click on it shows the task's actions,
+as mouse-3 on the row does."
+  (let ((image (roost--row-menu-image frame)))
+    (apply #'propertize (cond (image "⋯⋯")
+                              ((char-displayable-p ?⋯) " ⋯")
+                              (t " …"))
+           (append (if image (list 'display image) (list 'face 'roost-dim))
+                   ;; Not the row's own, so it lights up alone.
+                   (list 'mouse-face 'mode-line-highlight 'help-echo "mouse-1: actions"
+                         'pointer 'hand)
+                   (plist-put (copy-sequence row) 'keymap roost--row-menu-map)))))
+
 (defvar-keymap roost--project-row-map
   :doc "Keys on a project the sidebar lists for a new task."
   "RET" #'roost-sidebar-new-task
@@ -15613,7 +15662,8 @@ Collapsed, it is a strip with a button to expand it; see
                                (roost--project-directory (cadr group))))
           (dolist (task (cdr group))
             (let ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map)))
-              (insert (apply #'propertize (roost--sidebar-row task width)
+              ;; Three columns kept for a space and the button that shows its actions.
+              (insert (apply #'propertize (roost--sidebar-row task (- width 3))
                              'mouse-face 'highlight
                              'help-echo (format "%s\n%s\n%s · %s\n%smouse-1: open · mouse-3: actions"
                                                 (roost--field task 'name)
@@ -15623,6 +15673,12 @@ Collapsed, it is a strip with a button to expand it; see
                                                 (or repo "?")
                                                 (roost--large-change-echo task))
                              row)
+                      (let ((gap (apply #'propertize " " 'mouse-face 'highlight row))
+                            (button (roost--row-menu-button row (and window (window-frame window)))))
+                        (when (roost--current-task-p task)
+                          (add-face-text-property 0 1 'roost-current t gap)
+                          (add-face-text-property 0 (length button) 'roost-current t button))
+                        (concat gap button))
                       ;; As in the dashboard: unhighlighted, still the task's,
                       ;; and the current task's band reaches the window's edge.
                       (apply #'propertize "\n" (if (roost--current-task-p task)

@@ -3579,7 +3579,25 @@ terminal's, on a pty.  Skips the test where it can't be made."
          (should (member (concat "dev · ledger" (make-string 17 ?\s) "+") lines))
          ;; The current task is marked to the window's edge; statuses are
          ;; right-aligned, with no dot.
-         (should (member (concat " budget-alerts" (make-string 6 ?\s) "permission") lines))
+         ;; Each row ends with a button that shows its task's actions,
+         ;; drawn where images can be, and ` ⋯' where they can't.
+         (should (member (concat " budget-alerts" (make-string 3 ?\s) "permission  ⋯") lines))
+         (save-excursion
+           (goto-char (roost--task-row '("dev" "1111111111111111")))
+           (let ((button (1- (line-end-position))))
+             (should (equal (char-after button) ?⋯))
+             ;; A click there shows that task's actions, lit up apart from its row.
+             (should (eq (key-binding [mouse-1] t nil button) 'roost-dashboard-mouse-menu))
+             (should (equal (get-text-property button 'roost-task) '("dev" "1111111111111111")))
+             (should-not (eq (get-text-property button 'mouse-face)
+                             (get-text-property (line-beginning-position) 'mouse-face)))
+             (should (memq 'roost-current (ensure-list (get-text-property button 'face))))))
+         ;; Where images can be drawn, it is one image over its two columns.
+         (cl-letf (((symbol-function 'roost--row-menu-image) (lambda (&optional _) '(image :type svg))))
+           (let ((button (roost--row-menu-button '(roost-task ("dev" "1")))))
+             (should (= (length button) 2))
+             (should (eq (get-text-property 0 'display button) (get-text-property 1 'display button)))
+             (should (eq (get-text-property 0 'keymap button) roost--row-menu-map))))
          (should-not (string-match-p "●" (buffer-string)))
          (goto-char (roost--task-row '("dev" "1111111111111111")))
          (should (memq 'roost-current (ensure-list (get-text-property (point) 'face))))
@@ -3589,8 +3607,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
          (should-not (memq 'roost-current (ensure-list (get-text-property (point) 'face))))
          ;; Long names are cut to fit, keeping the status when it fits.
          (should (seq-some (lambda (line) (and (string-prefix-p " a-task" line)
-                                                (string-suffix-p "running" line)
-                                                (string-match-p "…" line)
+                                                (string-suffix-p "running  ⋯" line)
+                                                (string-match-p "a-task-with-a-ver…" line)
                                                 (<= (string-width line) roost-sidebar-width)))
                            lines)))
        ;; Task commands find the task on the line, as in the dashboard.
@@ -5987,7 +6005,8 @@ Read from the layout transient keeps, whose form varies by version."
          (roost-sidebar-list-mode)
          (roost--render-sidebar)
          (goto-char (point-min))
-         (search-forward "budget-alerts ?")
+         (search-forward "budget-al")
+         (should (string-suffix-p " ?  ⋯" (buffer-substring (line-beginning-position) (line-end-position))))
          (should (string-prefix-p "budget-alerts\npermission\n"
                                   (get-text-property (match-beginning 0) 'help-echo)))))
      ;; A name another task shares keeps the ID that tells them apart.
@@ -9049,7 +9068,7 @@ the host records, and the host what each sends."
          ;; Nothing waits.
          (should (equal (string-trim (substring-no-properties (car header-line-format))) "Roost"))
          (goto-char (roost--task-row (roost--key task)))
-         (should (looking-at " fix auth ±\n"))
+         (should (looking-at " fix auth ±  ⋯\n"))
          (search-forward "±")
          (should (eq (get-text-property (1- (point)) 'face) 'roost-dim))
          (should (string-match-p "\n± 560 lines in 12 files, 3 top-level directories\nmouse-1"
@@ -10998,7 +11017,7 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
      (with-temp-buffer
        (roost-sidebar-list-mode)
        (roost--render-sidebar)
-       (should (= (how-many "merged$" (point-min) (point-max)) 2)))
+       (should (= (how-many "merged  ⋯$" (point-min) (point-max)) 2)))
      ;; Retiring it asks only whether to.
      (let (asked)
        (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt asked) nil)))
@@ -14669,7 +14688,9 @@ ssh: connect to host dev port 22: Operation timed out"
          (goto-char (point-min))
          (search-forward "beta")
          (end-of-line)
-         (should (eq (get-text-property (1- (point)) 'mouse-face) 'highlight))
+         ;; Before the sidebar's button, which lights up alone.
+         (should (eq (get-text-property (- (point) (if (eq mode 'roost-sidebar-list-mode) 3 1)) 'mouse-face)
+                     'highlight))
          (should-not (get-text-property (point) 'mouse-face))
          (should (eq (get-text-property (point) 'keymap) roost--dashboard-row-map))
          (funcall render)
@@ -17382,7 +17403,7 @@ it of the same ID's, or nil for the first."
      (with-temp-buffer
        (roost-sidebar-list-mode)
        (roost--render-sidebar)
-       (let ((names (seq-keep (lambda (line) (and (string-match "^\\( *[a-z ]*[a-z]\\) +running$" line)
+       (let ((names (seq-keep (lambda (line) (and (string-match "^\\( *[a-z ]*[a-z]\\) +running  ⋯$" line)
                                                   (match-string 1 line)))
                               (split-string (buffer-string) "\n"))))
          (should (equal names '(" orphan" " ledger" "   docs" "     docs tests" " budget")))))

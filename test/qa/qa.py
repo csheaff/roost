@@ -3985,8 +3985,9 @@ def sidebar_rows(screen):
 
 def sidebar_row(qa, screen, name):
     """NAME's row in the sidebar, as drawn, or "". The name may be cut
-    short there, to leave room for its status."""
-    return next((line.strip() for line in sidebar_rows(screen).splitlines()
+    short there, to leave room for its status. Without the button that
+    ends it, drawn or a plain ⋯."""
+    return next((re.sub(r"\s*⋯+$", "", line.strip()) for line in sidebar_rows(screen).splitlines()
                  if line.strip().startswith(name[:12])), "")
 
 

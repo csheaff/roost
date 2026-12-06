@@ -4,6 +4,13 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Each task's row in the sidebar ends with a small `⋯` button. A click
+  on it shows the task's actions, as `mouse-3` on the row does, so you can
+  finish a task, or do anything else to it, with the mouse alone. Task
+  menus put "Retire or discard…" second, under "Open agent terminal". The
+  row's name and status have three columns fewer. Nothing to do when
+  upgrading.
+
 - Discarding a task with work to lose asks you to type `discard`, not the
   task's name, which was long to type for a long name with spaces, and
   hard to dictate. `Discard.`, with a capital and a full stop, does too.
