@@ -99,7 +99,8 @@ panel.
   commands as always. Restart Emacs and they are still at work.
 - Roost never answers an agent's prompts, never changes your agent
   settings, and never stages or commits your work. It deletes work only
-  when you discard a task and type its name.
+  when you discard a task and type its name, and a branch it didn't make
+  only once a pull request merged all of it and you say yes.
 - Roost is built around Claude Code and checked against each release;
   Codex, Pi and OpenCode tasks show the same statuses.
 
