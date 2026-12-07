@@ -5753,6 +5753,14 @@ MCP_CONVERSATION_INSTRUCTIONS = (
 SHOWN_MOST = 6
 SHOWN_TOGETHER = 16 * 1024 * 1024
 
+# The most offers a task keeps waiting for you at once, and the longest
+# title one can have: it names the task and its row in the sidebar, where
+# a sentence is cut short. Records from older helpers may hold longer.
+OFFER_LIMIT = 3
+# A conversation plans: a piece of work split into tasks is more than three.
+CONVERSATION_OFFER_LIMIT = 8
+TITLE_LIMIT = 32
+
 MCP_TOOLS = {
     "list_projects": dict(
         description=(
@@ -5769,7 +5777,9 @@ MCP_TOOLS = {
             "agent sees only the brief, not this conversation: say what to do, where, what you found, "
             "and what done looks like."),
         inputSchema=dict(type="object", required=["title", "brief"], properties=dict(
-            title=dict(type="string", description="A short name for the task, a few words"),
+            title=dict(type="string", maxLength=TITLE_LIMIT, description=(
+                "A short name for the task, a few words, at most %d characters: it names the task's "
+                "row in the user's sidebar" % TITLE_LIMIT)),
             brief=dict(type="string", description="Everything the new task's agent needs to start"),
             project=dict(type="string", description=(
                 "The folder of the project the task is for, when it isn't this task's own: a Git "
@@ -5828,13 +5838,6 @@ PAGE_LIMIT = 512 * 1024
 # reply, and the kinds, each by the bytes a file of it starts with.
 SHOWN_LIMIT = 8 * 1024 * 1024
 IMAGE_STARTS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
-# The most offers a task keeps waiting for you at once, and the longest
-# title one can have: it names a task, and tmux takes no command as long
-# as one that names thousands of characters.
-OFFER_LIMIT = 3
-# A conversation plans: a piece of work split into tasks is more than three.
-CONVERSATION_OFFER_LIMIT = 8
-TITLE_LIMIT = 1000
 # Format characters that real writing has: the soft hyphen, the joiners,
 # and the signs that draw before a number in Arabic and Syriac.
 WRITTEN_FORMATS = ("­‌‍؀؁؂؃؄؅۝܏࢐࢑࣢"
@@ -6060,7 +6063,8 @@ def propose_task(store, task_id, title, brief, project=None):
     if title.endswith(";"):
         raise RoostError("The title ends with ;, which tmux takes for the end of a command; leave it off")
     if len(title) > TITLE_LIMIT:
-        raise RoostError("The title is %d characters; give it at most %d" % (len(title), TITLE_LIMIT))
+        raise RoostError("The title is %d characters; shorten it to a few words, at most %d characters, "
+                         "and offer it again: the brief holds the rest" % (len(title), TITLE_LIMIT))
     # You read both before anything starts, and a character that doesn't
     # show would hide what the new task's agent gets. A name has no line
     # breaks or tabs: `task_name' refused them.

@@ -1385,8 +1385,12 @@ class Lifecycle(unittest.TestCase):
 
         # Offered by its agent, under a title and with a brief the agent
         # chose, and started from that offer, under its task; another done
-        # where it was offered, by the line Do it here sends.
+        # where it was offered, by the line Do it here sends. Titles this
+        # long come only from older helpers' records now.
         title, brief = hostile("offer"), hostile("brief") + "\n" + hostile("brief-second")
+        long_titles = patch.object(roost, "TITLE_LIMIT", 1000)
+        long_titles.start()
+        self.addCleanup(long_titles.stop)
         child = reply_to(self.started(task, title=title, brief=brief), brief)
         self.assertEqual((child["name"], child["prompt"], child["parent"], child["integrationBranch"]),
                          (title, brief, task["id"], branch))
@@ -1397,6 +1401,7 @@ class Lifecycle(unittest.TestCase):
         reply_to(task, line)
         self.assertTrue(self.request("take-offer", id=task["id"], offer=here["id"])["ok"])
         self.assertNotIn("offers", roost.Store(str(self.state)).read(task["id"]))
+        long_titles.stop()
         told = self.request("discard", id=child["id"], dryRun=True)["result"]["discard"]
         self.assertTrue(self.request("discard", id=child["id"], expect=told["commit"])["ok"])
 
@@ -12971,6 +12976,34 @@ console.log(JSON.stringify(seen));
         self.assertTrue(self.request("stop", id=parent["id"])["ok"])
         said = self.propose(parent, "Later", "Brief")
         self.assertIn("This task is stopped", said["content"][0]["text"])
+
+    def test_an_offer_with_a_long_title_is_refused_for_a_short_one(self):
+        # The title names the task's row in the sidebar, so a sentence is
+        # refused, and the agent reads why, as a tool's error, and offers
+        # it again.
+        parent = self.create(name="parent")
+        long = "Make the helper refuse long titles for proposed tasks"
+        reply = self.serve(parent, dict(id="call", method="tools/call", params=dict(
+            name="propose_task", arguments=dict(title=long, brief="Do it."))))["call"]
+        self.assertNotIn("error", reply, reply)
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("at most 32 characters", reply["result"]["content"][0]["text"])
+        self.assertIn("the brief holds the rest", reply["result"]["content"][0]["text"])
+        self.assertFalse(roost.Store(str(self.state)).read(parent["id"]).get("offers"))
+        # The schema says so too, for an agent that reads it.
+        tools = self.serve(parent, dict(id="tools", method="tools/list"))["tools"]["result"]["tools"]
+        [schema] = [tool["inputSchema"] for tool in tools if tool["name"] == "propose_task"]
+        self.assertEqual(schema["properties"]["title"]["maxLength"], roost.TITLE_LIMIT)
+        # At the limit, counted in characters, it waits; offered again by
+        # that title, its brief changes.
+        title = "é" * (roost.TITLE_LIMIT - 4) + " cal"
+        first = self.offered(parent, title=title, brief="First.")
+        again = self.offered(parent, title=title, brief="Second.")
+        self.assertEqual((again["id"], again["brief"]), (first["id"], "Second."))
+        # A record from an older helper keeps its long title.
+        store = roost.Store(str(self.state))
+        store.save(dict(store.read(parent["id"]), offers=[dict(id="0a1b2c3d", title=long, brief="Old.", at=1)]))
+        self.assertEqual([offer["title"] for offer in self.offers_listed(parent)], [long])
 
     def test_the_agent_offers_through_the_server_its_command_line_names(self):
         # As Claude Code does, from what Roost gave it, and once it offered,
