@@ -2837,7 +2837,8 @@ Invariants:
 - I7. A draft you wrote in gives way to no offer. An agent's offer opens as a draft of
   its own, a new buffer, only where the draft holds no prompt, or the brief of an offer
   that waits still, as it came, and says nothing of a request and waits on none.
-  Opening an offer takes nothing: it waits until its task is made. (`roost--compose-offer`,
+  Opening an offer takes nothing: it waits until its task is made. A new task's draft
+  replaces one you only looked at in the same way. (`roost--compose-offer`, `roost--compose`,
   `roost--compose-looked-p`.) Nor is one that has asked for its task one you only
   looked at, though its header no longer says so, as once you quit asking again at
   the question about the setup command: its ID is what finds the task its host may
@@ -2847,6 +2848,7 @@ Invariants:
 | From | Event | Guard | To | Effect | Code |
 |---|---|---|---|---|---|
 | Absent | `roost--compose` | | Editing | buffer, fields, seed | `roost--compose` |
+| Editing | `roost--compose`, as `c` or a project's `+` | the brief of an offer that waits still, as it came and no ID asked with; no note, not submitting | Editing | a new buffer, as from Absent; the offer waits | `roost--compose`, `roost--compose-looked-p` |
 | Editing | `roost--compose` | prompt empty, or fork | Editing | fields replaced | `roost--compose` |
 | Editing | `roost--compose` | prompt written | Editing | fields kept; a seed is dropped, and a DIRECTORY with it | `roost--compose` |
 | Editing | `roost--compose`, a DIRECTORY and no seed, as a click on a project | prompt written | Editing | moves there, or says why it stays | `roost--compose`, `roost--compose-tied` |

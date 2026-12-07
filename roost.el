@@ -4312,7 +4312,12 @@ Given with no SEED, DIRECTORY moves a written draft there too, unless
          (org (and seed (not given) (not (use-region-p)) (roost--org-marker)))
          ;; Where you are, before the draft becomes the current buffer.
          (directory (or directory (roost--compose-default-directory task fork)))
-         (buffer (get-buffer roost--compose-buffer))
+         ;; An offer you only looked at gives way, as to another offer: it
+         ;; waits under its task still, to open again as it was.
+         (buffer (let ((buffer (get-buffer roost--compose-buffer)))
+                   (if (and buffer (with-current-buffer buffer (roost--compose-looked-p)))
+                       (unless (kill-buffer buffer) buffer)
+                     buffer)))
          (fresh (not buffer))
          ;; Given with no text to add, as by a click on a project.
          (chosen (and project (not given))))
