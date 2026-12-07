@@ -3186,6 +3186,23 @@ Kind: implicit. Lives in: `roost--note-button`, `roost--note-mouse-timer`.
 
 Open: none.
 
+### A sidebar row's button
+
+Kind: implicit. Lives in: `roost--row-hover`, `roost--row-hover-timer`. The
+current task's row always has its button; this is any other row's.
+
+| From | Event | Guard | To | Effect | Code |
+|---|---|---|---|---|---|
+| Hidden | mouse over a row | not the current task's | Shown | overlay over its status in that window alone; timer at the fast interval | `roost--row-hover-echo` |
+| Shown | mouse over another row | | Shown | moved to that row | `roost--row-hover-show` |
+| Shown | rests for 8 looks | | Shown, slow | timer at 1 s | `roost--row-hover-check` |
+| Shown, slow | moves | | Shown | fast | `roost--row-hover-check` |
+| Shown | off the row, its window or Emacs | | Hidden | overlay deleted, timer cancelled | `roost--row-hover-check` |
+| Shown | sidebar redrawn | row still listed | Shown | on the same task's row | `roost--render-sidebar-tasks` |
+| Shown | sidebar redrawn | row gone | Hidden | | `roost--render-sidebar-tasks` |
+
+Open: none.
+
 ### An attachment
 
 Kind: implicit. Lives in: the text property `roost-attachment-state`,

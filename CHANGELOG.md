@@ -10,12 +10,13 @@ What each release changes, and what to do when upgrading. Newest first.
   Offers waiting from before you upgrade keep their titles. Nothing to do
   when upgrading.
 
-- Each task's row in the sidebar ends with a small `⋯` button. A click
-  on it shows the task's actions, as `mouse-3` on the row does, so you can
-  finish a task, or do anything else to it, with the mouse alone. Task
-  menus put "Retire or discard…" second, under "Open agent terminal". The
-  row's name and status have three columns fewer. Nothing to do when
-  upgrading.
+- A task's row in the sidebar shows a small `⋯` button while the mouse
+  is over it, in place of its status, and the current task's row always
+  ends with one. A click on it shows the task's actions, as `mouse-3` on
+  the row does, so you can finish a task, or do anything else to it, with
+  the mouse alone. Task menus put "Retire or discard…" second, under
+  "Open agent terminal". The current task's name and status have three
+  columns fewer. Nothing to do when upgrading.
 
 - Roost asks for Ghostel 0.68.0. Ghostel 0.67.0 stopped Emacs crashing
   when a terminal grew wider without its lines wrapped again, and sizes a
