@@ -4,8 +4,8 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
-- An agent's offer has a title of at most 32 characters, so the task's
-  row reads whole in the sidebar. Roost refuses a longer one, and the agent
+- An agent's offer has a title of at most 32 characters, a few words
+  that the sidebar cuts little if at all. Roost refuses a longer one, and the agent
   reads why and offers it again with a few words, the rest in its brief.
   Offers waiting from before you upgrade keep their titles. Nothing to do
   when upgrading.

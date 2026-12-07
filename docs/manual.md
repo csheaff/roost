@@ -289,9 +289,9 @@ own status is as it would be without it.
   when its agent did the work since: ask the agent, or dismiss it.
 
 A task keeps at most three offers waiting, and one offered again by its
-title changes its brief. A title has at most 32 characters, so its row reads
-whole in the sidebar: Roost refuses a longer one, and the agent offers it
-again with a shorter title. An offer goes with its task, and the question before
+title changes its brief. A title has at most 32 characters, a few words that
+the sidebar cuts little if at all: Roost refuses a longer one, and the agent
+offers it again with a shorter title. An offer goes with its task, and the question before
 you merge, retire, discard or forget the task names it. One its agent makes
 while you read that question keeps the task, and Roost says which: ask again,
 and the question names it. A new task starts
