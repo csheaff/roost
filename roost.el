@@ -13994,10 +13994,13 @@ Refreshes are asynchronous; rendering uses only cached state.
   "How many levels of tasks started from others a view indents.")
 
 (defun roost--nesting (task)
-  "How many tasks up TASK was started from, as far as views indent it."
-  (let ((depth 0) (seen (list task)))
+  "How many tasks up TASK was started from, as far as views indent it.
+Only tasks of its own repository count: views list it under those, and
+a task offered by an agent in another project starts its own line."
+  (let ((depth 0) (seen (list task)) (repo (roost--field task 'repo)))
     (while (and (< depth roost--nesting-shown)
                 (setq task (roost--parent-task task))
+                (equal (roost--field task 'repo) repo)
                 (not (memq task seen)))
       (push task seen)
       (cl-incf depth))
