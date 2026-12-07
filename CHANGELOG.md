@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- `c`, or a project's `+` in the sidebar, starts a new task's draft
+  after you opened an offer only to read it. It used to show that offer's
+  draft again, so you could not start a task of your own without
+  cancelling it first. The offer waits under its task, as when you cancel
+  its draft. An offer's draft you wrote in is kept, as any draft of yours
+  is. Nothing to do when upgrading.
 - An agent's offer has a title of at most 32 characters, a few words
   that the sidebar cuts little if at all. Roost refuses a longer one, and the agent
   reads why and offers it again with a few words, the rest in its brief.

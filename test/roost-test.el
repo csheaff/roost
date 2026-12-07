@@ -17787,6 +17787,64 @@ it of the same ID's, or nil for the first."
          (when (get-buffer roost--compose-buffer)
            (kill-buffer roost--compose-buffer)))))))
 
+;; You opened an offer to read it, then pressed the sidebar's + for a task
+;; of your own, and got the offer back: a new task could not be started.
+(ert-deftest roost-a-new-task-replaces-an-offer-you-only-looked-at ()
+  (roost-test--isolated
+   (let ((default-directory "/tmp/") acted
+         (offer '((id . "0a1b2c3d") (title . "Fix add in calc.py") (brief . "add() subtracts."))))
+     (save-window-excursion
+       (delete-other-windows)
+       (unwind-protect
+           (cl-letf (((symbol-function 'roost--act)
+                      (lambda (task action &rest _) (push (list (roost--field task 'name) action) acted)))
+                     ((symbol-function 'yes-or-no-p) (lambda (&rest _) (error "Asked"))))
+             (let ((task (roost--cache-task "dev" (append `((name . "budget") (repo . "/srv/ledger")
+                                                            (live . t) (offers ,offer))
+                                                          (roost-test--task "1111111111111111" "ready"))))
+                   (plus (lambda ()
+                           (with-temp-buffer
+                             (roost-sidebar-list-mode)
+                             (roost--render-sidebar)
+                             (goto-char (point-min))
+                             (search-forward "+")
+                             (push-button (1- (point)))))))
+               (roost--compose-offer task offer)
+               (switch-to-buffer "*scratch*")
+               (funcall plus)
+               (with-current-buffer roost--compose-buffer
+                 (should (equal (roost--compose-prompt) ""))
+                 (should-not (plist-get roost--compose-fields :offer))
+                 (should-not (plist-get roost--compose-fields :parent))
+                 (should (equal (roost--project-place (plist-get roost--compose-fields :directory))
+                                (roost--project-place (roost--project-directory task)))))
+               ;; The offer waits under its task, to open as it came.
+               (should-not acted)
+               (should (= (length (roost--offers (gethash (roost--key task) roost--tasks))) 1))
+               (kill-buffer roost--compose-buffer)
+               ;; A draft started from something, as `roost-draft-task' starts
+               ;; one, takes its text.
+               (roost--compose-offer task offer)
+               (switch-to-buffer "*scratch*")
+               (roost-draft-task "Name the totals")
+               (with-current-buffer roost--compose-buffer
+                 (should (equal (roost--compose-prompt) "Name the totals"))
+                 (should-not (plist-get roost--compose-fields :offer)))
+               (kill-buffer roost--compose-buffer)
+               (roost--compose-offer task offer)
+               (with-current-buffer roost--compose-buffer
+                 (should (equal (roost--compose-prompt) "add() subtracts."))
+                 ;; Written in, it is yours, and + keeps it as any draft of yours.
+                 (goto-char (point-max))
+                 (insert "  And sum().")
+                 (switch-to-buffer "*scratch*")
+                 (funcall plus))
+               (with-current-buffer roost--compose-buffer
+                 (should (equal (roost--compose-prompt) "add() subtracts.  And sum()."))
+                 (should (equal (plist-get roost--compose-fields :offer) "0a1b2c3d")))))
+         (when (get-buffer roost--compose-buffer)
+           (kill-buffer roost--compose-buffer)))))))
+
 (ert-deftest roost-an-offers-draft-that-asked-keeps-its-creation-id ()
   ;; NewTaskDraft.finding-quit-then-offer.cfg.  An offer's draft whose
   ;; request got no reply asks again, and you quit the question about the
@@ -18118,6 +18176,10 @@ it of the same ID's, or nil for the first."
                                                             (integrationBranch . "main") (offers ,offer))
                                                           (roost-test--task "1111111111111111" "ready")))))
                (roost--compose-offer task offer)
+               ;; Written in: one you only looked at gives way to a new draft.
+               (with-current-buffer roost--compose-buffer
+                 (goto-char (point-max))
+                 (insert "  And sum()."))
                (roost--compose nil nil "/ssh:dev:/srv/other/")
                (with-current-buffer roost--compose-buffer
                  (should (string-suffix-p ":dev:/srv/ledger/" (plist-get roost--compose-fields :directory)))
