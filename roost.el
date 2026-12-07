@@ -13879,7 +13879,11 @@ Emacs gives the last frame the mouse was in, at a place outside it, as
               ((eq window (overlay-get shown 'window)))
               ((eq (window-buffer window) (overlay-buffer shown))))
     (with-current-buffer (overlay-buffer shown)
-      (equal (get-text-property pos 'roost-task) (overlay-get shown 'roost-task)))))
+      ;; The task's other lines, such as a permission it asks for, carry
+      ;; its key too.
+      (and (equal (get-text-property pos 'roost-task) (overlay-get shown 'roost-task))
+           (= (save-excursion (goto-char pos) (pos-bol))
+              (save-excursion (goto-char (overlay-start shown)) (pos-bol)))))))
 
 (defun roost--row-hover-check (state interval)
   "Hide the row's button once the mouse is off its row.
@@ -16452,6 +16456,7 @@ Requests under way go too, as their replies would find no Roost to take them."
   (when roost-watch-mode (roost-watch-mode -1))
   (when (timerp roost--lights-timer) (cancel-timer roost--lights-timer))
   (when (timerp roost--notice-timer) (cancel-timer roost--notice-timer))
+  (roost--row-hover-hide)
   (advice-remove 'persp-mode-line #'roost--compact-perspective-mode-line)
   (dolist (command roost--clicked-commands)
     (define-key transient-predicate-map (vector command) nil t))

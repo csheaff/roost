@@ -3706,6 +3706,14 @@ terminal's, on a pty.  Skips the test where it can't be made."
                    (should (eq (get-text-property (1- (length button)) 'keymap button) roost--row-menu-map))
                    (should (equal (get-text-property (1- (length button)) 'roost-task button)
                                   '("dev" "2222222222222222"))))
+                 ;; The task's line below its row, which carries its key
+                 ;; too, is off the row.
+                 (let ((below (save-excursion (goto-char row) (forward-line 1) (point)))
+                       (inhibit-read-only t))
+                   (should (roost--row-hover-same-row-p window row))
+                   (put-text-property below (1+ below) 'roost-task '("dev" "2222222222222222"))
+                   (should-not (roost--row-hover-same-row-p window below))
+                   (put-text-property below (1+ below) 'roost-task '("dev" "3333333333333333")))
                  ;; A redraw keeps it where the mouse is.
                  (roost--render-sidebar)
                  (should (string-suffix-p "  ⋯" (funcall shown '("dev" "2222222222222222"))))
