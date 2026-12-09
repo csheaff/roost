@@ -284,6 +284,12 @@ own status is as it would be without it.
 - `e` on it, or **Do it here** from its right-click menu, sends that agent
   `Do this task here: “TITLE”`, as `e` sends a prompt, and the offer no
   longer waits. The agent wrote the brief, so the title is enough.
+- `a` on it, or **Start all its task's offers** from its right-click menu,
+  starts every offer of that task together. Roost shows each one's title,
+  project and brief, asks once, and makes each task as its draft would,
+  leaving you where you are. For a plan a conversation split into tasks.
+  It refuses while one of them is being made, or while you have a draft
+  of one that you changed: create or cancel that first.
 - `x` on it, **Dismiss** from its right-click menu, or **Dismiss offer** in
   its draft, drops it. Roost can't tell whether an offer still stands, as
   when its agent did the work since: ask the agent, or dismiss it.
@@ -407,7 +413,14 @@ in a repository of Roost's own in the host's state directory, listed under
 asks which host. A conversation is where to plan: ask its agent to look at
 one of your projects and split a piece of work into tasks, and each waits
 under the conversation, naming its project, for you to open as a draft
-there and start ([Take the tasks an agent offers](#a-day-with-roost)). It
+there and start ([Take the tasks an agent offers](#a-day-with-roost)), or
+start them all with `a`. Its tool `read_task` reads how the tasks started
+from its offers stand, as Roost records them, and how each that finished
+ended: merged, retired, discarded or forgotten. Once all of them have
+finished, Roost tells the conversation so in one line of its own, once for
+each set of tasks, while Emacs runs and you are not at its terminal, and it
+plans what comes next. A task you leave unmerged keeps it from being told:
+ask it yourself then. It
 reads the projects that host has run tasks in without asking, and changes
 nothing in them without asking. Claude asks once whether to trust Roost's
 conversations folder, with the first conversation on a host.
@@ -882,8 +895,10 @@ under the attempts that changed it and `·` under those that left it alone:
 
 On an offer an agent made, listed under its task in the dashboard and
 sidebar: `RET` (`roost-open-offer`) opens it as a new task draft, `e`
-(`roost-offer-here`) has that agent do it there, and `x`
-(`roost-offer-dismiss`) dismisses it; `mouse-3` offers all three. In its
+(`roost-offer-here`) has that agent do it there, `x`
+(`roost-offer-dismiss`) dismisses it, and `a` (`roost-start-offers`)
+starts all of that task's offers after one question; `mouse-3` offers all
+four. In its
 draft, the **Dismiss offer** button (`roost-compose-dismiss-offer`) dismisses
 it and closes the draft. The other
 keys act on the task it sits under.
@@ -1607,8 +1622,12 @@ What runs where:
   the helper can read, so an agent learns whether a path is such an image,
   and no more: every refusal reads the same. Its tool `propose_task` writes an offer
   into the record of the task whose agent called it, and nothing else, and
-  `list_projects` names the projects that host has run tasks in: none of
-  the three runs a program or reaches another task. The task's own Claude
+  `list_projects` names the projects that host has run tasks in, and a
+  conversation's `read_task` reads the records of the tasks started from its
+  offers: their names, projects, branches, statuses and latest replies, and
+  how each that finished ended, which Roost notes on the conversation's
+  record as the task's goes.
+  None of them runs a program or changes another task. The task's own Claude
   settings allow them without asking. An offer may name another project,
   by the folder of a Git repository there, which you read in its draft; a
   conversation's must, and its Claude settings also let it read, and only

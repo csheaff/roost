@@ -110,6 +110,8 @@ ghostel-tmux, the default, choose it themselves."
          (roost--turns-sent (make-hash-table :test 'equal))
          (roost--telling (make-hash-table :test 'equal))
          (roost--untold (make-hash-table :test 'equal))
+         (roost--waking (make-hash-table :test 'equal))
+         (roost--unwoken (make-hash-table :test 'equal))
          (roost--told-here (make-hash-table :test 'equal))
          (roost--sent-at (make-hash-table :test 'equal))
          (roost--workload nil)
@@ -12547,6 +12549,72 @@ Each is (ACTION PARAMETERS SUCCESS FAILURE), and nobody watches a task."
                                             (apply #'roost-test--left-task '(head . "b2") failed)))
            (should (equal (alist-get 'key (car (roost-test--tells requests))) "b2"))))))))
 
+;; Once all the tasks started from a conversation's offers have finished,
+;; Roost tells the conversation, once for the wave: its host writes the line.
+(ert-deftest roost-wakes-a-conversation-once-its-tasks-finish ()
+  (roost-test--isolated
+   (let (requests)
+     (roost-test--telling requests
+       (let* ((wakes (lambda () (mapcar #'cadr (seq-filter (lambda (request) (equal (car request) "wake"))
+                                                           requests))))
+              (talk-fields '((id . "c0c0c0c0c0c0c0c0") (name . "Conversation 09:15") (conversation . t)
+                             (status . "ready") (lastEvent . "Stop") (live . t)
+                             (updatedAt . "2026-11-26T09:00:00+00:00")))
+              (finished (lambda (&rest ids)
+                          `(finished . ,(vconcat (mapcar (lambda (id) `((id . ,id) (outcome . "merged"))) ids)))))
+              (talk (lambda (&rest more) (roost--cache-task "dev" (append more talk-fields))))
+              (child (lambda (id)
+                       (roost--cache-task "dev" `((id . ,id) (name . ,id) (parent . "c0c0c0c0c0c0c0c0")
+                                                  (status . "ready") (lastEvent . "Stop") (live . t)
+                                                  (startedAt . ,id))))))
+         (funcall talk)
+         (funcall child "b2b2b2b2b2b2b2b2")
+         ;; One merged, one still listed: nothing yet.
+         (funcall talk (funcall finished "a1a1a1a1a1a1a1a1"))
+         (should-not (funcall wakes))
+         ;; The other gone too, as a refresh lists it, with no event of
+         ;; the conversation's: told of both.
+         (remhash '("dev" "b2b2b2b2b2b2b2b2") roost--tasks)
+         (roost--apply-snapshot "dev" (list (append (list (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"))
+                                                    talk-fields)))
+         (should (equal (funcall wakes)
+                        '(((id . "c0c0c0c0c0c0c0c0") (ids . ["a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"])
+                           (asOf . "2026-11-26T09:00:00+00:00")))))
+         ;; Not asked twice while its host has yet to answer.
+         (funcall talk (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"))
+         (should (= (length (funcall wakes)) 1))
+         ;; Told, as its record says: not again for these.
+         (funcall (nth 2 (car requests))
+                  (append (list '(wokenFor . ["a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"])
+                                (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"))
+                          talk-fields))
+         (funcall talk '(wokenFor . ["a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"])
+                  (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"))
+         (should (= (length (funcall wakes)) 1))
+         ;; While `a' makes the next wave, or a task of it is listed, no.
+         (let ((roost--offers-being-created '((("dev" "c0c0c0c0c0c0c0c0") "0a1b2c3d"))))
+           (funcall talk '(wokenFor . ["a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"])
+                    (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2" "c3c3c3c3c3c3c3c3"))
+           (should (= (length (funcall wakes)) 1)))
+         (funcall child "d4d4d4d4d4d4d4d4")
+         (funcall talk '(wokenFor . ["a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"])
+                  (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2" "c3c3c3c3c3c3c3c3"))
+         (should (= (length (funcall wakes)) 1))
+         ;; Once that is gone too, told of the new one alone.
+         (remhash '("dev" "d4d4d4d4d4d4d4d4") roost--tasks)
+         (funcall talk '(wokenFor . ["a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"])
+                  (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2" "c3c3c3c3c3c3c3c3"))
+         (should (equal (alist-get 'ids (car (funcall wakes))) ["c3c3c3c3c3c3c3c3"]))
+         ;; Refused, it waits on you: tried again only once another finishes.
+         (funcall (nth 3 (car requests)) "The agent is not at rest")
+         (funcall talk '(wokenFor . ["a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2"])
+                  (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2" "c3c3c3c3c3c3c3c3"))
+         (should (= (length (funcall wakes)) 2))
+         ;; A conversation at work is told nothing.
+         (clrhash roost--unwoken)
+         (funcall talk '(status . "running") (funcall finished "a1a1a1a1a1a1a1a1" "b2b2b2b2b2b2b2b2" "c3c3c3c3c3c3c3c3"))
+         (should (= (length (funcall wakes)) 2)))))))
+
 (ert-deftest roost-leaves-a-pull-request-to-you-unless-it-can-tell-its-agent ()
   (roost-test--isolated
    (let ((failed `((checks . ((passing . 2) (failing . 1) (pending . 0))) (failedAt . ,(roost-test--ago 300))))
@@ -20483,3 +20551,101 @@ With TILED, the terminal is a pane of a tiled tmux window."
               (with-current-buffer buffer (roost-quit-image))
               (should (= (length (window-list)) 2))))
         (kill-buffer buffer)))))
+
+(ert-deftest roost-start-offers-makes-each-as-its-draft-would ()
+  ;; A conversation split a piece of work into tasks: `a' on any of its
+  ;; offers shows them all, asks once, and starts each as its draft's
+  ;; Create would, with a creation ID of its own that is the same when
+  ;; asked again.  You stay where you are.
+  (roost-test--isolated
+   (let ((default-directory "/tmp/") (xterm-mouse-mode t) created asked shown wave
+         (offers '(((id . "0a1b2c3d") (title . "Fix add in calc.py") (brief . "add() subtracts.")
+                    (project . "/srv/ledger") (at . "2026-11-25T10:00:00+00:00"))
+                   ((id . "1b2c3d4e") (title . "Document add") (brief . "Say what add() does.")
+                    (project . "/srv/books") (at . "2026-11-25T10:00:01+00:00")))))
+     (save-window-excursion
+       (delete-other-windows)
+       (unwind-protect
+           (cl-letf (((symbol-function 'roost--create-task)
+                      (lambda (directory name base prompt agent &optional made _failed extra)
+                        (push (list directory name base prompt agent
+                                    (seq-filter (lambda (field) (memq (car field) '(createId parent offer)))
+                                                extra))
+                              created)
+                        (should (funcall made nil))))
+                     ((symbol-function 'roost--refresh-host) #'ignore)
+                     ((symbol-function 'roost--act) #'ignore)
+                     ((symbol-function 'yes-or-no-p)
+                      (lambda (prompt)
+                        (push prompt asked)
+                        (setq shown (with-current-buffer roost--offers-buffer (buffer-string)))
+                        t)))
+             (let ((task (roost--cache-task "dev" (append `((name . "Conversation 09:15") (conversation . t)
+                                                            (repo . "/state/conversations") (agent . "claude")
+                                                            (live . t) (offers ,@offers))
+                                                          (roost-test--task "1111111111111111" "ready")))))
+               (with-temp-buffer
+                 (roost-dashboard-mode)
+                 (roost--render-dashboard)
+                 (goto-char (roost--offer-row (list (roost--key task) "1b2c3d4e")))
+                 (roost-start-offers)
+                 (should (equal asked '("Start these 2 tasks, each with its own agent, worktree and branch? ")))
+                 (should (string-match-p "1\\. Fix add in calc\\.py\n   in .*/srv/ledger" shown))
+                 (should (string-match-p "   Say what add() does\\." shown))
+                 ;; Nothing waits on a reply after them all.
+                 (should-not roost--offers-being-created)
+                 (setq created (nreverse created) wave (car created))
+                 (should (equal (mapcar #'cadr created) '("Fix add in calc.py" "Document add")))
+                 (let ((ids (mapcar (lambda (call) (alist-get 'createId (nth 5 call))) created)))
+                   (should (equal (length (delete-dups (copy-sequence ids))) 2))
+                   ;; Asked again, as after no reply, the same IDs.
+                   (setq created nil)
+                   (goto-char (roost--offer-row (list (roost--key task) "0a1b2c3d")))
+                   (roost-start-offers)
+                   (should (equal (mapcar (lambda (call) (alist-get 'createId (nth 5 call))) (nreverse created))
+                                  ids))))
+               ;; The first, as its draft's Create would ask for it.
+               (progn
+                 (setq created nil)
+                 (roost--compose-offer task (car offers))
+                 (with-current-buffer roost--compose-buffer
+                   (roost-compose-submit))
+                 (let ((draft (car created)))
+                   (should (equal (butlast draft) (butlast wave)))
+                   (should (equal (assq-delete-all 'createId (copy-alist (nth 5 draft)))
+                                  (assq-delete-all 'createId (copy-alist (nth 5 wave)))))))))
+         (dolist (name (list roost--compose-buffer roost--offers-buffer))
+           (when (get-buffer name) (kill-buffer name))))))))
+
+(ert-deftest roost-start-offers-quit-partway-leaves-none-being-created ()
+  ;; Quitting the question about the second project's setup command ends
+  ;; the wave: the first went, and its reply ends its own wait; the second
+  ;; is not left waiting, so `e' on it isn't refused for good.  Answering
+  ;; no starts nothing.
+  (roost-test--isolated
+   (let ((default-directory "/tmp/") (calls 0) replies answer
+         (offers '(((id . "0a1b2c3d") (title . "Fix add") (brief . "add() subtracts.") (project . "/srv/ledger"))
+                   ((id . "1b2c3d4e") (title . "Fix sub") (brief . "sub() adds.") (project . "/srv/books")))))
+     (cl-letf (((symbol-function 'roost--create-task)
+                (lambda (_directory _name _base _prompt _agent &optional made _failed _extra)
+                  (when (= (cl-incf calls) 2) (signal 'quit nil))
+                  (push made replies)))
+               ((symbol-function 'roost--refresh-host) #'ignore)
+               ((symbol-function 'yes-or-no-p) (lambda (_prompt) answer)))
+       (let ((task (roost--cache-task "dev" (append `((name . "Conversation 09:15") (conversation . t)
+                                                      (repo . "/state/conversations") (agent . "claude")
+                                                      (live . t) (offers ,@offers))
+                                                    (roost-test--task "1111111111111111" "ready")))))
+         (unwind-protect
+             (with-temp-buffer
+               (roost-dashboard-mode)
+               (roost--render-dashboard)
+               (goto-char (roost--offer-row (list (roost--key task) "0a1b2c3d")))
+               (roost-start-offers)
+               (should (= calls 0))
+               (setq answer t)
+               (should (condition-case nil (progn (roost-start-offers) nil) (quit t)))
+               (should (equal roost--offers-being-created (list (list (roost--key task) "0a1b2c3d"))))
+               (funcall (car replies) nil)
+               (should-not roost--offers-being-created))
+           (when (get-buffer roost--offers-buffer) (kill-buffer roost--offers-buffer))))))))

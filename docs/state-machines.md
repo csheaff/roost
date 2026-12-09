@@ -341,6 +341,7 @@ Invariants:
 | Waiting | you open it | | Waiting | none: looking at it decides nothing | `roost--compose-offer` |
 | Waiting | you have its agent do it here, or dismiss it, from its row or its draft | | Waiting or None | dropped | `take_offer` |
 | Waiting | a task is made from it | | Waiting or None | dropped; Emacs lists the host again, so its row goes | `make_task`, `take_offer` |
+| Waiting | you start them all with `a`, after one question that shows each brief | none of them is being created, nor has a draft you changed | Waiting or None | a task is asked for from each offer read before the question, each with a creation ID of its offer's, as its draft would ask; Emacs lists the host again once every reply is in | `roost-start-offers`, `make_task` |
 | Waiting | a listing | a task records it as the offer it came from | Waiting or None | dropped | `taken_offers` |
 | Waiting | a task asked for from it fails to start, as when a post-checkout hook fails | | Waiting | none: the failed record, if one is kept, shows under its task and names no offer; asked again, the draft makes its task, which takes it | `abandon` |
 | Waiting | you have its agent do it here | its draft is creating its task | Waiting | refused: nothing is sent | `roost-offer-here` |
@@ -366,6 +367,43 @@ agent made again since, which keeps its ID, is asked of it anew; then a take. It
 refused while the offer's draft is creating its task, which would be made as well. A take is asked only for a task still listed: one that went while
 Do it here's prompt went, as its host was forgotten, stays gone.
 Open: none.
+
+#### A conversation woken
+
+Kind: implicit, fields of a conversation's record. Lives in: `finished`, how each
+task started from its offers ended, as `{id, name, repo, branch, outcome, into?, at}`,
+noted as that task's record goes; `wokenFor`, the IDs of those Roost told it of;
+and in Emacs `roost--waking` and `roost--unwoken`. An experiment, with no model.
+
+| State | Meaning | How you can tell |
+| --- | --- | --- |
+| Quiet | nothing finished that it has not heard of, or a task of its is listed | every `finished` ID is in `wokenFor`, or a task names it as `parent` |
+| Due | all its tasks finished, and one since it was last told | none is listed, and a `finished` ID is missing from `wokenFor` |
+
+Invariants:
+- I1. A task's outcome is noted once, and as asked: a retry after a crash notes it
+  afresh, and a merge cut short after Git merged says merged. (`note_finished`,
+  `merging` in `retire`; `make crash`'s `Finished`.)
+- I2. Noting never stops a task finishing: its work is merged or gone by then.
+- I3. Once for a wave: told only of what finished since, and only once no task of
+  its is listed. (`wake`.)
+- I4. Only at rest: the conversation rests at its prompt after a turn it ended
+  itself, and has done nothing since the copy Emacs judged by. (`at_rest`,
+  `wake`'s `asOf`.)
+- I5. Recorded before it is pasted, and with a send ID of the IDs: told at most once.
+- I6. The line is Roost's own words and counts, with nothing an agent or you wrote.
+  (`wake_words`.)
+
+| From | Event | Guard | To | Effect | Code |
+| --- | --- | --- | --- | --- | --- |
+| Quiet | a task of its merges, retires, is discarded or forgotten | others are listed | Quiet | its outcome noted | `note_finished` |
+| Quiet | as above | it was the last listed | Due | its outcome noted | `note_finished` |
+| Due | a refresh caches it | it rests, none of its offers is being created, you are not at its terminal or sending to it | Quiet | `wake` records the IDs and pastes the line | `roost--wake-ids`, `roost--wake`, `wake` |
+| Due | as above | what finished, or its `updatedAt`, differ from what Emacs judged by | Due | `stale`: nothing told; the next refresh judges again | `wake` |
+| Due | as above | its host refuses, as when its agent has started | Due | waits on you, until another task finishes | `roost--unwoken` |
+| Due | a task is started from its offers | | Quiet | none | `make_task` |
+
+Open: a task you leave unmerged keeps it Quiet.
 
 ### Creation
 

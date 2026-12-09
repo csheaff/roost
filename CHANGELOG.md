@@ -19,6 +19,26 @@ What each release changes, and what to do when upgrading. Newest first.
   how it went and whether the task changed since. `roost-check-command`,
   in your configuration or a project's `.dir-locals.el`, is the command it
   offers. Nothing to do when upgrading.
+- `a` on an offer starts every offer of its task at once. Roost shows each
+  one's title, project and brief, asks once, and makes each task as its
+  draft would, leaving you where you are. A conversation that split a
+  piece of work into tasks starts them with one answer. An experiment, on
+  the way to a conversation that plans work in waves. Nothing to do when
+  upgrading.
+
+- A conversation's agent can read how the tasks started from its offers
+  stand, with a tool of Roost's, `read_task`: each one's project, branch,
+  status and latest reply, as Roost records them. It is told to read them
+  before it plans what comes next. Tasks have no such tool. Nothing to do
+  when upgrading: a conversation gets it when its agent next starts.
+
+- A conversation's `read_task` says how each task started from its offers
+  that finished ended: merged, retired, discarded or forgotten. Once all of
+  them have finished, Roost tells the conversation in one line of its own,
+  which sends it to `read_task` to plan what comes next: once for each set
+  of tasks, while it rests and you are not at its terminal. Each time is a
+  turn of its agent's you didn't type. Nothing to do when upgrading: tasks
+  that finished before are not noted.
 - `c`, or a project's `+` in the sidebar, starts a new task's draft
   after you opened an offer only to read it. It used to show that offer's
   draft again, so you could not start a task of your own without
