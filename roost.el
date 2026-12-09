@@ -491,6 +491,23 @@ find less and take longer; the numbers are rough."
   :type '(choice (const :tag "Mark none" nil)
                  (plist :tag "Mark at" :options ((:lines natnum) (:files natnum) (:directories natnum)))))
 
+(defcustom roost-risky-paths nil
+  "Paths whose changes call for a close read, marked ⚑ on a task's row.
+A list of patterns, as in .gitignore: one with no slash but a last one
+matches a file or directory of that name anywhere, as \"Makefile\"; one
+with a slash matches from the top of the repository, as
+\".github/workflows/\"; a last slash matches only a directory, and
+everything under it.  `*' matches within one name, `**' across
+directories, and `?' one character.  A project sets its own in
+.dir-locals.el, read once a session and without asking: for a project
+on another host, once you start a task there or Emacs is connected to
+it, as for review in Magit.  Roost matches the files a task's panel can
+list, the first 50, so a task with more is marked ± too
+\(`roost-large-change').  It only marks: it approves and merges nothing
+on its own."
+  :type '(repeat (string :tag "Pattern"))
+  :safe (lambda (value) (and (listp value) (seq-every-p #'stringp value))))
+
 (defcustom roost-program-status nil
   "Whether Roost reads the status an agent reports to its terminal.
 Claude Code 2.1.295, Codex 0.163.0 and Pi 1.1.0 and later report
@@ -3709,6 +3726,10 @@ a word, within 40 characters."
   (or (cdr (assoc agent roost-agent-commands))
       (list agent)))
 
+(defvar roost--risky-paths-read (make-hash-table :test 'equal)
+  "`roost-risky-paths' as each project sets it, by its directory: (VALUE).
+A project is read once a session: see `roost--risky-patterns'.")
+
 (defvar roost--project-values nil
   "What `roost--project-value' has read, while a command binds this to (t).
 Then a list of t and each (DIRECTORY . LOCALS), LOCALS being the
@@ -3730,6 +3751,11 @@ asks about its local variables once.")
                     (when roost--project-values
                       (push (cons directory locals) (cdr roost--project-values)))
                     locals))))
+    ;; What a project sets of the paths to read closely, read with
+    ;; the rest, since a row can't wait on a host to read it.
+    (puthash (file-name-as-directory directory) (list (if-let* ((set (assq 'roost-risky-paths locals))) (cdr set)
+                               (default-value 'roost-risky-paths)))
+             roost--risky-paths-read)
     (if-let* ((set (assq variable locals)))
         (cdr set)
       (default-value variable))))
@@ -10880,6 +10906,96 @@ See `roost-large-change'."
   "A line saying what TASK's ± stands for, for a row's help, or \"\"."
   (if (roost--large-change-p task) (format "± %s\n" (roost--size-summary task)) ""))
 
+(defun roost--risky-path-regexp (pattern)
+  "A regexp for the paths PATTERN, one of `roost-risky-paths', matches."
+  (let* ((directory (string-suffix-p "/" pattern))
+         (body (string-trim pattern "/" "/"))
+         ;; As in .gitignore: a slash before the end ties it to the top.
+         (anchored (or (string-prefix-p "/" pattern) (string-search "/" body)))
+         (regexp "")
+         (i 0))
+    (while (< i (length body))
+      (let ((char (aref body i)))
+        (cond ((string-prefix-p "**/" (substring body i))
+               (setq regexp (concat regexp "\\(?:.*/\\)?") i (+ i 3)))
+              ((string-prefix-p "**" (substring body i))
+               (setq regexp (concat regexp ".*") i (+ i 2)))
+              ((eq char ?*) (setq regexp (concat regexp "[^/]*") i (1+ i)))
+              ((eq char ??) (setq regexp (concat regexp "[^/]") i (1+ i)))
+              (t (setq regexp (concat regexp (regexp-quote (string char))) i (1+ i))))))
+    (concat (if anchored "\\`" "\\(?:\\`\\|/\\)")
+            regexp
+            (if directory "/" "\\(?:/\\|\\'\\)"))))
+
+(defun roost--read-risky-paths (directory)
+  "`roost-risky-paths' as the project in DIRECTORY sets it.
+Only values Emacs counts safe are read, so nothing is asked."
+  (condition-case nil
+      (with-temp-buffer
+        (setq default-directory directory)
+        (let ((enable-local-variables :safe))
+          (hack-dir-local-variables-non-file-buffer))
+        roost-risky-paths)
+    (error (default-value 'roost-risky-paths))))
+
+(defun roost--risky-patterns (task)
+  "The patterns of `roost-risky-paths' for TASK's project.
+A project on this machine is read the first time; one on another host
+only while Emacs is connected there, since a row is drawn without
+waiting on the network.  Until then, your own value applies."
+  (if-let* (((roost--field task 'repo))
+            (directory (ignore-errors (file-name-as-directory (roost--project-directory task)))))
+      (if-let* ((read (gethash directory roost--risky-paths-read)))
+          (car read)
+        (if (and (file-remote-p directory) (not (file-remote-p directory nil t)))
+            (default-value 'roost-risky-paths)
+          (car (puthash directory (list (roost--read-risky-paths directory))
+                        roost--risky-paths-read))))
+    (default-value 'roost-risky-paths)))
+
+(defun roost--risky-files (task)
+  "The paths of TASK's changed files that `roost-risky-paths' matches.
+A moved file matches by where it was too."
+  (when-let* ((files (roost--field task 'files))
+              (patterns (roost--risky-patterns task))
+              (regexps (mapcar #'roost--risky-path-regexp
+                               (seq-filter (lambda (pattern)
+                                             (and (stringp pattern)
+                                                  (not (string-empty-p (string-trim pattern "/" "/")))))
+                                           patterns))))
+    (delq nil (mapcar (lambda (file)
+                        (let ((path (alist-get 'path file)))
+                          (when (seq-some (lambda (regexp)
+                                            (seq-some (lambda (one) (and one (string-match-p regexp one)))
+                                                      (list path (alist-get 'from file))))
+                                          regexps)
+                            path)))
+                      files))))
+
+(defun roost--risky-summary (files)
+  "FILES, risky paths of a task, as \"a, b and 3 more\"."
+  (let ((shown (seq-take files 2)))
+    (concat (string-join shown ", ")
+            (when (length> files 2) (format " and %d more" (- (length files) 2))))))
+
+(defun roost--risky-mark (task)
+  "The ⚑ of TASK's row and panel when it changes a risky path, or nil.
+See `roost-risky-paths'."
+  (when-let* ((files (roost--risky-files task)))
+    (propertize "⚑" 'face 'roost-status-permission
+                'help-echo (concat "roost-risky-paths marks changes to "
+                                   (roost--risky-summary files)))))
+
+(defun roost--risky-echo (task)
+  "A line saying what TASK's ⚑ stands for, for a row's help, or \"\"."
+  (if-let* ((files (roost--risky-files task)))
+      (format "⚑ Changes %s\n" (roost--risky-summary files))
+    ""))
+
+(defun roost--marks-echo (task)
+  "Lines saying what TASK's ± and ⚑ stand for, for a row's help, or \"\"."
+  (concat (roost--large-change-echo task) (roost--risky-echo task)))
+
 (defun roost--spread (task)
   "Where TASK's changed files are, as \"In docs/, test/ and the top level\".
 Nil when none are in a directory.  The top level holds those that are
@@ -13384,6 +13500,11 @@ NEXT is the panel's next step, which may already say some of it."
   (when-let* (((not (roost--field task 'worktreeMissing)))
               (spread (roost--spread task)))
     (roost--insert-indented spread))
+  (when-let* (((not (roost--field task 'worktreeMissing)))
+              (risky (roost--risky-files task)))
+    (roost--insert-indented
+     (concat (propertize "⚑" 'face 'roost-status-permission)
+             (format " Changes %s, on `roost-risky-paths'" (roost--risky-summary risky)))))
   ;; Those of its last full refresh, which no diff can show now.
   (unless (roost--field task 'worktreeMissing)
     (roost--insert-changed-files task width))
@@ -14400,9 +14521,10 @@ See `roost--count-names'.  Counted once for the list, not for each row.")
 (defun roost--row-name (task &optional width face)
   "TASK's name in FACE for its row under its project, cut to WIDTH columns.
 When another task in the project has the same name, the start of its ID
-follows, dim, as in `roost-open-task' and tab names, and then a dim ±
-when its changes are large (`roost-large-change').  Cutting the name to
-fit keeps the ID, and the ± while a column of the name is left beside
+follows, dim, as in `roost-open-task' and tab names, then a dim ±
+when its changes are large (`roost-large-change'), and a ⚑ when they
+touch a risky path (`roost-risky-paths').  Cutting the name to fit
+keeps the ID, and the marks while a column of the name is left beside
 them: a row that narrow keeps its room for its status."
   (let* ((name (roost--field task 'name))
          (id (roost--field task 'id))
@@ -14412,13 +14534,23 @@ them: a row that narrow keeps its room for its status."
          (mark (roost--large-change-mark task))
          (suffix (if (and mark (or (not width) (> width (+ (length suffix) 2))))
                      (concat suffix " " mark)
+                   suffix))
+         ;; In the colour of a word to read: a path to read closely.
+         (risky (roost--risky-mark task))
+         (suffix (if (and risky (or (not width) (> width (+ (length suffix) 2))))
+                     (concat suffix " " risky)
                    suffix)))
     (concat (propertize (if width
                             (truncate-string-to-width name (max 1 (- width (length suffix)))
                                                       nil nil "…")
                           name)
                         'face face)
-            (propertize suffix 'face 'roost-dim))))
+            ;; Dim, but for a mark's own colour.
+            (let ((suffix (copy-sequence suffix)))
+              (dotimes (i (length suffix))
+                (unless (get-text-property i 'face suffix)
+                  (put-text-property i (1+ i) 'face 'roost-dim suffix)))
+              suffix))))
 
 (defun roost--dashboard-layout (tasks width)
   "Column widths for TASKS in a window WIDTH columns wide.
@@ -14597,7 +14729,7 @@ The mark stays where it was."
               (let ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map)))
                 (insert (apply #'propertize (roost--dashboard-row task layout width)
                                'mouse-face 'highlight
-                               'help-echo (concat (roost--large-change-echo task)
+                               'help-echo (concat (roost--marks-echo task)
                                                   "mouse-1: open · mouse-3: actions")
                                row)
                         ;; Without `mouse-face', so each row lights up alone,
@@ -15850,7 +15982,7 @@ Collapsed, it is a strip with a button to expand it; see
                                  (roost--with-since-looked task (roost--row-word task))
                                  (roost--host-label host)
                                  (or repo "?")
-                                 (roost--large-change-echo task))))
+                                 (roost--marks-echo task))))
               (cond (hover
                      ;; Out to the window's edge, where the button goes.
                      (setq text (concat text (make-string (max 0 (- width (string-width text))) ?\s))))

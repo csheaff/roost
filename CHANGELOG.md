@@ -4,6 +4,11 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- `roost-risky-paths` names paths whose changes call for a close read,
+  as `.gitignore` patterns, in your configuration or a project's
+  `.dir-locals.el`. A task that changes one gets a `⚑` after its name in
+  the sidebar and dashboard, and its panel names the paths. Off until you
+  set it. Nothing to do when upgrading.
 - `c`, or a project's `+` in the sidebar, starts a new task's draft
   after you opened an offer only to read it. It used to show that offer's
   draft again, so you could not start a task of your own without
