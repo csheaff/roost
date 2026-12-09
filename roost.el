@@ -13831,8 +13831,11 @@ Hide any other row's."
                            (apply #'propertize
                                   (make-string (- (string-width (buffer-substring start end)) 2) ?\s)
                                   ;; Not on the status's own background, which
-                                  ;; a string with no face would take.
-                                  'face 'default 'mouse-face 'highlight 'help-echo echo row))
+                                  ;; a string with no face would take, but the
+                                  ;; current task's band where it is that row.
+                                  'face (if (get-text-property pos 'roost-row-current)
+                                            'roost-current 'default)
+                                  'mouse-face 'highlight 'help-echo echo row))
               (overlay-put overlay 'after-string
                            (roost--row-menu-button row (roost--row-menu-frame (current-buffer))))
               (setq roost--row-hover overlay)
@@ -15730,6 +15733,8 @@ Collapsed, it is a strip with a button to expand it; see
       (let ((inhibit-read-only t))
         (roost--light-margins t)
         (roost--lights-forget 'sidebar nil)
+        ;; A row's button shown on hover goes with its row.
+        (roost--row-hover-hide)
         (erase-buffer)
         (setq header-line-format
               (let ((rule (when-let* ((colour (roost--hairline)))
@@ -15838,7 +15843,8 @@ Collapsed, it is a strip with a button to expand it; see
                    ;; On hover, any row but the current task's shows its
                    ;; button only while the mouse is over it, over its
                    ;; status: see `roost--row-hover-show'.
-                   (hover (not (roost--current-task-p task)))
+                   (current (roost--current-task-p task))
+                   (hover (not current))
                    (text (roost--sidebar-row task (if hover width (- width 3))))
                    (button (and (not hover)
                                 (<= (+ (string-width text) 3) width)
@@ -15851,11 +15857,15 @@ Collapsed, it is a strip with a button to expand it; see
                                  (roost--host-label host)
                                  (or repo "?")
                                  (roost--large-change-echo task))))
+              ;; The current task's row with no room for its button, or
+              ;; whose status is a mark, shows it on hover as the others do,
+              ;; rather than not at all.
+              (unless (or hover button)
+                (setq hover t
+                      text (roost--sidebar-row task width)))
               (cond (hover
                      ;; Out to the window's edge, where the button goes.
                      (setq text (concat text (make-string (max 0 (- width (string-width text))) ?\s))))
-                    ((not button)
-                     (setq text (roost--sidebar-row task width)))
                     (t
                      ;; Out to the row's end, as a status word is, so that each
                      ;; button lines up at the window's edge, apart from the name.
@@ -15865,6 +15875,7 @@ Collapsed, it is a strip with a button to expand it; see
                              'help-echo #'roost--row-hover-echo
                              'roost-row-echo echo
                              'roost-row-hover hover
+                             'roost-row-current current
                              row)
                       (if (not button) ""
                         (let ((gap (apply #'propertize " " 'mouse-face 'highlight row))
