@@ -8168,17 +8168,35 @@ Nil when Git fails."
         (when (zerop (apply #'process-file "git" nil t nil args))
           (buffer-string))))))
 
+(defun roost--caught-up (task branch)
+  "Local BRANCH by its full name, or its upstream, read in TASK's worktree.
+The upstream when BRANCH is behind it with no commit of its own, as a
+branch you haven't pulled lately is, by the remote-tracking branch as it
+stands; as the host helper's `caught_up' reckons it."
+  (let* ((ref (concat "refs/heads/" branch))
+         (upstream (concat branch "@{upstream}"))
+         (counts (split-string (or (roost--git-output task "rev-list" "--left-right" "--count"
+                                                      (concat ref "..." upstream) "--")
+                                   ""))))
+    (if (and (equal (car counts) "0")
+             (string-match-p "\\`[0-9]+\\'" (or (cadr counts) ""))
+             (> (string-to-number (cadr counts)) 0))
+        upstream
+      ref)))
+
 (defun roost--fork-point (task)
   "Commit where TASK's own work begins, as the host helper reckons it.
 Updating a task merges its integration branch in and moves the merge base
 forward; before that, or when that branch was rewritten, it is the commit
-the task started from."
+the task started from.  The integration branch is compared as it is, or
+as its upstream stands when it lags that (`roost--caught-up'), so work
+upstream you haven't pulled isn't counted as the task's."
   (let ((base (roost--field task 'baseCommit))
         (integration (roost--field task 'integrationBranch)))
     (or (when-let* ((base)
                     (integration)
                     (output (roost--git-output task "merge-base"
-                                               (concat "refs/heads/" integration) "HEAD"))
+                                               (roost--caught-up task integration) "HEAD"))
                     (merged (string-trim output))
                     ((roost--git-output task "merge-base" "--is-ancestor" base merged)))
           merged)

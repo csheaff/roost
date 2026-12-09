@@ -10630,6 +10630,48 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
       (let ((task `((worktree . ,dir) (baseCommit . ,base) (integrationBranch . "gone"))))
         (should (equal (roost--fork-point task) base))))))
 
+;; The diff, a file's diff and a pull request's commits measure the task's
+;; own work as the host does, so the panel and Magit agree on it.
+(ert-deftest roost-fork-point-is-the-upstream-a-lagging-branch-is-behind ()
+  (let* ((dir (make-temp-file "roost-fork" t))
+         (up (expand-file-name "up" dir))
+         (repo (expand-file-name "repo" dir))
+         (wt (expand-file-name "wt" dir))
+         (git (lambda (where &rest args)
+                (let ((default-directory (file-name-as-directory where)))
+                  (with-temp-buffer
+                    (should (zerop (apply #'call-process "git" nil t nil "-c" "user.name=t"
+                                          "-c" "user.email=t@t" args)))
+                    (string-trim (buffer-string)))))))
+    (unwind-protect
+        (progn
+          (funcall git dir "init" "-q" "-b" "main" up)
+          (funcall git up "commit" "-q" "--allow-empty" "-m" "start")
+          (funcall git dir "clone" "-q" up repo)
+          (funcall git up "commit" "-q" "--allow-empty" "-m" "upstream")
+          (funcall git repo "fetch" "-q")
+          ;; Started at local main, which lags origin's; its agent rebased
+          ;; onto origin's and committed.
+          (let ((base (funcall git repo "rev-parse" "main"))
+                (upstream (funcall git repo "rev-parse" "origin/main")))
+            (funcall git repo "worktree" "add" "-q" "-b" "task" wt "main")
+            (funcall git wt "rebase" "-q" "origin/main")
+            (funcall git wt "commit" "-q" "--allow-empty" "-m" "task work")
+            (let ((task `((worktree . ,wt) (baseCommit . ,base) (integrationBranch . "main"))))
+              (should (equal (roost--fork-point task) upstream))
+              (should (equal (roost--pr-commits task) '("task work")))
+              ;; Local main with a commit of its own: diverged, compared as it is.
+              (funcall git repo "commit" "-q" "--allow-empty" "-m" "local")
+              (should (equal (roost--caught-up task "main") "refs/heads/main"))
+              (should (equal (roost--fork-point task) base))
+              ;; With no upstream, too.
+              (funcall git repo "reset" "-q" "--hard" "HEAD~1")
+              (should (equal (roost--caught-up task "main") "main@{upstream}"))
+              (funcall git repo "branch" "-q" "--unset-upstream" "main")
+              (should (equal (roost--caught-up task "main") "refs/heads/main"))
+              (should (equal (roost--fork-point task) base)))))
+      (delete-directory dir t))))
+
 (ert-deftest roost-pr-draft-creates-the-pull-request-and-closes ()
   (roost-test--isolated
    (roost-test--with-pr-buffers
