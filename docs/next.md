@@ -51,6 +51,16 @@ spent judging what each one did. Three aims follow:
   since. It is the first piece of "Evidence from someone other than the
   author" under Toward 2027: a result the agent didn't report.
 
+- **`next/waves`: Clay's first steps toward waves, to try in use.** A
+  copy of pull request #345's branch, `orchestrated-waves`, brought up to
+  date with main; that branch itself is untouched. `a` on an offer starts
+  all of a task's offers with one question; a conversation's agent reads
+  how the tasks it offered stand with `read_task`; once they have all
+  finished, Roost tells the conversation in one line, as a turn you didn't
+  type. It is here because whether waves are right is best judged by using
+  them for a while, beside the rest. It reached `claude-next` without
+  changes, so dropping it later is one revert.
+
 ## What might come next
 
 In order, each building on the ones before:
@@ -73,12 +83,10 @@ In order, each building on the ones before:
 
 ## Open questions, not built
 
-- **Goals and waves** (pull request #345, branch `orchestrated-waves`).
-  Planning a batch of tasks, starting them, and offering the next batch is
-  where the field is heading, but Clay is undecided on it, and nothing
-  here builds on it. Before building: does a goal live in Roost's records
-  or in an Org entry you already keep? Who decides the next wave, you or a
-  coordinating agent? Does it need a helper that keeps running while Emacs
+- **Where waves go from here.** The first steps are built and merged here
+  (see `next/waves` above). Still open: does a goal live in Roost's records
+  or in an Org entry you already keep? Who decides the next wave, you or
+  the conversation? Does it need a helper that keeps running while Emacs
   is closed?
 - **A helper that stays running.** Anything that acts while you're away,
   as starting the next wave or telling an agent its pull request failed,
