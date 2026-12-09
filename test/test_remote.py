@@ -12906,6 +12906,14 @@ console.log(JSON.stringify(seen));
         self.git("reset", "-q", "--hard", "HEAD~1")
         mine = self.create(name="mine")
         self.assertEqual((mine["baseCommit"], mine["baseRef"]), (self.git("rev-parse", "main"), "main"))
+        # With no upstream, an offered one does too.
+        self.git("branch", "-q", "--unset-upstream", "main")
+        reply = self.request("create", directory=str(self.repo), name="untracked", parent=talk["id"],
+                             createId=uuid.uuid4().hex[:24], socket=self.socket, command=[sys.executable, str(FAKE)])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["result"]["baseCommit"], reply["result"]["baseRef"]),
+                         (self.git("rev-parse", "main"), "main"))
+        self.wait(reply["result"], "ready")
 
     def failing_checkout(self):
         """Have the repository's post-checkout hook write a file, then fail,
