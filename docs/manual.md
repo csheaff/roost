@@ -757,7 +757,8 @@ request from `feat`, below. To finish it:
 - `x` discards the task: its worktree, its own branch and its window go,
   and `feat` keeps its commits. It first says what that loses, as files not
   committed, or commits made on a detached HEAD. For a `feat` that a pull
-  request merged all of, it asks whether to delete `feat` too (below).
+  request merged all of, it asks whether to delete `feat` too (below),
+  unless a task works on `feat` or merges into it.
 
 Once `feat` is pushed, Roost also looks up pull requests from it, as when
 the agent made it to follow a team's naming and opened one, and shows the
@@ -776,7 +777,8 @@ record it, so the task's own pull request, `m`, retiring and
 `feat`, the next step says so, and that `x` discards the task, which loses
 no commits; the task doesn't say `merged`, which means its own branch is.
 `x` then asks first: "Delete feat too? Its pull request #12 merged all of
-it". Answer `y`, and its host asks GitHub again and deletes `feat`, though
+it", unless a task works on `feat` or merges into it, which its host won't
+delete: then the next step says `x` keeps `feat`, and `x` doesn't ask. Answer `y`, and its host asks GitHub again and deletes `feat`, though
 Git, after a squash merge, would call it unmerged, but only while that pull
 request still has all of it: a commit on `feat` since you were asked keeps
 the task and `feat` as they are, and one made as the worktree goes keeps

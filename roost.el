@@ -8454,6 +8454,24 @@ As GitHub was last asked, and the worktree last measured."
     (and (equal (alist-get 'state pr) "MERGED")
          (equal (alist-get 'head pr) (roost--field task 'worktreeHead)))))
 
+(defun roost--branch-in-use-p (task branch)
+  "Whether a task in TASK's repository works on or merges into BRANCH.
+TASK too: its host won't delete such a branch with it, and refuses the
+discard you said yes to (`require_branch_may_go')."
+  (seq-some (lambda (other)
+              (and (equal (roost--field other 'host) (roost--field task 'host))
+                   (equal (roost--field other 'repo) (roost--field task 'repo))
+                   (member branch (list (roost--field other 'branch)
+                                        (roost--field other 'integrationBranch)))))
+            (hash-table-values roost--tasks)))
+
+(defun roost--worktree-branch-may-go-p (task)
+  "Whether discarding TASK may offer to delete the branch its worktree is on.
+Once a pull request merged all of it, and no task works on it or merges
+into it."
+  (and (roost--worktree-merged-p task)
+       (not (roost--branch-in-use-p task (roost--other-branch task)))))
+
 (defun roost--pr-state (task)
   "TASK's pull request state: `open', `draft', `merged', `closed', or nil.
 Without a status from GitHub yet, it is as its host recorded, or open."
@@ -9247,6 +9265,10 @@ is headed so, and the task's own, if any, named below it."
         (roost--insert-indented
          (cond ((not (if branch (roost--worktree-merged-p task) (roost--landed task)))
                 (format "Merged on %s, but not the commits since." (roost--forge-name pr)))
+               ((and branch (roost--branch-in-use-p task branch))
+                (substitute-command-keys
+                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, keeping %s, which another task works on or merges into."
+                         (roost--forge-name pr) branch)))
                (branch
                 (substitute-command-keys
                  (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, and asks whether to delete %s too."
@@ -9386,7 +9408,9 @@ a pull request from there merged it all."
     (concat (funcall key "x") " discards the task"
             (cond ((equal branch "HEAD") nil)
                   ;; Which it asks about.
-                  ((roost--worktree-merged-p task) (format ", and asks whether to delete %s too" branch))
+                  ((roost--worktree-branch-may-go-p task) (format ", and asks whether to delete %s too" branch))
+                  ((roost--branch-in-use-p task branch)
+                   (format ", keeping %s, which another task works on or merges into" branch))
                   (t (format ", keeping %s" branch)))
             (when (and (numberp ahead) (> ahead 0) (roost--action-applies-p task 'roost-merge-retire)
                        (not (roost--worktree-merged-p task)))
@@ -9450,7 +9474,7 @@ in its tmux session stays, unless you say to close it too."
          (close 'unasked)
          (offer (lambda (&optional branch)
                   (if-let* ((pr (and branch (equal branch (roost--other-branch task))
-                                     (roost--worktree-merged-p task) (roost--worktree-pr task)))
+                                     (roost--worktree-branch-may-go-p task) (roost--worktree-pr task)))
                             ;; Never one of yours unless you say so.
                             ((y-or-n-p (format "Delete %s too?  Its pull request %s merged all of it "
                                                branch (roost--pr-number pr)))))

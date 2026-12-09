@@ -5706,6 +5706,29 @@ BODY gets the window and the last task's key."
          (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
          (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
                                  (deleteBranch . :false))))))
+       ;; Nor one another task works on or merges into, which its host
+       ;; won't delete: you said yes, and it refused the discard.
+       (dolist (other '(((integrationBranch . "PROJ-1-fix") (repo . "/home/user/repo"))
+                        ((branch . "PROJ-1-fix") (repo . "/home/user/repo"))))
+         (let ((merged (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task))))
+           (roost--cache-task "dev" (append `((id . "fedcba9876543210") (name . "other")) other
+                                            (roost-test--task "fedcba9876543210")))
+           (setq asked nil acted nil)
+           (roost-retire merged)
+           (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
+           (should (string-suffix-p "Discard the task, keeping PROJ-1-fix? " (car (last asked))))
+           (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                                   (deleteBranch . :false)))))
+           (should (string-suffix-p ", keeping PROJ-1-fix, which another task works on or merges into"
+                                    (roost--other-branch-ways merged #'identity)))
+           (remhash (roost--key (roost--cache-task "dev" (roost-test--task "fedcba9876543210"))) roost--tasks)))
+       ;; One in another repository doesn't count.
+       (roost--cache-task "dev" (append '((id . "fedcba9876543210") (name . "other")
+                                          (integrationBranch . "PROJ-1-fix") (repo . "/home/user/elsewhere"))
+                                        (roost-test--task "fedcba9876543210")))
+       (setq asked nil)
+       (roost-retire (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task)))
+       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
        ;; Discarding it straight, which names no branch to delete, tells its
        ;; host so too, whatever yes it kept: only once its worktree went
        ;; does its host finish one.

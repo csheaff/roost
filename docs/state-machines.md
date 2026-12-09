@@ -3861,7 +3861,7 @@ Invariants:
 |---|---|---|---|---|
 | Discard, `discard` typed | dry run | branch commit (`expect`), counts (`told`), the offers it named (`offers`) | branch moved, any count higher, an offer it didn't name | a change that adds to no count: a file edited, one swapped for another, a commit amended off the branch; an offer made again under its title with another brief |
 | Discard, y-or-n-p | dry run | the same, all counts 0 | the same: asked again, it wants `discard` typed | none: any new file or commit counts |
-| Delete feat too? (`x`, its worktree on a branch a pull request merged all of) | cache (`worktreePr`, `worktreeHead`) | that branch's commit (`deleteBranchAt`) | branch moved, the forge asked again; before `stop`, and again at the commit it deletes | none: one moved stays |
+| Delete feat too? (`x`, its worktree on a branch a pull request merged all of, which no task works on or merges into) | cache (`worktreePr`, `worktreeHead`) | that branch's commit (`deleteBranchAt`) | branch moved, the forge asked again; before `stop`, and again at the commit it deletes | none: one moved stays |
 | Retire | cache | the offers it named | agent, dirty, unmerged, an offer it didn't name | none: it refuses |
 | Retire, agent in the background | cache | the same | the same, after the `stop` it asked for | none: the stop and the retire are each refused on their own |
 | Merge | cache | branch commit (`branchTip`, as `expect`), once measured; the offers it named | branch moved, just before merging; agent, dirty, conflicts; an offer it didn't name, before merging and again after | a commit before it was measured, which is refused too: the question spoke of what was measured |
