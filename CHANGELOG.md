@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A task you start from an offer for another project, as every offer of
+  a conversation is, starts at the upstream of that project's branch when
+  the branch is behind it with no commits of its own, as one offered in
+  the same project already did. It used to start at the local branch, so
+  its agent worked without changes you hadn't pulled. Nothing to do when
+  upgrading.
 - `c`, or a project's `+` in the sidebar, starts a new task's draft
   after you opened an offer only to read it. It used to show that offer's
   draft again, so you could not start a task of your own without

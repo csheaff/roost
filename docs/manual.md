@@ -270,7 +270,9 @@ own status is as it would be without it.
   offering task merges into, named and prompted as the agent offered it.
   When that branch is behind its upstream with no commits of its own, as
   when you haven't pulled lately, the task starts at the upstream as your
-  last fetch left it, and still merges into the local branch.
+  last fetch left it, and still merges into the local branch. So does a
+  task offered for another project, as a conversation's are, which starts
+  from that project's own branch.
   Opening it only shows it: the offer waits under its task until you create
   the task, have the agent do it, or dismiss it, so you can look and go
   elsewhere. Open it again and the draft is as you left it. The draft is
