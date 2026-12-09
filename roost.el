@@ -9267,7 +9267,7 @@ is headed so, and the task's own, if any, named below it."
                 (format "Merged on %s, but not the commits since." (roost--forge-name pr)))
                ((and branch (roost--branch-in-use-p task branch))
                 (substitute-command-keys
-                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, keeping %s, which another task works on or merges into."
+                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, keeping %s, which a task works on or merges into."
                          (roost--forge-name pr) branch)))
                (branch
                 (substitute-command-keys
@@ -9410,7 +9410,7 @@ a pull request from there merged it all."
                   ;; Which it asks about.
                   ((roost--worktree-branch-may-go-p task) (format ", and asks whether to delete %s too" branch))
                   ((roost--branch-in-use-p task branch)
-                   (format ", keeping %s, which another task works on or merges into" branch))
+                   (format ", keeping %s, which a task works on or merges into" branch))
                   (t (format ", keeping %s" branch)))
             (when (and (numberp ahead) (> ahead 0) (roost--action-applies-p task 'roost-merge-retire)
                        (not (roost--worktree-merged-p task)))
@@ -9718,32 +9718,45 @@ it too."
                                          label (if (roost--agent-running-p task) "stopping its agent and " "")
                                          (if branch (format ", and %s" branch) ""))))))
         (message "%s was not discarded" name)
-      (roost--act task "discard" (append
-                                  (list (cons 'expect (alist-get 'commit told))
-                                        ;; Its host counts again, as its agent may
-                                        ;; have gone on working while you read.
-                                        (cons 'told (assq-delete-all 'commit (copy-alist told)))
-                                        (roost--offers-named named))
-                                  ;; Where it was as you were asked: one moved since stays.
-                                  (cond (branch
-                                         (list (cons 'deleteBranch branch)
-                                               (cons 'deleteBranchAt (roost--field task 'worktreeHead))))
-                                        ;; Nor, from a yes you gave before, one you weren't
-                                        ;; asked about now: that goes on only once its
-                                        ;; worktree has.
-                                        ((or keep (not (roost--field task 'worktreeMissing)))
-                                         (list (cons 'deleteBranch :false))))
-                                  (roost--close-others task))
-                  (lambda (discarded)
-                    (roost--retired-workspace discarded)
-                    (roost--kill-worktree-buffers discarded)
-                    (message "Discarded %s%s" name
-                             (if (and branch
-                                      (not (seq-some (lambda (left) (string-prefix-p (concat "branch " branch ",") left))
-                                                     (append (roost--field discarded 'leftBehind) nil))))
-                                 (format ", and deleted %s" branch)
-                               "")))
-                  (lambda (err) (roost--finish-refused task err))))))
+      (let ((close (roost--close-others task)))
+        (roost--act task "discard" (append
+                                    (list (cons 'expect (alist-get 'commit told))
+                                          ;; Its host counts again, as its agent may
+                                          ;; have gone on working while you read.
+                                          (cons 'told (assq-delete-all 'commit (copy-alist told)))
+                                          (roost--offers-named named))
+                                    ;; Where it was as you were asked: one moved since stays.
+                                    (cond (branch
+                                           (list (cons 'deleteBranch branch)
+                                                 (cons 'deleteBranchAt (roost--field task 'worktreeHead))))
+                                          ;; Nor, from a yes you gave before, one you weren't
+                                          ;; asked about now: that goes on only once its
+                                          ;; worktree has.
+                                          ((or keep (not (roost--field task 'worktreeMissing)))
+                                           (list (cons 'deleteBranch :false))))
+                                    close)
+                    (lambda (discarded)
+                      (roost--retired-workspace discarded)
+                      (roost--kill-worktree-buffers discarded)
+                      (message "Discarded %s%s" name
+                               (if (and branch
+                                        (not (seq-some (lambda (left) (string-prefix-p (concat "branch " branch ",") left))
+                                                       (append (roost--field discarded 'leftBehind) nil))))
+                                   (format ", and deleted %s" branch)
+                                 "")))
+                    (lambda (err)
+                      (if (and branch (string-match-p "\\`.+ is a branch a task works on or merges into, so Roost won't delete it" err))
+                          ;; A task Roost hadn't listed when it asked: its host
+                          ;; refused it all, so ask again, keeping that branch.
+                          (roost--ask-after-reply
+                           (roost--key task) listed
+                           (lambda ()
+                             (when (y-or-n-p (format "%s is a branch a task works on or merges into, so Roost won't delete it.  \
+Discard %s, keeping %s? "
+                                                     branch name branch))
+                               (let ((roost--close-others-answer close))
+                                 (roost-discard task nil t)))))
+                        (roost--finish-refused task err))))))))
 
 (defun roost--typed-discard-p (answer)
   "Whether ANSWER, typed to lose a task's work, is the word discard.

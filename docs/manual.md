@@ -778,7 +778,9 @@ record it, so the task's own pull request, `m`, retiring and
 no commits; the task doesn't say `merged`, which means its own branch is.
 `x` then asks first: "Delete feat too? Its pull request #12 merged all of
 it", unless a task works on `feat` or merges into it, which its host won't
-delete: then the next step says `x` keeps `feat`, and `x` doesn't ask. Answer `y`, and its host asks GitHub again and deletes `feat`, though
+delete: then the next step says `x` keeps `feat`, and `x` doesn't ask. Should
+its host know of such a task before Emacs lists it, it refuses the discard,
+and `x` asks again whether to discard the task, keeping `feat`. Answer `y`, and its host asks GitHub again and deletes `feat`, though
 Git, after a squash merge, would call it unmerged, but only while that pull
 request still has all of it: a commit on `feat` since you were asked keeps
 the task and `feat` as they are, and one made as the worktree goes keeps
