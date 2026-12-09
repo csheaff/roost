@@ -30,6 +30,9 @@ change, whether you read every line or judge by the evidence, and keeping
 tasks out of each other's files. So the ideas that cut those come first, and
 more work on noticing after them.
 
+[Where Roost could go next](next.md) says which of these the branch
+`claude-next` builds, and in what order the rest might follow.
+
 [Toward 2027](#toward-2027) asks something else: what Roost would be if
 agents carried more of each change themselves, and people mostly said what
 they wanted and judged the evidence.
