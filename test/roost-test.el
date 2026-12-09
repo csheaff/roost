@@ -10633,7 +10633,11 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
 ;; The diff, a file's diff and a pull request's commits measure the task's
 ;; own work as the host does, so the panel and Magit agree on it.
 (ert-deftest roost-fork-point-is-the-upstream-a-lagging-branch-is-behind ()
+  (roost-test--isolated
   (let* ((dir (make-temp-file "roost-fork" t))
+         ;; Whatever your own Git config says of signing or hooks.
+         (process-environment (append '("GIT_CONFIG_GLOBAL=/dev/null" "GIT_CONFIG_NOSYSTEM=1")
+                                      process-environment))
          (up (expand-file-name "up" dir))
          (repo (expand-file-name "repo" dir))
          (wt (expand-file-name "wt" dir))
@@ -10670,7 +10674,7 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
               (funcall git repo "branch" "-q" "--unset-upstream" "main")
               (should (equal (roost--caught-up task "main") "refs/heads/main"))
               (should (equal (roost--fork-point task) base)))))
-      (delete-directory dir t))))
+      (delete-directory dir t)))))
 
 (ert-deftest roost-pr-draft-creates-the-pull-request-and-closes ()
   (roost-test--isolated
@@ -16943,6 +16947,31 @@ note after, for any task, so a restart lost them all."
       (with-current-buffer (magit-get-mode-buffer 'magit-status-mode)
         (magit-refresh-buffer)
         (should-not (string-match-p "^Unmerged into main" (buffer-string)))))))
+
+(ert-deftest roost-magit-status-leaves-out-upstream-work-you-havent-pulled ()
+  ;; Main lags origin's, and the task's branch came from origin's: its
+  ;; commits to review are its own, as the panel counts them.
+  (roost-test--with-magit-task
+    (call-process "git" nil nil nil "branch" "-M" "main")
+    (call-process "git" nil nil nil "commit" "-q" "--allow-empty" "-m" "Upstream work")
+    (dolist (setting '(("remote.origin.url" "/nowhere")
+                       ("remote.origin.fetch" "+refs/heads/*:refs/remotes/origin/*")
+                       ("branch.main.remote" "origin") ("branch.main.merge" "refs/heads/main")))
+      (apply #'call-process "git" nil nil nil "config" setting))
+    (call-process "git" nil nil nil "update-ref" "refs/remotes/origin/main" "HEAD")
+    (call-process "git" nil nil nil "reset" "-q" "--hard" "HEAD~1")
+    (call-process "git" nil nil nil "checkout" "-qb" "task" "origin/main")
+    (roost-test--write-lines "a.txt" (number-sequence 1 10) "new line\n")
+    (call-process "git" nil nil nil "commit" "-qam" "Add a line")
+    (magit-status-setup-buffer dir)
+    (with-current-buffer (magit-get-mode-buffer 'magit-status-mode)
+      (goto-char (point-min))
+      (re-search-forward "^Unmerged into main")
+      (let ((section (magit-current-section)))
+        (should (equal (eieio-oref section 'value) "main@{upstream}.."))
+        (should (= (length (eieio-oref section 'children)) 1))
+        (should-not (string-match-p "Upstream work"
+                                    (buffer-substring (eieio-oref section 'start) (eieio-oref section 'end))))))))
 
 (ert-deftest roost-magit-status-shows-what-changed-since-you-looked ()
   (roost-test--with-magit-task

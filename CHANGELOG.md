@@ -4,8 +4,8 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
-- A task's diff, a file's diff from its panel and the commits a pull
-  request's text lists measure the task's own work from the upstream of
+- A task's diff, a file's diff from its panel, the commits Magit's status
+  lists as unmerged and the commits a pull request's text lists measure the task's own work from the upstream of
   the branch it merges into when that branch lags it, as the panel's
   counts already did. They used to show commits upstream you hadn't
   pulled as the task's. Nothing to do when upgrading.

@@ -2467,8 +2467,10 @@ Invariants:
   can have one time, or Git keep none. Fixed:
   `roost-a-branch-to-merge-into-named-elsewhere-is-measured-against`.
   `ahead` and the size are of that branch's upstream where the branch is behind
-  it with no commit of its own (`caught_up`); `behind`, `landed` and `conflicts`
-  are of the local branch, which `u` and `m` use.
+  it with no commit of its own (`caught_up`), and so are the diff, a file's diff,
+  Magit's unmerged commits and a pull request's commits in Emacs
+  (`roost--caught-up`); `behind`, `landed` and `conflicts` are of the local
+  branch, which `u` and `m` use.
 
 | From | Event | Guard | To | Effect | Code |
 |---|---|---|---|---|---|

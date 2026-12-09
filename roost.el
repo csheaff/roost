@@ -6647,8 +6647,9 @@ their changes together.  See `roost-magit-status-sections'."
               ((stringp integration))
               ;; Magit shows the commits itself then.
               ((not (equal (magit-get-upstream-branch) integration)))
-              ;; The branch, not a tag of its name.
-              (ref (concat "refs/heads/" integration))
+              ;; The branch, not a tag of its name, or its upstream when
+              ;; it lags that, as the panel counts (`roost--caught-up').
+              (ref (roost--caught-up task integration))
               ((magit-rev-verify ref)))
     (let ((range (concat ref "..")))
       (roost--magit-insert-section
