@@ -14,6 +14,11 @@ What each release changes, and what to do when upgrading. Newest first.
   dim, in place of `running` in the sidebar, dashboard and task panel: it
   may hang or loop. It doesn't count as waiting. `roost-quiet-after` sets
   the 15 minutes, or nil to turn it off. Nothing to do when upgrading.
+- `M-x roost-check` runs a command that checks a task's work, such as
+  `make test`, in its worktree, and the task panel says under `Checks`
+  how it went and whether the task changed since. `roost-check-command`,
+  in your configuration or a project's `.dir-locals.el`, is the command it
+  offers. Nothing to do when upgrading.
 - `c`, or a project's `+` in the sidebar, starts a new task's draft
   after you opened an offer only to read it. It used to show that offer's
   draft again, so you could not start a task of your own without
@@ -37,7 +42,6 @@ What each release changes, and what to do when upgrading. Newest first.
   the mouse alone. Task menus put "Retire or discard…" second, under
   "Open agent terminal". The current task's name and status have three
   columns fewer. Nothing to do when upgrading.
-
 - Roost asks for Ghostel 0.68.0. Ghostel 0.67.0 stopped Emacs crashing
   when a terminal grew wider without its lines wrapped again, and sizes a
   terminal's cells by the window it shows in, as on a frame with another
