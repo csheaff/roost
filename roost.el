@@ -491,6 +491,16 @@ find less and take longer; the numbers are rough."
   :type '(choice (const :tag "Mark none" nil)
                  (plist :tag "Mark at" :options ((:lines natnum) (:files natnum) (:directories natnum)))))
 
+(defcustom roost-quiet-after 900
+  "Seconds a working agent may go without an event before its row says quiet.
+A task whose agent works says \"quiet\", dim, in place of \"running\",
+once its last event is older than this and than three times the longest
+gap between its events that Roost has seen this session, so a task
+whose tests always take a while isn't called quiet for them.  An agent
+that hangs or loops shows so, without counting as waiting.  Nil says
+it never."
+  :type '(choice (const :tag "Never" nil) (natnum :tag "Seconds")))
+
 (defcustom roost-program-status nil
   "Whether Roost reads the status an agent reports to its terminal.
 Claude Code 2.1.295, Codex 0.163.0 and Pi 1.1.0 and later report
@@ -716,6 +726,13 @@ Plain, as the sign tells them apart; inherit `error' to colour them.")
          (or (locate-library "roost") file)
        file)))
   "Directory holding roost.el and scripts/roost_remote.py.")
+
+(defvar roost--event-gaps (make-hash-table :test 'equal)
+  "The latest gaps between a working agent's events, in seconds, by task key.
+Newest first, as many as `roost--event-gaps-kept'.  See `roost-quiet-after'.")
+
+(defconst roost--event-gaps-kept 20
+  "How many gaps between a task's events `roost--event-gaps' keeps.")
 
 (defvar roost--tasks (make-hash-table :test 'equal)
   "Cached task records keyed by (HOST ID).")
@@ -1562,6 +1579,7 @@ A reply to create read before then can come after.")
                                       old)
                                      looked)
                   old))))
+  (roost--note-event-gap task (gethash (roost--key task) roost--tasks))
   (let* ((key (roost--key task))
          (old (gethash key roost--tasks))
          (had-merged (and old (roost--pr-merges old)))
@@ -1617,7 +1635,8 @@ A reply to create read before then can come after.")
              (remhash key roost--telling)
              (remhash key roost--told-here)
              (remhash key roost--sent-at)
-             (remhash key roost--untold))
+             (remhash key roost--untold)
+             (remhash key roost--event-gaps))
             ((or (roost--judged-p task) (not (eq had 'unknown))) (puthash key turn roost--pr-verdicts)))
       ;; One held about it that is so no longer goes no more, though the
       ;; task may come to be so again before it would go.
@@ -10795,6 +10814,40 @@ shows starts it again."
     (ignore-errors
       (floor (max 0 (- (float-time) (float-time (date-to-time timestamp))))))))
 
+(defun roost--note-event-gap (task old)
+  "Note the gap between OLD's event and TASK's, the same task's next, if working.
+Polls see only the latest event, so a gap may hold several; it is the
+longer for it, which makes `roost--quiet-p' slower to say quiet."
+  (when-let* ((old)
+              ((equal (roost--field old 'status) "running"))
+              (then (roost--time (roost--field old 'updatedAt)))
+              (now (roost--time (roost--field task 'updatedAt)))
+              (gap (float-time (time-subtract now then)))
+              ((> gap 0)))
+    (let ((key (roost--key task)))
+      (puthash key (seq-take (cons gap (gethash key roost--event-gaps)) roost--event-gaps-kept)
+               roost--event-gaps))))
+
+(defun roost--quiet-threshold (task)
+  "Seconds without an event after which TASK's working agent is quiet.
+`roost-quiet-after', or three times the longest gap between its events
+Roost has seen, whichever is longer; nil if `roost-quiet-after' is."
+  (when roost-quiet-after
+    (max roost-quiet-after
+         (* 3 (apply #'max 0 (gethash (roost--key task) roost--event-gaps))))))
+
+(defun roost--quiet-p (task)
+  "Whether TASK's agent works but has sent no event for unusually long.
+See `roost-quiet-after'."
+  (when-let* (((equal (roost--field task 'status) "running"))
+              (threshold (roost--quiet-threshold task))
+              (seconds (roost--seconds-since (roost--field task 'updatedAt))))
+    (> seconds threshold)))
+
+(defun roost--quieted (task status)
+  "STATUS, TASK's, or \"quiet\" in place of \"running\" when `roost--quiet-p'."
+  (if (and (equal status "running") (roost--quiet-p task)) "quiet" status))
+
 (defun roost--elapsed (timestamp)
   "Format time since TIMESTAMP."
   (let ((seconds (roost--seconds-since timestamp)))
@@ -14325,7 +14378,7 @@ would be refused the same way until a poll listed it."
 
 (defconst roost--row-words
   '("permission" "starting" "error" "failed" "crashed" "ci failed" "conflicts" "comments"
-    "ready" "interrupted" "to merge" "exited" "merged" "running" "background" "stopped"
+    "ready" "interrupted" "to merge" "exited" "merged" "quiet" "running" "background" "stopped"
     "seen" "offline")
   "Each word a dashboard row can say, in the order its summary counts them.
 What can't go on without you comes first, then what failed, what else
@@ -14335,8 +14388,10 @@ waits on you, and last what waits for nothing.")
   "TASK's word, on its dashboard row and wherever else Roost names its state.
 As `roost--display-status' has it, but \"seen\" for an agent you have
 seen that waits for nothing, which the sidebar leaves without a word.
+It says \"quiet\" for a working agent `roost--quiet-p' finds quiet.
 The task panel, the menu, `roost-switch-task' and search say it too."
-  (if (equal (roost--attention-status task) "idle") "seen" (roost--display-status task)))
+  (if (equal (roost--attention-status task) "idle") "seen"
+    (roost--quieted task (roost--display-status task))))
 
 (defun roost--summary (tasks)
   "One-line count of TASKS by the word on their rows.
@@ -15628,7 +15683,7 @@ under a dozen columns, `roost--status-mark' stands for it."
          ;; since you last looked, if anything.
          (status (if idle
                      (and (roost--since-looked-shown-p task) (roost--since-looked-text task))
-                   (roost--display-status task)))
+                   (roost--quieted task (roost--display-status task))))
          ;; A status shows as its word where the name keeps a dozen columns,
          ;; and as its mark where it would not: the name tells tasks apart.
          ;; What changed since you looked shows only beside the whole name.
