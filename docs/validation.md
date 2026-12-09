@@ -35,6 +35,25 @@ happened in a section below:
 8. Narrow and widen the frame, and open a second one: the sidebar and panel
    follow.
 
+## Ghostel 0.68.0 — 2026-12-06
+
+Ghostel 0.68.0 with its release module, ghostel-tmux ce64afa, tmux 3.6a,
+Emacs 32.0.50 on macOS.
+
+- **`make qa`**, a whole run: 400 steps, 3 with problems, each a task
+  still "starting" after 40 s (fork, offer, merge_request) while other work
+  kept the load near 15. The three again on their own, with the load near
+  3: 12 steps, none with problems.
+- **A Kitty image and `clear`**: in a ghostel-tmux pane the image stays
+  after `clear` and covers the text that follows, as with 0.65.0; in a
+  plain Ghostel terminal `clear` removes it. tmux's terminfo clears from
+  the cursor down (ED 0), Ghostel's whole screen.
+- **Pi 1.5.2 with `PI_IMAGE_PROTOCOL=kitty`**, on LM Studio's
+  inkling-2-mini, in a ghostel-tmux pane: its read tool's PNG draws and
+  stays through `C-t` and a resize of the frame, with 0.68.0 and with
+  0.65.0 alike. The image going blank when Pi redraws, seen 2026-11-16,
+  did not come back.
+
 ## Before 0.13.0 — 2026-11-17
 
 - **`make test compile`** on the release commit, on macOS 27.2 with Emacs

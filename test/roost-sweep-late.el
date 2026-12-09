@@ -1438,8 +1438,24 @@ elsewhere."
     (stop :ask ,(lambda () (roost-stop (roost-sweep-late--mine))) :keys "y\r")
     (merge :ask ,(lambda () (roost-merge-retire (roost-sweep-late--mine))) :keys "y\r")
     (retire :ask ,(lambda () (roost-retire (roost-sweep-late--mine))) :keys "y\r")
+    ;; Its worktree on a branch whose pull request merged all of it.
+    (retire-delete-branch
+     :ask ,(lambda ()
+             (roost-retire (append '((worktreeBranch . "feat") (worktreeHead . "c3")
+                                     (worktreePr (branch . "feat") (number . 22) (state . "MERGED")
+                                                 (head . "c3") (tip . "c3")))
+                                   (roost-sweep-late--mine))))
+     :keys "y\r")
     (forget :ask ,(lambda () (roost-forget (roost-sweep-late--mine))) :keys "yes\r")
     (discard :ask ,(lambda () (roost-discard (roost-sweep-late--mine))) :keys "y\r")
+    ;; Asked after retire's own, of a window you opened in its session.
+    (close-others :ask ,(lambda ()
+                          (let ((key (roost-sweep-late--key roost-sweep-late--mine)))
+                            (puthash key (cons '(sessionOthers ((pane . "%9") (window . 1) (command . "bash")))
+                                               (gethash key roost--tasks))
+                                     roost--tasks))
+                          (roost-retire (roost-sweep-late--mine)))
+                  :keys "yy")
     (switch :ask ,#'roost-switch-task :keys "\r")
     (other-question :ask ,(lambda () (read-string "Anything else? ")) :keys "x\r"))
   "Questions Roost asks in the minibuffer, each (NAME . PLIST).

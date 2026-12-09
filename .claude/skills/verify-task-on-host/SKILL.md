@@ -48,7 +48,7 @@ doesn't: interleavings, and the moments between a read and the act on it.
   agent's path that its agent didn't make (one it only went to, or one made
   there since). Harm: Roost deletes someone else's work.
 - **DiscardTold.** A discard takes no more commits, files or agent
-  worktrees than its dry run told you. Harm: you typed the name for less
+  worktrees than its dry run told you. Harm: you typed discard for less
   than you lost.
 - **ForkWhole.** A fork starts from its source's worktree as it stood,
   never from one Git was removing. Harm: the fork begins with half its
@@ -71,13 +71,15 @@ doesn't: interleavings, and the moments between a read and the act on it.
 python3 test/formal/check.py task_on_host
 ```
 
-About two minutes, thirty-three runs. Five must pass: `TaskOnHost.cfg`, and the
+About four minutes, thirty-seven runs. Six must pass: `TaskOnHost.cfg`, and the
 model again at other bounds, as the runner takes one passing config per
 model and all of it at once takes too long. `TaskOnHostRetarget.cfg` has a
 retarget and a fork's start, `TaskOnHostRetargetWork.cfg` those with work
 done meanwhile, `TaskOnHostForkOffer.cfg` a fork made of the task and an
-offer, and `TaskOnHostUnmade.cfg` a task whose worktree its runner has yet
-to make. Each `TaskOnHost.<variant>.cfg` breaks one guard, through the `Break`
+offer, `TaskOnHostUnmade.cfg` a task whose worktree its runner has yet
+to make, and `TaskOnHostMergedBranch.cfg` a task whose worktree went to a
+branch of its agent's that a pull request merged, which `x` offers to
+delete. Each `TaskOnHost.<variant>.cfg` breaks one guard, through the `Break`
 constant, and must fail on the rule its first line names: that proves each
 rule can still fail. A `TaskOnHost.finding-<what>.cfg` is the code as it
 is, with a timing the passing configs leave out, and fails until its
@@ -113,6 +115,8 @@ none of what this table names is theirs.
 | none: `test/formal/git_work` | `keep_before_removing`, `reflog_only`, `ignored_to_keep`, `prune_kept`, `drop_kept` (also in `discard`), `gone_head_log`, `kept_target`, `submodules_in`, `kept_locked`, `keep_found`, and `safe_to_delete` passing over `refs/roost/`, called in `retire` after `stop` for a missing worktree, else by `remove_worktrees` after the teardown command, without the registry lock |
 | `RemoveBegin` … `RemoveEnd` | `remove_worktrees`, `holding_worktree`, `remove_agent_worktrees`, `agent_worktree_seen`, `run_teardown`, `trash_worktree`, `finish_trashed` (in `put_back_removed`), and `unlock_unmade` in `discard` just before |
 | `DeleteBranch`, `RemoveRecord` | `delete_branch`, `Store.remove` |
+| `DeleteFeat`, and `Start`'s check of `feat` | `delete_merged_branch`, and `require_branch_may_go` in `discard`, with `deleteBranch`, `deleteBranchAt` and the head `merged_branch_head` found, which `Ask` sends as `feat` and `featSeen`; `featYes` is the record's `deletingBranch`, saved as the discard passes its checks (`NewYes`), which a request saying nothing of feat (`unasked`, as a retry once the worktree has gone) deletes by, which `deleteBranch` false (`featNo`) forgets, and which a feat moved since forgets too |
+| `CommitsFeat`, `ForgeMerges` | anyone committing on the branch the task's worktree went to, as the teardown command may, and its pull request merging, which the forge keeps |
 | `AsMade`, `Ahead`, `Losses`, `Going` | `is_as_made`, `made_since`, `agent_work`, `discard_losses`, `branches_going` |
 | `Hook`, `AgentMakesX`, `AgentEntersX` | `update_hook`, `agent_worktree`, `ClaudeAgent.made_worktree`, `worktree.baseRef` in `claude_hook_settings` |
 | `YouRetarget` | `retarget`, and `rpc`'s `require_not_removing` before it |
@@ -190,8 +194,13 @@ task whose record isn't saved yet, and trashes one it sets aside under an
 ID no record has. No request finds that task, so no step here meets it:
 it is creation, which `test/formal/worktree_made_ahead` has.
 
-Last confirmed against the code at commit `c1616b6`, which is `SYNC` in
-`covered.py`. Read against the model since `951ce59`, where it was
+Last confirmed against the code at commit `863435d`, which is `SYNC` in
+`covered.py`. Since `c1616b6`, it took in deleting the branch the task's
+worktree went to (`require_branch_may_go`, `delete_merged_branch`, the
+record's `deletingBranch`), with steps of its own behind "merged branch";
+the other changes to `answer` (the `read` action) and `make_task` (where an
+offer's task starts) touch nothing the table names. Read against the model
+since `951ce59`, where it was
 confirmed before: `stop` ending what its agent and shell left running
 (`end_left_running`), `remove_worktrees` checking a worktree with
 submodules again last before `--force`, and `discard` counting its losses
@@ -273,9 +282,14 @@ Never weaken a rule, or the bounds, until it passes.
 
 `TaskOnHost.cfg`: two units of work, two requests, one crash, one task, one
 agent worktree folder (x) and one branch of yours, with others at work in x
-and another worktree made there as Roost removes it. The other four have
-nobody else in x. All five have you stop the task and resume it, as often
-as you like. `TaskOnHostRetarget.cfg`: two requests and one crash, no
+and another worktree made there as Roost removes it. The other five have
+nobody else in x. All six have you stop the task and resume it, as often
+as you like.
+`TaskOnHostMergedBranch.cfg`: two units of work, two requests, one crash,
+and feat, the branch the task's worktree went to, which anyone may commit
+on and whose pull request may merge at any moment, with you saying yes or
+no to deleting it, and stopping and resuming the task (51 million states,
+about two minutes). `TaskOnHostRetarget.cfg`: two requests and one crash, no
 work but the commit a fork starts with, and one retarget, to `main`, your
 branch or the branch of the agent's worktree. `TaskOnHostRetargetWork.cfg`:
 the same with one unit of work, one request and one crash.
@@ -291,8 +305,11 @@ million).
 
 Left out, by design or as covered elsewhere: creating a task (`make crash`'s
 `Create`) but for a fork's read of its source, `update`, `pr` and its
-shared hold of the worktree, the forge (`merged_pull_request_head`),
-a merge that conflicts or a hook that refuses it (each changes nothing),
+shared hold of the worktree, the forge (`merged_pull_request_head`; feat's
+merged pull request is `ForgeMerges`, asked once before the request takes
+the lock, as a merge stays one), feat's remote-tracking branch (deleted by
+`drop_gone_tracking` without the lock, only at a commit that pull request
+has, so it loses nothing the forge lacks), a merge that conflicts or a hook that refuses it (each changes nothing),
 submodules, links and moved worktrees (`check_worktree`), records from older
 helpers, taking an offer (`take_offer`, in `make crash` and
 `test/formal/emacs_and_hosts`), so that one offer, counted, stands for the
@@ -390,6 +407,17 @@ you can resume a task: `TaskOnHost.resume-while-removing.cfg` and its
 `-discard` twin have `resume` start the agent again while a request removes
 the worktree, as `require_not_removing` refuses. It then offers a task that
 goes with the record, or writes a file a discard never counted.
+
+Three break the guards of deleting feat with the task, the branch its
+worktree went to, on your yes once a pull request merged all of it:
+
+- `TaskOnHost.feat-no-cas.cfg`: feat deleted wherever it is, not only
+  while that pull request has all of it. A commit made there as the
+  worktree goes, as by the teardown command, which runs without the
+  registry lock, goes with it, which the dry run never counted.
+- `TaskOnHost.feat-unasked.cfg`: feat deleted whatever you said.
+- `TaskOnHost.feat-no-ignored.cfg`: your no, after a discard you said yes
+  to was cut short, leaves that yes in the record, and feat goes.
 
 And five break the guards of a worktree its run makes:
 

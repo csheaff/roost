@@ -4,7 +4,7 @@
 
 ;; Author: Clay Sheaff
 ;; Version: 0.13.0
-;; Package-Requires: ((emacs "29.1") (ghostel "0.65.0") (ghostel-tmux "0.4.0") (transient "0.4.1"))
+;; Package-Requires: ((emacs "29.1") (ghostel "0.68.0") (ghostel-tmux "0.4.0") (transient "0.4.1"))
 ;; Keywords: tools, processes
 ;; URL: https://github.com/csheaff/roost
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -131,6 +131,7 @@
 (defvar persp-mode)
 (defvar persp-modestring-short)
 (defvar persp-modestring-dividers)
+(defvar persp-sort)
 
 ;;;; Customization
 
@@ -213,7 +214,7 @@ Existing tasks keep their branch."
 
 (defcustom roost-terminal-backend 'ghostel-tmux
   "The package that shows a task's tmux session in Emacs.
-`ghostel-tmux' draws it through Ghostel, and needs Ghostel 0.65.0 and
+`ghostel-tmux' draws it through Ghostel, and needs Ghostel 0.68.0 and
 ghostel-tmux 0.4.0 or newer.  `tmux-control' draws it through Eat, and
 needs tmux-control 0.8.2 or newer, which Roost does not install.  Set
 it before you open a task: the terminals of one package are not the
@@ -1412,7 +1413,7 @@ TASK."
 
 (defconst roost--measured-fields
   '(diff dirty files size ahead behind update worktreeMissing worktreeBranch worktreeHead worktreePr prStatus
-    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip)
+    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip sessionOthers)
   "A task's fields its host measures for each reply, such as Git statistics.
 They are as new as the reply, whatever its `updatedAt': its pull
 request too, which the host records as it finds one on GitHub.")
@@ -1586,10 +1587,11 @@ A reply to create read before then can come after.")
     ;; Quiet polls skip Git and the latest reply; keep the last full refresh's.
     ;; Not what GitHub said of a pull request since recorded otherwise, as
     ;; by another Emacs: closed, or another in its place.
-    ;; Nor whether Git was cut short making its worktree, which a listing alone says.
+    ;; Nor whether Git was cut short making its worktree, nor what else is
+    ;; in its tmux session, which a listing alone says.
     (dolist (field '(diff dirty files size ahead behind worktreeMissing worktreeBranch worktreeHead worktreePr
                             prStatus unpushed lastMessage gitStamp agentWork merging landed conflicts sinceLooked
-                            branchTip worktreeCutShort))
+                            branchTip worktreeCutShort sessionOthers))
       (unless (or (assoc field task)
                   (and (eq field 'prStatus)
                        (not (equal (roost--field task 'pr) (roost--field old 'pr)))))
@@ -1656,6 +1658,12 @@ A reply to create read before then can come after.")
     (when (and previous (not (equal previous status)))
       (roost--run-task-hook 'roost-task-status-functions task previous status))
     (when (gethash key roost--tasks)
+      ;; Its pull request merged after its agent's last reply: you acted
+      ;; on that reply, so it counts as seen, on its host too, for your
+      ;; workload and other Emacs, and a notification held about it goes.
+      (when (and (roost--merged-since-reply-p task) (roost--merged-p task)
+                 (not (roost--seen-p task)))
+        (roost--mark-seen task))
       (roost--report-turn task)
       (roost--tell-agent task)
       (roost--wake task)
@@ -4315,7 +4323,12 @@ Given with no SEED, DIRECTORY moves a written draft there too, unless
          (org (and seed (not given) (not (use-region-p)) (roost--org-marker)))
          ;; Where you are, before the draft becomes the current buffer.
          (directory (or directory (roost--compose-default-directory task fork)))
-         (buffer (get-buffer roost--compose-buffer))
+         ;; An offer you only looked at gives way, as to another offer: it
+         ;; waits under its task still, to open again as it was.
+         (buffer (let ((buffer (get-buffer roost--compose-buffer)))
+                   (if (and buffer (with-current-buffer buffer (roost--compose-looked-p)))
+                       (unless (kill-buffer buffer) buffer)
+                     buffer)))
          (fresh (not buffer))
          ;; Given with no text to add, as by a click on a project.
          (chosen (and project (not given))))
@@ -9276,7 +9289,7 @@ is headed so, and the task's own, if any, named below it."
                 (format "Merged on %s, but not the commits since." (roost--forge-name pr)))
                (branch
                 (substitute-command-keys
-                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, keeping %s."
+                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, and asks whether to delete %s too."
                          (roost--forge-name pr) branch)))
                (t
                 (substitute-command-keys
@@ -9411,7 +9424,10 @@ a pull request from there merged it all."
         (own (roost--field task 'branch))
         (ahead (roost--field task 'ahead)))
     (concat (funcall key "x") " discards the task"
-            (unless (equal branch "HEAD") (format ", keeping %s" branch))
+            (cond ((equal branch "HEAD") nil)
+                  ;; Which it asks about.
+                  ((roost--worktree-merged-p task) (format ", and asks whether to delete %s too" branch))
+                  (t (format ", keeping %s" branch)))
             (when (and (numberp ahead) (> ahead 0) (roost--action-applies-p task 'roost-merge-retire)
                        (not (roost--worktree-merged-p task)))
               (concat "; to merge its work with " (funcall key "m") " or " (funcall key "P") ", "
@@ -9437,6 +9453,11 @@ Commits not merged into its integration branch, or files not committed."
            ;; Commits since a pull request merged are not in it.
            (not (roost--landed task)))))
 
+(defvar roost--close-others-answer 'unasked
+  "What you said to closing what else is in a task's tmux session, or `unasked'.
+Bound as `roost-retire' goes on to a discard once you have said, so that
+the discard doesn't ask again.")
+
 ;;;###autoload
 (defun roost-retire (&optional task)
   "Finish with TASK: remove its worktree, branch and window.
@@ -9448,7 +9469,8 @@ won't retire, offer to discard it, which keeps that branch.  So too for
 one whose worktree Git was cut short making, as when its host restarts,
 as Roost can't tell that only Git wrote there.  An agent
 that reports work left in the background is stopped first, once you say
-so: its work runs in the worktree this removes."
+so: its work runs in the worktree this removes.  What else you opened
+in its tmux session stays, unless you say to close it too."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9463,33 +9485,46 @@ so: its work runs in the worktree this removes."
          ;; once it idles -- lives in the worktree retiring removes.
          ;; Waiting it out needn't ever end, so offer to stop it instead.
          (background (equal (roost--field task 'status) "background"))
+         ;; What you said to closing what else is in its session, which a
+         ;; discard its host's refusal offers then doesn't ask again.
+         (close 'unasked)
          (offer (lambda (&optional branch)
-                  (when (y-or-n-p
-                         (if branch
-                             ;; Discarding keeps the branch; m won't merge it.
-                             (format "%s's worktree is on %s, not its branch %s%s.  Discard the task%s? "
-                                     name (roost--branch-label branch) (roost--field task 'branch)
-                                     (if (roost--field task 'dirty)
-                                         (substitute-command-keys
-                                          ", with changes not committed (\\<roost-task-info-mode-map>\\[roost-review] commits them in Magit)")
-                                       "")
-                                     (if (equal branch "HEAD") "" (format ", keeping %s" branch)))
-                           (substitute-command-keys
-                            (format "%s has work not merged into %s (%s).  Discard it? "
-                                    name (or (roost--field task 'integrationBranch) "its branch")
-                                    ;; m merges only committed work.
-                                    (if (roost--field task 'dirty)
-                                        "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit"
-                                      "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it")))))
-                    (roost-discard task))))
+                  (if-let* ((pr (and branch (equal branch (roost--other-branch task))
+                                     (roost--worktree-merged-p task) (roost--worktree-pr task)))
+                            ;; Never one of yours unless you say so.
+                            ((y-or-n-p (format "Delete %s too?  Its pull request %s merged all of it "
+                                               branch (roost--pr-number pr)))))
+                      (let ((roost--close-others-answer close))
+                        (roost-discard task branch))
+                    (when (y-or-n-p
+                           (if branch
+                               ;; Discarding keeps the branch; m won't merge it.
+                               (format "%s's worktree is on %s, not its branch %s%s.  Discard the task%s? "
+                                       name (roost--branch-label branch) (roost--field task 'branch)
+                                       (if (roost--field task 'dirty)
+                                           (substitute-command-keys
+                                            ", with changes not committed (\\<roost-task-info-mode-map>\\[roost-review] commits them in Magit)")
+                                         "")
+                                       (if (equal branch "HEAD") "" (format ", keeping %s" branch)))
+                             (substitute-command-keys
+                              (format "%s has work not merged into %s (%s).  Discard it? "
+                                      name (or (roost--field task 'integrationBranch) "its branch")
+                                      ;; m merges only committed work.
+                                      (if (roost--field task 'dirty)
+                                          "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit"
+                                        "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it")))))
+                      ;; Keeping it, whatever you said before.
+                      (let ((roost--close-others-answer close))
+                        (roost-discard task nil (and branch (not (equal branch "HEAD")))))))))
          (cut-short (lambda ()
                       (when (y-or-n-p (format "Git was cut short making %s's worktree, as when its host restarts, \
 so Roost can't tell that only Git wrote there.  Discard the task? "
                                               name))
                         ;; Its host's refusal says so before a listing has.
-                        (roost-discard (append '((worktreeCutShort . t) (worktreeComplete)) task)))))
+                        (let ((roost--close-others-answer close))
+                          (roost-discard (append '((worktreeCutShort . t) (worktreeComplete)) task))))))
          (retire (lambda (task)
-                   (roost--act task "retire" (list (roost--offers-named named))
+                   (roost--act task "retire" (cons (roost--offers-named named) (and (listp close) close))
                                (lambda (retired)
                                  (roost--retired-workspace retired)
                                  (roost--kill-worktree-buffers retired)
@@ -9522,6 +9557,7 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
      ((y-or-n-p (concat (roost--offers-sentence named)
                         (format "Retire %s, %sremoving its worktree and branch (nothing in them would be lost)? "
                                 name (if background "stopping its agent and " ""))))
+      (setq close (roost--close-others task))
       (if background
           ;; The host retires only a task whose agent has stopped, as
           ;; `roost-forget' finds too; the reply carries it stopped.
@@ -9533,7 +9569,9 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
   "Merge TASK's committed work into its recorded integration branch and retire.
 Dirty worktrees are refused; review and commit in Magit first.  The work
 comes in as one squashed commit, or a merge commit; see `roost-merge-style'.
-A branch that moved while you were asked isn't merged: you look again."
+A branch that moved while you were asked isn't merged: you look again.
+What else you opened in its tmux session stays, unless you say to close
+it too."
   (interactive)
   (setq task (roost--choose task))
   (roost--refuse-conversation task "has no project to merge into")
@@ -9563,7 +9601,8 @@ A branch that moved while you were asked isn't merged: you look again."
                                        ;; agent can commit before you answer.
                                        (when-let* ((tip (roost--field task 'branchTip)))
                                          (list (cons 'expect tip)))
-                                       (list (roost--offers-named named)))
+                                       (list (roost--offers-named named))
+                                       (roost--close-others task))
                   (lambda (merged)
                     (roost--retired-workspace merged)
                     (roost--kill-worktree-buffers merged)
@@ -9596,7 +9635,8 @@ A branch that moved while you were asked isn't merged: you look again."
   "Drop TASK from Roost, leaving its worktree and branch as they are.
 The way out for a task Roost can no longer retire, such as one whose
 repository moved; `roost-retire' finishes a task, or discards it.  A
-running agent is stopped first."
+running agent is stopped first.  What else you opened in its tmux
+session stays, unless you say to close it too."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9605,8 +9645,9 @@ running agent is stopped first."
          ;; Its offers, read once: the question names them, and its host is
          ;; told which, as its agent may offer another while you read.
          (named (roost--offers task))
+         (close nil)
          (forget (lambda (&rest _)
-                   (roost--act task "forget" (list (roost--offers-named named))
+                   (roost--act task "forget" (cons (roost--offers-named named) close)
                                (lambda (forgotten)
                                  (roost--retired-workspace forgotten)
                                  (when-let* ((left (roost--field forgotten 'leftBehind)))
@@ -9618,19 +9659,27 @@ running agent is stopped first."
                                            "Stop %s's agent and forget the task, leaving its worktree and branch as they are? "
                                          "Forget %s, leaving its worktree and branch as they are? ")
                                        name)))
+      (setq close (roost--close-others task))
       (if running
           (roost--act task "stop" nil forget)
         (funcall forget)))))
 
 ;;;###autoload
-(defun roost-discard (&optional task)
+(defun roost-discard (&optional task branch keep)
   "Delete TASK's worktree, branch and window, and drop it from Roost.
 First says what would be lost, commits no other branch holds, commits in
 submodules no remote has and files not committed, here and in worktrees
 its agent made, which go too; to
-lose any, you type the task's name.  A task that holds more by the time
+lose any, you type discard.  A task that holds more by the time
 you answer isn't discarded, and asking again says what.  For an
-experiment you don't want; finished work is merged or retired instead."
+experiment you don't want; finished work is merged or retired instead.
+BRANCH, the branch its worktree is on, goes too, as `roost-retire'
+offers once a pull request merged all of it: its host deletes it only
+while that pull request, as its forge says then, still has all of it.
+KEEP, the branch its worktree is on kept, tells its host so: a yes you
+gave to a discard it refused goes then.
+What else you opened in its tmux session stays, unless you say to close
+it too."
   (interactive)
   (setq task (roost--choose task))
   (let* ((name (roost--field task 'name))
@@ -9671,29 +9720,51 @@ experiment you don't want; finished work is merged or retired instead."
          ;; told which, as its agent may offer another while you read.
          (named (roost--offers task)))
     (if (not (if losses
-                 (equal (string-trim
-                         (read-string (format "%sDiscarding %s loses %s%s.  Type its name to discard it: "
-                                              (roost--offers-sentence named)
-                                              label (if (cdr losses)
-                                                        (concat (string-join (butlast losses) ", ")
-                                                                " and " (car (last losses)))
-                                                      (car losses))
-                                              (if (roost--agent-running-p task) ", and stops its agent" ""))))
-                        name)
+                 (roost--typed-discard-p
+                  (read-string (format "%sDiscarding %s loses %s%s%s.  Type discard to discard it: "
+                                       (roost--offers-sentence named)
+                                       label (if (cdr losses)
+                                                 (concat (string-join (butlast losses) ", ")
+                                                         " and " (car (last losses)))
+                                               (car losses))
+                                       (if (roost--agent-running-p task) ", and stops its agent" "")
+                                       (if branch (format ", and deletes %s" branch) ""))))
                (y-or-n-p (concat (roost--offers-sentence named)
-                                 (format "Discard %s, %sdeleting its worktree and branch (nothing in them would be lost)? "
-                                         label (if (roost--agent-running-p task) "stopping its agent and " ""))))))
+                                 (format "Discard %s, %sdeleting its worktree and branch%s (nothing in them would be lost)? "
+                                         label (if (roost--agent-running-p task) "stopping its agent and " "")
+                                         (if branch (format ", and %s" branch) ""))))))
         (message "%s was not discarded" name)
-      (roost--act task "discard" (list (cons 'expect (alist-get 'commit told))
-                                       ;; Its host counts again, as its agent may
-                                       ;; have gone on working while you read.
-                                       (cons 'told (assq-delete-all 'commit (copy-alist told)))
-                                       (roost--offers-named named))
+      (roost--act task "discard" (append
+                                  (list (cons 'expect (alist-get 'commit told))
+                                        ;; Its host counts again, as its agent may
+                                        ;; have gone on working while you read.
+                                        (cons 'told (assq-delete-all 'commit (copy-alist told)))
+                                        (roost--offers-named named))
+                                  ;; Where it was as you were asked: one moved since stays.
+                                  (cond (branch
+                                         (list (cons 'deleteBranch branch)
+                                               (cons 'deleteBranchAt (roost--field task 'worktreeHead))))
+                                        ;; Nor, from a yes you gave before, one you weren't
+                                        ;; asked about now: that goes on only once its
+                                        ;; worktree has.
+                                        ((or keep (not (roost--field task 'worktreeMissing)))
+                                         (list (cons 'deleteBranch :false))))
+                                  (roost--close-others task))
                   (lambda (discarded)
                     (roost--retired-workspace discarded)
                     (roost--kill-worktree-buffers discarded)
-                    (message "Discarded %s" name))
+                    (message "Discarded %s%s" name
+                             (if (and branch
+                                      (not (seq-some (lambda (left) (string-prefix-p (concat "branch " branch ",") left))
+                                                     (append (roost--field discarded 'leftBehind) nil))))
+                                 (format ", and deleted %s" branch)
+                               "")))
                   (lambda (err) (roost--finish-refused task err))))))
+
+(defun roost--typed-discard-p (answer)
+  "Whether ANSWER, typed to lose a task's work, is the word discard.
+As dictation gives it too, with a capital and a full stop."
+  (string-match-p "\\`discard\\.?\\'" (downcase (string-trim answer))))
 
 (defun roost--kill-worktree-buffers (task)
   "Kill the Magit and Dired buffers left in TASK's removed worktree.
@@ -9746,14 +9817,44 @@ which restores a window configuration of that frame, selects it."
           (pcase (roost--workspace-backend)
             ('perspective
              (when (fboundp 'persp-kill)
-               (roost--kill-perspective (roost--perspective-name task))))
+               (let ((name (roost--perspective-name task)))
+                 (when (equal name (persp-current-name))
+                   (when-let* ((next (roost--workspace-to-land-in
+                                      (cdr (let ((persp-sort 'access)) (persp-names))))))
+                     (persp-switch next)))
+                 (roost--kill-perspective name))))
             ('tab-bar
              (let ((name (roost--task-tab task)))
                (when (and name (cdr (roost--tabs)))
+                 (when (equal name (roost--current-workspace))
+                   (when-let* ((next (roost--workspace-to-land-in
+                                      (mapcar (lambda (tab) (alist-get 'name tab))
+                                              (tab-bar--tabs-recent)))))
+                     (tab-bar-select-tab-by-name next)))
                  (tab-bar-close-tab-by-name name))))))))
     (remhash key roost--perspectives)
     (unless (or (eq (selected-frame) selected) (not (frame-live-p selected)))
       (select-frame selected))))
+
+(defun roost--workspace-to-land-in (recent)
+  "Which of RECENT to go to when the current workspace, a finished task's, closes.
+RECENT names the frame's other workspaces, the one used last first.
+That is the one you came from if it is a task's; else that of the task
+waiting for you that `roost-next-waiting' would open first, or else of
+the task used last; and only when no task has a workspace here, the one
+used last."
+  (let* ((tasks (roost-tasks))
+         (task-p (if (eq (roost--workspace-backend) 'perspective)
+                     ;; Of a task Roost may not have listed yet, too.
+                     (lambda (name) (string-prefix-p "roost:" name))
+                   (lambda (name) (roost--workspace-task name tasks))))
+         (theirs (seq-filter task-p recent))
+         (waiting (sort (seq-filter #'roost--waiting-p tasks)
+                        (lambda (a b) (< (roost--attention-rank a) (roost--attention-rank b))))))
+    (or (and recent (funcall task-p (car recent)) (car recent))
+        (seq-some (lambda (task) (car (member (roost--workspace-name task) theirs))) waiting)
+        (car theirs)
+        (car recent))))
 
 (defun roost--kill-perspective (name)
   "Kill the selected frame's perspective NAME, but not its buffers.
@@ -10117,7 +10218,7 @@ while its pull request waits on you, and \"conflicts\" as
 Its commits are in its integration branch or a pull request GitHub
 merged, nothing is left uncommitted, its worktree is on its branch, and
 its agent is not at work, did not fail, and has said nothing you haven't
-seen."
+seen, or merged its pull request since, as `roost--merged-since-reply-p'."
   (and (eq (roost--landed task t) t)
        (not (roost--field task 'dirty))
        (not (roost--field task 'merging))
@@ -10127,7 +10228,16 @@ seen."
        (not (member (roost--field task 'status)
                     '("starting" "running" "permission" "background" "failed" "crashed")))
        ;; Stopped too: its host keeps it seen only if it was before.
-       (roost--seen-p task)))
+       (or (roost--seen-p task) (roost--merged-since-reply-p task))))
+
+(defun roost--merged-since-reply-p (task)
+  "Whether TASK's pull request merged after its agent's last event.
+Merging it acts on what the agent said, as when you merge it from
+another conversation without opening the task.  The forge's time, as
+TASK's host recorded it; a reply after the merge is news again."
+  (when-let* ((merged (roost--time (alist-get 'mergedAt (roost--field task 'pr))))
+              (updated (roost--time (roost--field task 'updatedAt))))
+    (time-less-p updated merged)))
 
 (defun roost--status-face (status)
   "Face for STATUS."
@@ -11197,6 +11307,8 @@ there are no tasks at all."
 
 (defconst roost--task-menu-items
   '(["Open agent terminal" roost-open-task :active (roost--menu-applies-p 'roost-open-task)]
+    ;; Near the top, as finishing is most of what a click there is for.
+    ["Retire or discard…" roost-retire :active (roost--menu-applies-p 'roost-retire)]
     ["Shell beside agent" roost-shell :active (roost--menu-applies-p 'roost-shell)]
     ["Browse files" roost-files :active (roost--menu-applies-p 'roost-files)]
     ["Send prompt…" roost-send :active (roost--menu-applies-p 'roost-send)]
@@ -11209,7 +11321,6 @@ there are no tasks at all."
     "---"
     ["Pull request…" roost-pr :active (roost--menu-applies-p 'roost-pr)]
     ["Merge and retire…" roost-merge-retire :active (roost--menu-applies-p 'roost-merge-retire)]
-    ["Retire or discard…" roost-retire :active (roost--menu-applies-p 'roost-retire)]
     ["Forget…" roost-forget :active (roost--menu-applies-p 'roost-forget)]
     ["Discard…" roost-discard :active (roost--menu-applies-p 'roost-discard)]
     "---"
@@ -12725,7 +12836,7 @@ is decided once the question is done, as the task may have gone by then."
 ;; The host's helper reads the conversation, whichever agent keeps it, and
 ;; sets the page; Emacs draws it as it draws an agent's page, or, without
 ;; a web view, sets it with its own HTML renderer.  The task panel's Read
-;; reads Terminal while the page shows, and goes back.
+;; reads Back while the page shows, and goes back.
 
 (defvar-local roost--reading nil
   "The key of the task whose conversation this buffer shows to read.")
@@ -13473,7 +13584,13 @@ UNDER means under the line that folds it, which is its heading."
                      ,@(when (roost--field task 'parent)
                          `(("Started from" . ,(if-let* ((parent (roost--parent-task task)))
                                                   (roost--task-label parent)
-                                                "a task Roost no longer has"))))
+                                                ;; Gone since: by the name it had, where the
+                                                ;; record keeps it.
+                                                (if-let* ((name (roost--field task 'parentName))
+                                                          ((stringp name))
+                                                          ((not (string-empty-p name))))
+                                                    (format "%s, a task Roost no longer has" name)
+                                                  "a task Roost no longer has")))))
                      ,@(when-let* ((started (roost--started-tasks task)))
                          `(("Started" . ,(mapconcat #'roost--task-label started ", "))))
                      ,@(unless (< width roost--wide-panel)
@@ -13518,7 +13635,7 @@ ready means, and the menu's key."
                                                        '((roost-review . "Magit") (roost-files . "Files")
                                                          (roost-shell . "Shell")))
                                            (list (cons 'roost-read-conversation
-                                                       (if (roost--reading-shown (roost--key task)) "Terminal" "Read")))
+                                                       (if (roost--reading-shown (roost--key task)) "Back" "Read")))
                                            '((roost-dispatch . "More")))
                                    "  "))
               (concat "Ready means the agent is waiting for you, not that the work is reviewed.\n"
@@ -13662,6 +13779,195 @@ are told apart."
   "<mouse-1>" #'roost-dashboard-mouse-open
   "<mouse-3>" #'roost-dashboard-mouse-menu)
 
+(defvar-keymap roost--row-menu-map
+  :doc "Mouse actions on the button at the end of a sidebar row."
+  "<mouse-1>" #'roost-dashboard-mouse-menu
+  "<mouse-3>" #'roost-dashboard-mouse-menu)
+
+(defvar roost--row-menu-images (make-hash-table :test 'equal)
+  "The images of `roost--row-menu-image', by (FILL DOTS WIDTH HEIGHT).")
+
+(defun roost--row-menu-image (&optional frame)
+  "A button two columns of FRAME wide: three dots on a faint rounded square.
+FRAME is the selected one unless given.  Nil where `roost-decorate' is
+off or the display draws no such image."
+  (when (and (roost--decorated-p) (display-images-p frame) (image-type-available-p 'svg)
+             (require 'svg nil t))
+    ;; In the sidebar's own frame's sizes and colours, which a redraw from
+    ;; a timer may not have selected.
+    (let* ((background (face-background 'default frame t))
+           (dots (roost--svg-colour (face-foreground 'roost-dim frame 'default)))
+           (fill (roost--svg-colour (roost--mix (face-foreground 'default frame t) background 0.12)))
+           (width (* 2 (frame-char-width frame)))
+           (height (frame-char-height frame))
+           (key (list fill dots width height)))
+      (or (gethash key roost--row-menu-images)
+          (let* ((svg (svg-create width height))
+                 (side (min (- width 2) (- height 2)))
+                 (x (/ (- width side) 2.0))
+                 (y (/ (- height side) 2.0))
+                 (r (max 1.0 (* 0.08 side))))
+            (svg-rectangle svg x y side side :rx (* 0.25 side) :fill fill)
+            (dolist (i '(-1 0 1))
+              (svg-circle svg (+ (/ width 2.0) (* i 0.27 side)) (/ height 2.0) r :fill dots))
+            ;; A pixel for a pixel: scaled, it would outgrow its two columns.
+            (puthash key (svg-image svg :ascent 'center :scale 1) roost--row-menu-images))))))
+
+(defun roost--row-menu-frame (buffer)
+  "The frame to draw BUFFER's row buttons for, or nil to draw none.
+Its buffer is one, shown in each frame that has a sidebar: an image is
+as many pixels in each, so drawn for frames whose characters differ in
+size it would fill too few columns in one and too many in another."
+  (let* ((frames (delete-dups (mapcar #'window-frame (get-buffer-window-list buffer nil t))))
+         (frame (or (car frames) (selected-frame))))
+    (and (seq-every-p (lambda (other)
+                        (and (= (frame-char-width other) (frame-char-width frame))
+                             (= (frame-char-height other) (frame-char-height frame))))
+                      frames)
+         frame)))
+
+(defun roost--row-menu-button (row &optional frame)
+  "The button that ends a sidebar row, ROW being the task's text properties.
+Two columns, ` ⋯' (` …' in a font without it), drawn as a button for
+FRAME where it can be: not where FRAME is nil.  A click on it shows the
+task's actions, as mouse-3 on the row does."
+  (let ((image (and frame (roost--row-menu-image frame))))
+    ;; Drawn or not, the same text, which only its look tells apart.
+    (apply #'propertize (if (or image (char-displayable-p ?⋯)) " ⋯" " …")
+           (append (if image (list 'display image) (list 'face 'roost-dim))
+                   ;; Not the row's own, so it lights up alone.
+                   (list 'mouse-face 'mode-line-highlight 'help-echo "mouse-1: actions"
+                         'pointer 'hand)
+                   (plist-put (copy-sequence row) 'keymap roost--row-menu-map)))))
+
+;;;; A row's button, while the mouse is over it
+
+(defvar roost--row-hover nil
+  "The overlay that shows a row's button over its status, or nil.")
+
+(defvar roost--row-hover-timer nil
+  "The timer that hides `roost--row-hover' once the mouse leaves its row.")
+
+(defun roost--row-hover-range (pos)
+  "The start and end of what the button covers on the row at POS.
+Its status, and the gap before it, or the row's last three columns."
+  (save-excursion
+    (goto-char pos)
+    (let* ((bol (line-beginning-position))
+           (end (line-end-position))
+           (start (if (and (> end bol) (get-text-property (1- end) 'roost-row-status))
+                      (previous-single-property-change end 'roost-row-status nil bol)
+                    end)))
+      (while (and (> start bol) (< (string-width (buffer-substring start end)) 3))
+        (setq start (1- start)))
+      (when (and (> start bol) (eq (char-before start) ?\s))
+        (setq start (1- start)))
+      (cons start end))))
+
+(defun roost--row-hover-show (window pos)
+  "Show the button on the row at POS in WINDOW, a sidebar's, if it has none.
+Hide any other row's."
+  (with-current-buffer (window-buffer window)
+    (let ((key (get-text-property pos 'roost-task)))
+      (if (not (and key (get-text-property pos 'roost-row-hover)))
+          (roost--row-hover-hide)
+        (pcase-let ((`(,start . ,end) (roost--row-hover-range pos))
+                    (shown roost--row-hover))
+          (unless (and shown (eq (overlay-buffer shown) (current-buffer))
+                       (eq (overlay-get shown 'window) window)
+                       (= (overlay-start shown) start))
+            (roost--row-hover-hide)
+            (let* ((row (list 'roost-task key 'keymap roost--dashboard-row-map))
+                   (overlay (make-overlay start end nil t nil))
+                   (echo (get-text-property pos 'roost-row-echo)))
+              ;; In that window alone: another frame's sidebar shows the
+              ;; same buffer, and its mouse is elsewhere.
+              (overlay-put overlay 'window window)
+              (overlay-put overlay 'roost-task key)
+              ;; Spaces in place of the status, and the button after them:
+              ;; Emacs draws no image inside a display string.
+              (overlay-put overlay 'display
+                           (apply #'propertize
+                                  (make-string (- (string-width (buffer-substring start end)) 2) ?\s)
+                                  ;; Not on the status's own background, which
+                                  ;; a string with no face would take.
+                                  'face 'default 'mouse-face 'highlight 'help-echo echo row))
+              (overlay-put overlay 'after-string
+                           (roost--row-menu-button row (roost--row-menu-frame (current-buffer))))
+              (setq roost--row-hover overlay)
+              (roost--row-hover-watch roost--note-mouse-interval))))))))
+
+(defun roost--row-hover-watch (interval &optional state)
+  "Look at the mouse every INTERVAL seconds, with STATE as it was last seen.
+As `roost--note-watch-mouse' does for the note button."
+  (when (timerp roost--row-hover-timer) (cancel-timer roost--row-hover-timer))
+  (setq roost--row-hover-timer
+        (run-with-timer interval interval #'roost--row-hover-check (or state (list nil 0)) interval)))
+
+(defun roost--row-hover-hide ()
+  "Hide the button `roost--row-hover-show' showed, if any.
+Return its window and its task's key, or nil."
+  (when (timerp roost--row-hover-timer)
+    (cancel-timer roost--row-hover-timer)
+    (setq roost--row-hover-timer nil))
+  (when-let* ((shown roost--row-hover))
+    (setq roost--row-hover nil)
+    (prog1 (and (overlay-buffer shown) (window-live-p (overlay-get shown 'window))
+                (cons (overlay-get shown 'window) (overlay-get shown 'roost-task)))
+      (delete-overlay shown))))
+
+(defun roost--row-hover-echo (window object pos)
+  "The row's tooltip, for Emacs to show as the mouse is at POS in WINDOW.
+Shows the row's button: OBJECT is the sidebar's buffer."
+  (when (and (window-live-p window) (bufferp object))
+    (roost--row-hover-show window pos))
+  (and (bufferp object) (get-text-property pos 'roost-row-echo object)))
+
+(defun roost--row-hover-under-mouse ()
+  "The window and position under the mouse, as (WINDOW . POS), or nil.
+Nil too when the mouse is over no window's text.  Outside its frames,
+Emacs gives the last frame the mouse was in, at a place outside it, as
+`roost--note-follow-mouse' found."
+  (pcase-let ((`(,frame ,x . ,y) (mouse-pixel-position)))
+    (when-let* (((and frame x y (frame-visible-p frame)))
+                (window (window-at-x-y x y frame))
+                (posn (posn-at-x-y x y frame))
+                ((eq (posn-window posn) window))
+                ((not (posn-area posn)))
+                (pos (posn-point posn)))
+      (cons window pos))))
+
+(defun roost--row-hover-same-row-p (window pos)
+  "Whether POS in WINDOW is on the row whose button shows."
+  (when-let* ((shown roost--row-hover)
+              ((eq window (overlay-get shown 'window)))
+              ((eq (window-buffer window) (overlay-buffer shown))))
+    (with-current-buffer (overlay-buffer shown)
+      ;; The task's other lines, such as a permission it asks for, carry
+      ;; its key too.
+      (and (equal (get-text-property pos 'roost-task) (overlay-get shown 'roost-task))
+           (= (save-excursion (goto-char pos) (pos-bol))
+              (save-excursion (goto-char (overlay-start shown)) (pos-bol)))))))
+
+(defun roost--row-hover-check (state interval)
+  "Hide the row's button once the mouse is off its row.
+Emacs reports the mouse only over text that has a help-echo, and not
+as it leaves the frame, so this runs every INTERVAL seconds while the
+button shows.  STATE holds the mouse's last position and how many looks
+it has rested there; while it rests, the looks slow down."
+  (let ((mouse (mouse-pixel-position)))
+    (if (equal mouse (car state))
+        (cl-incf (cadr state))
+      (setcar state mouse)
+      (setcar (cdr state) 0))
+    (pcase-let ((`(,window . ,pos) (roost--row-hover-under-mouse)))
+      (cond ((not (and window (roost--row-hover-same-row-p window pos)))
+             (roost--row-hover-hide))
+            ((and (= interval roost--note-mouse-interval) (> (cadr state) 8))
+             (roost--row-hover-watch 1 state))
+            ((and (/= interval roost--note-mouse-interval) (zerop (cadr state)))
+             (roost--row-hover-watch roost--note-mouse-interval state))))))
+
 (defvar-keymap roost--project-row-map
   :doc "Keys on a project the sidebar lists for a new task."
   "RET" #'roost-sidebar-new-task
@@ -13753,10 +14059,13 @@ Refreshes are asynchronous; rendering uses only cached state.
   "How many levels of tasks started from others a view indents.")
 
 (defun roost--nesting (task)
-  "How many tasks up TASK was started from, as far as views indent it."
-  (let ((depth 0) (seen (list task)))
+  "How many tasks up TASK was started from, as far as views indent it.
+Only tasks of its own repository count: views list it under those, and
+a task offered by an agent in another project starts its own line."
+  (let ((depth 0) (seen (list task)) (repo (roost--field task 'repo)))
     (while (and (< depth roost--nesting-shown)
                 (setq task (roost--parent-task task))
+                (equal (roost--field task 'repo) repo)
                 (not (memq task seen)))
       (push task seen)
       (cl-incf depth))
@@ -14165,6 +14474,35 @@ the task holds another, which its agent offered while you read, and
 which would go with the task unseen.  A vector, as an empty list would
 say nothing, and its host would then check nothing."
   (cons 'offers (vconcat (mapcar (lambda (offer) (alist-get 'id offer)) offers))))
+
+(defun roost--close-others (task)
+  "Ask whether to close what else is in TASK's tmux session as it finishes.
+That is what its host last listed there besides its agent and its
+shell, which finishing the task leaves, and the session with it: a
+window you opened there, whose shell is in the worktree that goes.
+Asked once you have said to finish it, of TASK as Roost lists it now.
+What the request to finish it says of them, closed only when you say
+so, or nil.  Its host closes only those named, if they are still there."
+  (let* ((listed (gethash (roost--key task) roost--tasks))
+         (others (and listed (roost--field listed 'sessionOthers))))
+    (if (not (eq roost--close-others-answer 'unasked))
+        roost--close-others-answer
+      (when (and others
+                 (y-or-n-p
+                  (format "%s's tmux session also holds %s, which would stay.  Close %s too? "
+                          (roost--field listed 'name)
+                          (roost--names
+                           (mapcar (lambda (other)
+                                     (format "%s in window %s"
+                                             (or (alist-get 'command other) "a pane")
+                                             (alist-get 'window other)))
+                                   others))
+                          (if (cdr others) "them" "it"))))
+        (list (cons 'closeOthers
+                    (vconcat (mapcar (lambda (other)
+                                       `((pane . ,(alist-get 'pane other))
+                                         (pid . ,(alist-get 'pid other))))
+                                     others))))))))
 
 (defun roost--finish-refused (task err)
   "Say ERR, with which TASK's host refused to finish it.
@@ -15505,13 +15843,15 @@ under a dozen columns, `roost--status-mark' stands for it."
                                                      (max 14 (- room (string-width (roost--row-name task)) 6))
                                                      nil nil "…")))
                                     'face 'roost-status-permission))))
+         ;; A mark says it stands for a word, for the button after it.
          (label (cond (astray (if (funcall fits astray) astray
-                                (propertize "!" 'face 'roost-status-permission)))
+                                (propertize "!" 'face 'roost-status-permission 'roost-mark t)))
                       ((not status) nil)
                       (idle (seq-find (lambda (text) (funcall fits text t))
                                       (list status (roost--since-looked-text task t))))
                       ((funcall fits status) status)
-                      (t (roost--status-mark attention waiting))))
+                      (t (when-let* ((mark (roost--status-mark attention waiting)))
+                           (propertize mark 'roost-mark t)))))
          (name (roost--row-name task (if label (max 1 (- room (string-width label) 1)) room)
                                 (if current 'roost-heading 'default))))
     (let ((row (concat " " indent name
@@ -15525,6 +15865,8 @@ under a dozen columns, `roost--status-mark' stands for it."
                                              (if-let* ((own (get-text-property 0 'face label)))
                                                  (delq nil (list own face))
                                                face)
+                                             ;; What a button on hover covers.
+                                             'roost-row-status t
                                              'roost-tint
                                              (and (equal label status) (not idle)
                                                   (car (memq (roost--status-word-face attention)
@@ -15611,6 +15953,7 @@ Collapsed, it is a strip with a button to expand it; see
          ;; The line each window showing it starts at, which erasing loses.
          (starts (mapcar (lambda (shown) (cons shown (line-number-at-pos (window-start shown))))
                          (get-buffer-window-list (current-buffer) nil t)))
+         (hovered (roost--row-hover-hide))
          (inhibit-read-only t))
     (erase-buffer)
     (setq header-line-format
@@ -15677,17 +16020,49 @@ Collapsed, it is a strip with a button to expand it; see
             (put-text-property start (point) 'roost-directory
                                (roost--project-directory (cadr group))))
           (dolist (task (cdr group))
-            (let ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map)))
-              (insert (apply #'propertize (roost--sidebar-row task width)
+            (let* ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map))
+                   ;; Three columns kept for a space and the button that
+                   ;; shows its actions, where the row still says its
+                   ;; status in a word beside a dozen columns of its name,
+                   ;; and fits.  A narrower row keeps those, and mouse-3.
+                   ;; On hover, any row but the current task's shows its
+                   ;; button only while the mouse is over it, over its
+                   ;; status: see `roost--row-hover-show'.
+                   (hover (not (roost--current-task-p task)))
+                   (text (roost--sidebar-row task (if hover width (- width 3))))
+                   (button (and (not hover)
+                                (<= (+ (string-width text) 3) width)
+                                (not (and (> (length text) 0)
+                                          (get-text-property (1- (length text)) 'roost-mark text)))))
+                   (echo (format "%s\n%s\n%s · %s\n%smouse-1: open · mouse-3: actions"
+                                 (roost--field task 'name)
+                                 ;; In full, which a narrow row has no room for.
+                                 (roost--with-since-looked task (roost--row-word task))
+                                 (roost--host-label host)
+                                 (or repo "?")
+                                 (roost--large-change-echo task))))
+              (cond (hover
+                     ;; Out to the window's edge, where the button goes.
+                     (setq text (concat text (make-string (max 0 (- width (string-width text))) ?\s))))
+                    ((not button)
+                     (setq text (roost--sidebar-row task width)))
+                    (t
+                     ;; Out to the row's end, as a status word is, so that each
+                     ;; button lines up at the window's edge, apart from the name.
+                     (setq text (concat text (make-string (max 0 (- width 3 (string-width text))) ?\s)))))
+              (insert (apply #'propertize text
                              'mouse-face 'highlight
-                             'help-echo (format "%s\n%s\n%s · %s\n%smouse-1: open · mouse-3: actions"
-                                                (roost--field task 'name)
-                                                ;; In full, which a narrow row has no room for.
-                                                (roost--with-since-looked task (roost--row-word task))
-                                                (roost--host-label host)
-                                                (or repo "?")
-                                                (roost--large-change-echo task))
+                             'help-echo #'roost--row-hover-echo
+                             'roost-row-echo echo
+                             'roost-row-hover hover
                              row)
+                      (if (not button) ""
+                        (let ((gap (apply #'propertize " " 'mouse-face 'highlight row))
+                              (button (roost--row-menu-button row (roost--row-menu-frame (current-buffer)))))
+                          (when (roost--current-task-p task)
+                            (add-face-text-property 0 1 'roost-current t gap)
+                            (add-face-text-property 0 (length button) 'roost-current t button))
+                          (concat gap button)))
                       ;; As in the dashboard: unhighlighted, still the task's,
                       ;; and the current task's band reaches the window's edge.
                       (apply #'propertize "\n" (if (roost--current-task-p task)
@@ -15747,7 +16122,11 @@ Collapsed, it is a strip with a button to expand it; see
             (set-window-parameter shown 'roost-followed current)
             (roost--sidebar-bring-row shown row)))))
     ;; Redrawing removed the highlight with the text.
-    (roost--sidebar-mark-selection)))
+    (roost--sidebar-mark-selection)
+    ;; And the button on the row the mouse is over.
+    (when-let* ((row (and hovered (eq (window-buffer (car hovered)) (current-buffer))
+                          (roost--task-row (cdr hovered)))))
+      (roost--row-hover-show (car hovered) row))))
 
 (defun roost--sidebar-current (window)
   "The key of the task WINDOW, a sidebar's, marks as the one you work on.
@@ -16275,6 +16654,7 @@ Requests under way go too, as their replies would find no Roost to take them."
   (when roost-watch-mode (roost-watch-mode -1))
   (when (timerp roost--lights-timer) (cancel-timer roost--lights-timer))
   (when (timerp roost--notice-timer) (cancel-timer roost--notice-timer))
+  (roost--row-hover-hide)
   (advice-remove 'persp-mode-line #'roost--compact-perspective-mode-line)
   (dolist (command roost--clicked-commands)
     (define-key transient-predicate-map (vector command) nil t))
@@ -16605,7 +16985,7 @@ RESULT is `pending', a list of checks, or (error . MESSAGE).")
 (defconst roost--ghostel-tmux-version "0.4.0"
   "The oldest ghostel-tmux Roost works with, as its Package-Requires says.")
 
-(defconst roost--ghostel-version "0.65.0"
+(defconst roost--ghostel-version "0.68.0"
   "The oldest Ghostel that ghostel-tmux works with.")
 
 (defun roost--doctor-library (name oldest url &optional library)

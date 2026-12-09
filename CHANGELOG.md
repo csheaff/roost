@@ -25,6 +25,95 @@ What each release changes, and what to do when upgrading. Newest first.
   turn of its agent's you didn't type. Nothing to do when upgrading: tasks
   that finished before are not noted.
 
+- `c`, or a project's `+` in the sidebar, starts a new task's draft
+  after you opened an offer only to read it. It used to show that offer's
+  draft again, so you could not start a task of your own without
+  cancelling it first. The offer waits under its task, as when you cancel
+  its draft. An offer's draft you wrote in is kept, as any draft of yours
+  is. Nothing to do when upgrading.
+- An agent's offer has a title of at most 32 characters, a few words
+  that the sidebar cuts little if at all. Roost refuses a longer one, and the agent
+  reads why and offers it again with a few words, the rest in its brief.
+  Offers waiting from before you upgrade keep their titles. Nothing to do
+  when upgrading.
+- A task an agent offered for another project, and you started, is no
+  longer indented in that project's list in the sidebar and dashboard, as
+  if it sat under a task there. It starts its own line. Nothing to do when
+  upgrading.
+
+- A task's row in the sidebar shows a small `⋯` button while the mouse
+  is over it, in place of its status, and the current task's row always
+  ends with one. A click on it shows the task's actions, as `mouse-3` on
+  the row does, so you can finish a task, or do anything else to it, with
+  the mouse alone. Task menus put "Retire or discard…" second, under
+  "Open agent terminal". The current task's name and status have three
+  columns fewer. Nothing to do when upgrading.
+
+- Roost asks for Ghostel 0.68.0. Ghostel 0.67.0 stopped Emacs crashing
+  when a terminal grew wider without its lines wrapped again, and sizes a
+  terminal's cells by the window it shows in, as on a frame with another
+  font. When upgrading, update Ghostel and its native module if
+  `M-x roost-doctor` says it is older.
+
+- A task whose pull request merged after its agent's last reply says
+  `merged`, though you never opened it, as when you merged it from another
+  conversation: merging it acted on that reply. It said `ready` until you
+  opened it. A reply after the merge still says `ready`. A pull request
+  that merged before you upgrade counts once its host's next poll records
+  when it merged. Nothing to do when upgrading.
+
+- Discarding a task with work to lose asks you to type `discard`, not the
+  task's name, which was long to type for a long name with spaces, and
+  hard to dictate. `Discard.`, with a capital and a full stop, does too.
+  Anything else, its name among them, keeps the task. Nothing to do when
+  upgrading.
+
+- When a task's worktree is on a branch of its agent's, `feat`, and a pull
+  request merged all of it, `x` asks "Delete feat too? Its pull request #12
+  merged all of it". On `y`, its host deletes `feat`, which Git calls
+  unmerged after a squash merge, once it checks that the pull request still
+  has all of it, and its remote-tracking branch once the remote has no
+  `feat`. `x` left it behind every time, for `git branch -D` by hand. On
+  `n`, the task goes and `feat` stays, as before. Nothing to do when
+  upgrading.
+
+- Retiring, merging, discarding or forgetting a task whose tmux session
+  holds a window you opened there names what is in it, as "bash in window
+  1", and asks whether to close it too. Before, it stayed, with its shell
+  in the removed worktree, and the session with it, where no view of
+  Roost showed it. It still stays unless you say yes. Nothing to do when
+  upgrading; a session left by an earlier retire is still there, under
+  `tmux -L <socket> list-sessions`.
+
+- A task created from an agent's offer keeps the name of the task that
+  offered it, and its panel goes on saying "Started from NAME, a task Roost
+  no longer has" once that task is retired, discarded or forgotten. It
+  said only "a task Roost no longer has". Nothing to do when upgrading;
+  tasks created before it still say that.
+
+- In a checkout with a remote named `upstream` beside `origin`, Roost
+  finds and opens pull requests, and lists issues, on origin's repository,
+  where it pushes. gh preferred upstream's, so a task's pull request went
+  unseen, open or merged, and `P` could look for it on the other project.
+  A default you set with `gh repo set-default` still wins. Nothing to do
+  when upgrading.
+
+- Finishing the task you are in, by retiring, merging, discarding or
+  forgetting it, lands you in another task's workspace: the one you came
+  from, else the one waiting for you that `n` would open, else the task
+  you used last. With perspective.el you often landed in `main`, and with
+  tabs in the tab used last, while other tasks' were open. Nothing to do
+  when upgrading.
+
+- A task's size and the commits it is ahead are counted from the upstream
+  of the branch it merges into, such as `origin/main`, when the local
+  branch is behind it with no commits of its own: commits upstream you
+  hadn't pulled counted as the task's, as for a worktree on a branch made
+  from `origin/main`. A task created from an agent's offer starts at that
+  upstream too, rather than at the old commit, and still merges into the
+  local branch. Roost doesn't fetch for either. Nothing to do when
+  upgrading.
+
 - A page, the conversation you read with `V` or one an agent shows, keeps
   to its window with line numbers on, as a global mode can turn them on:
   it drew over the task panel beside it. Nothing to do when upgrading.
@@ -32,7 +121,7 @@ What each release changes, and what to do when upgrading. Newest first.
 - `V` reads a task's conversation as a page in place of its terminal:
   what you sent and the agent's last words for each turn, set in a serif
   for reading, with what it wrote on the way folded under them. *Read* in
-  the task panel does the same, and reads *Terminal* while the page shows:
+  the task panel does the same, and reads *Back* while the page shows:
   a click on it, `q` or `V` go back. It reads what Claude
   Code, Codex and Pi keep, on remote hosts too; for OpenCode, the latest
   prompt and reply. Without xwidgets, Emacs's own HTML renderer sets it.

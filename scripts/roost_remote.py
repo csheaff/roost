@@ -58,7 +58,7 @@ ENDED = ("stopped", "exited", "failed", "crashed")
 TRANSIENT = ("live", "diff", "dirty", "files", "size", "ahead", "behind", "update", "worktreeMissing",
              "prStatus", "unpushed", "lastMessage", "gitStamp", "agentWork", "merging", "landed", "conflicts",
              "sinceLooked", "teardownFailure", "teardownOutput", "worktreePr", "worktreeHead", "branchTip",
-             "leftBehind", "note", "kept", "worktreeCutShort")
+             "leftBehind", "note", "kept", "worktreeCutShort", "sessionOthers")
 LAST_MESSAGE_TAIL = 256 * 1024
 LAST_MESSAGE_LIMIT = 2000
 INTERRUPT_TAIL = 64 * 1024
@@ -211,10 +211,33 @@ def remote_git(repo, *args, check=True, timeout=REMOTE_GIT_TIMEOUT):
     return result
 
 
-def gh(cwd, *args, timeout=60):
-    """Run the GitHub CLI, finding it on the same PATH agents get."""
+def gh(cwd, *args, timeout=60, origin=False):
+    """Run the GitHub CLI, finding it on the same PATH agents get. With
+    ORIGIN, in a checkout, gh takes origin's repository as its own, where
+    otherwise it would prefer a remote named upstream: as `gh repo
+    set-default` would say, but only for this command. A default you set
+    with `gh repo set-default` still wins."""
     return tool("gh", cwd, args, timeout,
-                "The GitHub CLI (gh) is not installed on this host; install it and run `gh auth login`")
+                "The GitHub CLI (gh) is not installed on this host; install it and run `gh auth login`",
+                env=origin_as_base() if origin and cwd and not gh_default(cwd) else None)
+
+
+def gh_default(checkout):
+    """Whether CHECKOUT has a remote set as gh's default, one with a URL
+    to fetch or push, as gh reads only those."""
+    config = read_git(checkout, "config", "--get-regexp", r"^remote\..*\.(gh-resolved|url|pushurl)$").stdout
+    keys = [line.split(" ", 1)[0] for line in config.splitlines()]
+    return any(key.endswith(".gh-resolved") and {key[:-len("gh-resolved")] + "url",
+                                                  key[:-len("gh-resolved")] + "pushurl"} & set(keys)
+               for key in keys)
+
+
+def origin_as_base():
+    """The environment that has the Git commands gh runs read origin as the
+    repository gh resolved, beside any configuration already passed so. In
+    the form Git has read since before 2.31, the newer one's too."""
+    passed = os.environ.get("GIT_CONFIG_PARAMETERS", "").strip()
+    return {"GIT_CONFIG_PARAMETERS": (passed + " " if passed else "") + "'remote.origin.gh-resolved=base'"}
 
 
 def glab(cwd, *args, timeout=60):
@@ -223,10 +246,11 @@ def glab(cwd, *args, timeout=60):
                 "The GitLab CLI (glab) is not installed on this host; install it and run `glab auth login`")
 
 
-def tool(name, cwd, args, timeout, missing, said=lambda result: None):
+def tool(name, cwd, args, timeout, missing, said=lambda result: None, env=None):
     """Run the command line tool NAME with ARGS in CWD, finding it on the
     same PATH agents get, and return its output; MISSING says it isn't
-    installed. SAID reads what it said as it failed, when not plainly."""
+    installed. SAID reads what it said as it failed, when not plainly. ENV
+    adds to its environment."""
     path = agent_path(os.environ.get("PATH", ""))
     executable = shutil.which(name, path=path)
     if not executable:
@@ -234,7 +258,7 @@ def tool(name, cwd, args, timeout, missing, said=lambda result: None):
     try:
         result = subprocess.run([executable, *args], cwd=cwd, text=True, errors="replace", timeout=timeout,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                env=dict(os.environ, PATH=path))
+                                env=dict(os.environ, **(env or {}), PATH=path))
     except subprocess.TimeoutExpired:
         raise RoostError("%s timed out: %s" % (name, shlex.join(args[:2])))
     if result.returncode:
@@ -653,6 +677,85 @@ def owned_pane(task, inventory):
     return None
 
 
+def closing_panes(task, inventory):
+    """The panes of INVENTORY that `close_panes` closes: TASK's agent's,
+    if it owns it, and its shell."""
+    return {pane_id for pane_id in (task.get("paneId") if owned_pane(task, inventory) else None,
+                                    task.get("shellPaneId"))
+            if pane_id in inventory and inventory[pane_id]["task"] == task["id"]}
+
+
+def session_others(task, inventory, tasks):
+    """What else is in TASK's own tmux session, which closing its agent's
+    panes leaves there, and with it the session: a window you opened
+    there, say, whose shell is in a worktree that retiring the task
+    removes. Each pane, by window, as {"pane", "window", "command", "pid"},
+    what tmux says runs there and its process, which tells it from a pane
+    of the same ID once tmux starts again; none in a window linked into
+    another session too. Nothing of a session the project's tasks shared,
+    as before each had its own, nor of one not Roost's, as one you moved
+    the agent's window into: what else is there is no part of the task.
+    TASKS are all the host's tasks."""
+    session = task.get("session")
+    if not isinstance(session, str) or not session.startswith("roost-"):
+        return []
+    ours = closing_panes(task, inventory)
+    panes = {pane_id: pane for pane_id, pane in inventory.items()
+             if pane["session_name"] == session and pane_id not in ours}
+    if (not panes or any(pane["task"] not in ("", task["id"]) for pane in inventory.values()
+                         if pane["session_name"] == session)
+            or any(other["id"] != task["id"] and other.get("socket") == task["socket"]
+                   and other.get("session") == session for other in tasks)):
+        return []
+    # Asked only of a session that holds more, which few do.
+    found = session_panes(task["socket"], session)
+    if found is None:
+        return []
+    return [dict(pane=pane_id, window=pane["index"], command=found[pane_id]["command"], pid=found[pane_id]["pid"])
+            for pane_id, pane in sorted(panes.items(), key=lambda item: (item[1]["index"], item[0]))
+            if pane_id in found and not found[pane_id]["linked"] and found[pane_id]["pid"] is not None]
+
+
+def session_panes(socket, session):
+    """The panes of the tmux SESSION, by ID: what runs in each, its
+    process, its tag, and whether its window is linked into another session
+    too, which the pane inventory, one row a pane, can't say. None when tmux
+    doesn't answer."""
+    result = tmux(socket, "list-panes", "-s", "-t", "=" + session, "-F",
+                  "#{pane_id}\t#{pane_pid}\t#{window_linked}\t#{@roost_task_id}\t#{pane_current_command}",
+                  check=False, timeout=INVENTORY_SECONDS)
+    if result.returncode:
+        return None
+    panes = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t", 4)
+        if len(fields) == 5:
+            pane_id, pid, linked, task_id, command = fields
+            panes[pane_id] = dict(pid=int(pid) if pid.isdigit() else None, linked=linked == "1",
+                                  task=task_id, command=command or None)
+    return panes
+
+
+def close_others(task, named):
+    """Close the panes NAMED, which `session_others` said were in TASK's
+    own tmux session beside its agent's, now that the task is finished,
+    as you were asked: those still there, running the process they ran
+    then, as a pane ID tmux started again may name another, in no other
+    task's and in no other session, and nothing else, since what Roost
+    didn't make it closes only once you say so. The session ends with the
+    last of them. Each read again just before it is closed, as you may
+    move or link one into another session meanwhile."""
+    session = task.get("session")
+    if not isinstance(named, list) or not named or not isinstance(session, str):
+        return
+    for other in named:
+        pane_id = other.get("pane") if isinstance(other, dict) else None
+        pane = (session_panes(task["socket"], session) or {}).get(pane_id) if isinstance(pane_id, str) else None
+        if (pane and pane["pid"] is not None and other.get("pid") == pane["pid"] and not pane["linked"]
+                and pane["task"] in ("", task["id"])):
+            tmux(task["socket"], "kill-pane", "-t", pane_id, check=False)
+
+
 def close_panes(task, inventory, check=True):
     """Close TASK's agent's pane, if it owns it, and its shell, where they are
     now: each one's window with it, unless something else is in that window,
@@ -660,9 +763,7 @@ def close_panes(task, inventory, check=True):
     read now says what is there, if tmux answers."""
     current = pane_inventory(task["socket"])
     inventory = inventory if current is None else current
-    ours = {pane_id for pane_id in (task.get("paneId") if owned_pane(task, inventory) else None,
-                                    task.get("shellPaneId"))
-            if pane_id in inventory and inventory[pane_id]["task"] == task["id"]}
+    ours = closing_panes(task, inventory)
     for window in sorted({inventory[pane_id]["window"] for pane_id in ours}):
         beside = {pane_id for pane_id, pane in inventory.items() if pane["window"] == window}
         if beside <= ours:
@@ -825,14 +926,29 @@ def ref_exists(repo, branch):
                                 "refs/heads/" + branch, check=False).returncode == 0
 
 
-def fork_point(worktree, task):
+def caught_up(repo, branch):
+    """Local BRANCH by its full name, or its upstream, as a revision Git
+    reads, when BRANCH is behind that with no commit of its own: as a branch
+    you haven't pulled lately would be, by the remote-tracking branch as it
+    stands, without fetching. BRANCH's full name when it has no upstream,
+    is level with it, or has commits the upstream lacks."""
+    ref, upstream = "refs/heads/" + branch, branch + "@{upstream}"
+    counts = read_git(repo, "rev-list", "--left-right", "--count", ref + "..." + upstream, "--")
+    mine, theirs = (counts.stdout.split() + ["", ""])[:2] if counts.returncode == 0 else ("", "")
+    return upstream if mine == "0" and theirs.isdigit() and int(theirs) > 0 else ref
+
+
+def fork_point(worktree, task, compared=None):
     """Where the task's own work begins. Updating a task merges its
     integration branch in, which moves the merge base forward; before that,
-    or when the integration branch was rewritten, it is the starting commit."""
+    or when the integration branch was rewritten, it is the starting commit.
+    COMPARED is what the task's work is compared with, from `caught_up`,
+    else its integration branch as it is here."""
     base = task["baseCommit"]
     integration = task.get("integrationBranch")
     if integration:
-        merged = git(worktree, "merge-base", "refs/heads/" + integration, "HEAD", check=False).stdout.strip()
+        compared = compared or caught_up(worktree, integration)
+        merged = git(worktree, "merge-base", compared, "HEAD", check=False).stdout.strip()
         if merged and git(worktree, "merge-base", "--is-ancestor", base, merged, check=False).returncode == 0:
             return merged
     return base
@@ -2854,10 +2970,20 @@ def make_task(store, request, create_id):
     # source worktree when explicitly requested, rather than accidentally.
     explicit_base = "HEAD" if source else text(request.get("base"))
     base = explicit_base or current or "HEAD"
+    # An offer starts at the branch its task merges into, which you may
+    # not have pulled lately: then at its upstream, as it stands here.
+    start = explicit_base
+    # Each attempt at it too, which names the task that offered it but
+    # leaves the offer to the first.
+    if ((text(request.get("offer")) or request.get("parent")) and explicit_base
+            and explicit_base.startswith("refs/heads/")):
+        start = caught_up(directory, explicit_base[len("refs/heads/"):])
+        if start != explicit_base:
+            base = git(directory, "rev-parse", "--abbrev-ref", start, check=False).stdout.strip() or base
     # The primary checkout's branch by its full name, which a tag of the
     # same name would otherwise shadow.
     resolved = git(directory if explicit_base else repo, "rev-parse", "--verify", "--quiet",
-                   (explicit_base or ("refs/heads/" + current if current else "HEAD")) + "^{commit}",
+                   (start or ("refs/heads/" + current if current else "HEAD")) + "^{commit}",
                    check=False)
     if resolved.returncode:
         # Git says only "Needed a single revision".
@@ -2952,6 +3078,13 @@ def make_task(store, request, create_id):
     if parent is not None:
         store.path(parent)
         task["parent"] = parent
+        # And its name as it is now, which the task goes on saying it came
+        # from once that one is gone: only a nicety, so a parent that can't
+        # be read leaves it out. A record from before it has only the ID.
+        with contextlib.suppress(RoostError, OSError):
+            name = text(store.read(parent).get("name"))
+            if name:
+                task["parentName"] = name
         if offer:
             task["offer"] = offer
     if source:
@@ -3521,6 +3654,9 @@ def list_tasks(store, request):
                 changed = True
         if changed:
             store.note(task)
+        # Said of each, as Emacs keeps the last that was said, and only by
+        # a listing: a record noted with it would say it in other replies.
+        task["sessionOthers"] = session_others(task, inventory, tasks)
         # Said of each task yet to have its worktree, whether so or not,
         # as Emacs keeps the last that was said.
         if unmade(task):
@@ -3574,7 +3710,7 @@ def first_failure(rollup):
     return min(times, key=parse_time) if times and all(parse_time(t) for t in times) else None
 
 
-PULL_REQUEST_FIELDS = "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName"
+PULL_REQUEST_FIELDS = "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName,mergedAt"
 # Seconds that asking GitHub about every task's pull requests may take.
 PULL_REQUEST_DEADLINE = 20
 # Seconds of that a poll needs left to fetch a pull request's head: one that
@@ -3740,8 +3876,8 @@ def forge_for(repo):
 
 
 class GitHubForge:
-    """GitHub, through gh, which finds the repository from a checkout's
-    remotes, on the hosts you signed in to."""
+    """GitHub, through gh, on the hosts you signed in to. Its repository is
+    origin's, which Roost pushes to, even beside a remote named upstream."""
 
     name = "GitHub"
     # What Roost adds to what it records of a pull request here: nothing,
@@ -3756,14 +3892,14 @@ class GitHubForge:
         """REPO's latest pull requests from BRANCH, as `gh pr list` has them."""
         return json.loads(gh(repo if Path(repo).is_dir() else None,
                              "pr", "list", "--head", branch, "--state", "all", "--limit", "10",
-                             "--json", PULL_REQUEST_FIELDS, timeout=timeout))
+                             "--json", PULL_REQUEST_FIELDS, timeout=timeout, origin=True))
 
     def open_pull_request(self, worktree, branch):
         """BRANCH's open pull request, as a record, or None. Not one from
         someone else's fork, whose branch of that name gh lists too."""
         try:
             existing = json.loads(gh(worktree, "pr", "list", "--head", branch, "--state", "open",
-                                     "--json", "number,url,isCrossRepository,headRepositoryOwner"))
+                                     "--json", "number,url,isCrossRepository,headRepositoryOwner", origin=True))
         except RoostError as error:
             if "none of the git remotes" not in str(error):
                 raise
@@ -3786,7 +3922,7 @@ class GitHubForge:
         argv = ["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body]
         if draft:
             argv.append("--draft")
-        url = gh(worktree, *argv).strip().splitlines()[-1]
+        url = gh(worktree, *argv, origin=True).strip().splitlines()[-1]
         match = re.search(r"/pull/(\d+)", url)
         if not match:
             raise RoostError("Unexpected output from gh pr create: " + url)
@@ -3795,7 +3931,7 @@ class GitHubForge:
     def issues(self, checkout):
         """CHECKOUT's open issues, newest first, as `gh issue list` has them."""
         return json.loads(gh(checkout, "issue", "list", "--state", "open", "--limit", "100",
-                             "--json", "number,title,body,labels,url", timeout=30) or "[]")
+                             "--json", "number,title,body,labels,url", timeout=30, origin=True) or "[]")
 
 
 # A branch's latest merge requests, with what `gh pr list` and
@@ -3804,7 +3940,7 @@ class GitHubForge:
 # how it starts and when its last note came.
 GITLAB_PULL_REQUESTS = """query($path: ID!, $branch: String!) { project(fullPath: $path) {
   mergeRequests(sourceBranches: [$branch], first: 10, sort: CREATED_DESC) { nodes {
-    iid webUrl state draft diffHeadSha targetBranch conflicts detailedMergeStatus
+    iid webUrl state draft diffHeadSha targetBranch mergedAt conflicts detailedMergeStatus
     approvalsLeft approvedBy { nodes { username } }
     reviewers { nodes { username mergeRequestInteraction { reviewState } } }
     headPipeline { status jobs(first: 100, retried: false) { pageInfo { hasNextPage }
@@ -3917,7 +4053,7 @@ class GitLabForge:
                     state=GITLAB_STATES.get(found.get("state")), isDraft=found.get("draft") is True,
                     reviewDecision=review, statusCheckRollup=checks,
                     headRefOid=found.get("diffHeadSha"), baseRefName=found.get("targetBranch"),
-                    reviewState=reviewed, **self.mark)
+                    mergedAt=found.get("mergedAt"), reviewState=reviewed, **self.mark)
 
     @staticmethod
     def check(job):
@@ -4330,6 +4466,16 @@ def check_pull_requests(store, tasks):
                     bases.append(other["baseRefName"])
             if bases:
                 record["mergedBases"] = bases
+            # When the latest of them merged, for Emacs to count the agent's
+            # reply before it as seen: you acted on it.
+            # The one recorded too, while its own head has the tip, as a later
+            # lookup can list it no more; not one that merged only before it.
+            times = [(other["mergedAt"], other["headRefOid"]) for other in merged
+                     if parse_time(other.get("mergedAt"))]
+            if parse_time(recorded.get("mergedAt")) and has_tip(task, recorded.get("mergedAtHead"), tip):
+                times.append((recorded["mergedAt"], recorded["mergedAtHead"]))
+            if times:
+                record["mergedAt"], record["mergedAtHead"] = max(times, key=lambda each: parse_time(each[0]))
         try:
             with store.locked():
                 current = store.read(task["id"])
@@ -4538,10 +4684,14 @@ def merge_conflicts(task, tip, integration):
     return [] if result.returncode == 0 else None
 
 
+# A remote's section of a repository's config, by the name it gives it.
+REMOTE_SECTION = re.compile(r'^\s*\[remote\s+"((?:[^"\\]|\\.)+)"\s*\]', re.MULTILINE)
+
+
 def git_stamp(task):
     """When the task's Git state last moved, from file times alone: commits,
     staging, resets and checkouts in its worktree, and moves of its
-    integration branch. Cheap enough for every poll, unlike the statistics,
+    integration branch and of a remote's branch of that name. Cheap enough for every poll, unlike the statistics,
     so a commit made outside the agent still gets measured. Edits not yet
     staged leave it alone."""
     worktree = Path(task["worktree"])
@@ -4558,6 +4708,19 @@ def git_stamp(task):
     paths = [gitdir / "index", gitdir / "logs" / "HEAD"]
     if task.get("integrationBranch"):
         paths.append(common / "logs" / "refs" / "heads" / task["integrationBranch"])
+        # And its upstream, which the task's work is compared with when
+        # that branch lags it (`caught_up`): a remote's branch of the same
+        # name, its reflog as a fetch or push from any worktree moves it,
+        # its file, and packed refs where a reflog isn't kept. Remotes by
+        # the names the repository's config gives them, `team/origin` too.
+        try:
+            remotes = REMOTE_SECTION.findall((common / "config").read_text(errors="replace"))
+        except OSError:
+            remotes = []
+        for remote in sorted(set(remotes)):
+            paths += [common / "logs" / "refs" / "remotes" / remote / task["integrationBranch"],
+                      common / "refs" / "remotes" / remote / task["integrationBranch"]]
+        paths.append(common / "packed-refs")
     times = []
     for path in paths:
         try:
@@ -4790,7 +4953,11 @@ def add_git_stats(tasks):
         task["worktreeHead"] = None
         if task["worktreeBranch"]:
             task["worktreeHead"] = read_git(worktree, "rev-parse", "--verify", "--quiet", "HEAD").stdout.strip() or None
-        base = fork_point(worktree, task)
+        integration = task.get("integrationBranch")
+        # A branch you haven't pulled lately would count work already
+        # upstream as the task's own.
+        compared = caught_up(worktree, integration) if integration else None
+        base = fork_point(worktree, task, compared)
         task["sinceLooked"] = since_looked(task, worktree, base)
         stats = read_git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", base)
         # Untracked files too, as retiring counts them, whatever
@@ -4806,12 +4973,11 @@ def add_git_stats(tasks):
                                            .stdout.split("\0") if path])
                            if read_git(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
                            else None)
-        integration = task.get("integrationBranch")
         if integration:
             # Ahead counts the task's own commits, not merges from updates.
+            # Behind is of the branch an update merges in.
             behind = read_git(worktree, "rev-list", "--count", "HEAD..refs/heads/" + integration, "--")
-            ahead = read_git(worktree, "rev-list", "--count", "--no-merges",
-                             "refs/heads/" + integration + "..HEAD", "--")
+            ahead = read_git(worktree, "rev-list", "--count", "--no-merges", compared + "..HEAD", "--")
             if behind.returncode == 0 and ahead.returncode == 0:
                 task["behind"], task["ahead"] = int(behind.stdout), int(ahead.stdout)
         # GitHub says whether an open pull request conflicts, and work
@@ -5715,6 +5881,14 @@ MCP_CONVERSATION_INSTRUCTIONS = (
 SHOWN_MOST = 6
 SHOWN_TOGETHER = 16 * 1024 * 1024
 
+# The most offers a task keeps waiting for you at once, and the longest
+# title one can have: it names the task and its row in the sidebar, where
+# a sentence is cut short. Records from older helpers may hold longer.
+OFFER_LIMIT = 3
+# A conversation plans: a piece of work split into tasks is more than three.
+CONVERSATION_OFFER_LIMIT = 8
+TITLE_LIMIT = 32
+
 MCP_TOOLS = {
     "list_projects": dict(
         description=(
@@ -5731,7 +5905,9 @@ MCP_TOOLS = {
             "agent sees only the brief, not this conversation: say what to do, where, what you found, "
             "and what done looks like."),
         inputSchema=dict(type="object", required=["title", "brief"], properties=dict(
-            title=dict(type="string", description="A short name for the task, a few words"),
+            title=dict(type="string", maxLength=TITLE_LIMIT, description=(
+                "A short name for the task, a few words, at most %d characters: it names the task's "
+                "row in the user's sidebar" % TITLE_LIMIT)),
             brief=dict(type="string", description="Everything the new task's agent needs to start"),
             project=dict(type="string", description=(
                 "The folder of the project the task is for, when it isn't this task's own: a Git "
@@ -5799,13 +5975,6 @@ PAGE_LIMIT = 512 * 1024
 # reply, and the kinds, each by the bytes a file of it starts with.
 SHOWN_LIMIT = 8 * 1024 * 1024
 IMAGE_STARTS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
-# The most offers a task keeps waiting for you at once, and the longest
-# title one can have: it names a task, and tmux takes no command as long
-# as one that names thousands of characters.
-OFFER_LIMIT = 3
-# A conversation plans: a piece of work split into tasks is more than three.
-CONVERSATION_OFFER_LIMIT = 8
-TITLE_LIMIT = 1000
 # Format characters that real writing has: the soft hyphen, the joiners,
 # and the signs that draw before a number in Arabic and Syriac.
 WRITTEN_FORMATS = ("­‌‍؀؁؂؃؄؅۝܏࢐࢑࣢"
@@ -6083,7 +6252,8 @@ def propose_task(store, task_id, title, brief, project=None):
     if title.endswith(";"):
         raise RoostError("The title ends with ;, which tmux takes for the end of a command; leave it off")
     if len(title) > TITLE_LIMIT:
-        raise RoostError("The title is %d characters; give it at most %d" % (len(title), TITLE_LIMIT))
+        raise RoostError("The title is %d characters; shorten it to a few words, at most %d characters, "
+                         "and offer it again: the brief holds the rest" % (len(title), TITLE_LIMIT))
     # You read both before anything starts, and a character that doesn't
     # show would hide what the new task's agent gets. A name has no line
     # breaks or tabs: `task_name' refused them.
@@ -7812,6 +7982,141 @@ def merged_pull_request_head(task):
     return tip, still_open, merged["headRefOid"] if merged else recorded.get("mergedHead") or recorded.get("head")
 
 
+def merged_branch_head(task, branch):
+    """The head of the pull request that merged all of BRANCH, a branch
+    TASK's worktree went to, as after its agent made one there and opened a
+    pull request from it, or None: as its forge says now, of the pull
+    requests `check_pull_requests` shows as `worktreePr`: one whose head is
+    a commit here, on BRANCH. Slow: call it without the registry lock and
+    pass the answer to `discard`."""
+    # Or, deleted by a request cut short, where its remote-tracking branch
+    # is, which that request had yet to drop.
+    tip = branch_tip(task, branch) or followed_tip(task["repo"], *followed(task["repo"], branch))
+    if not tip or branch == task["branch"] or not pushed(task, branch):
+        return None
+    prs = task_pull_requests(task, tip, branch=branch)
+    merged = next((pr for pr in prs or [] if merged_tip(task, pr, tip)), None)
+    return merged["headRefOid"] if merged else None
+
+
+def require_branch_may_go(store, task, branch, head, seen):
+    """Refuse to discard TASK when you said to delete BRANCH too, the branch
+    its worktree went to, and that would lose what is on no forge: unless
+    HEAD, the head of a pull request its forge says merged all of BRANCH
+    (`merged_branch_head`), has all of it, and it is where it was when you
+    were asked, SEEN. Never the task's own branch, which goes anyway, nor a
+    branch another task has or merges into, nor one checked out anywhere
+    but the task's worktree. A BRANCH already gone, as after a request cut
+    short, passes: there is nothing left to delete."""
+    repo = task["repo"]
+    refusal = "%r is not a branch Roost can delete with the task" % branch
+    if branch.startswith("-") or branch == task["branch"]:
+        raise RoostError(refusal)
+    tip = branch_tip(task, branch)
+    if not tip:
+        return
+    if git(repo, "check-ref-format", "--branch", branch, check=False).returncode:
+        raise RoostError(refusal)
+    if any(other.get("repo") == repo and branch in (other.get("branch"), other.get("integrationBranch"))
+           for other in store.all()):
+        raise RoostError("%s is a branch a task works on or merges into, so Roost won't delete it; "
+                         "nothing was discarded" % branch)
+    moved = "%s has moved since you were asked; nothing was discarded, so look at it again" % branch
+    if tip != seen:
+        raise RoostError(moved)
+    if not head:
+        raise RoostError("Its forge doesn't say now that a pull request merged all of %s; nothing was discarded"
+                         % branch)
+    if not has_tip(task, head, tip):
+        raise RoostError(moved)
+    worktree = os.path.realpath(task["worktree"])
+    holders = [path for path, ref, _ in worktree_entries(repo)
+               if ref == "refs/heads/" + branch and os.path.realpath(path) != worktree]
+    if holders:
+        raise RoostError("%s is checked out in %s; nothing was discarded" % (branch, shown(holders[0])))
+
+
+def delete_merged_branch(store, task, branch, head):
+    """Delete BRANCH, which `require_branch_may_go` let go with TASK, if it
+    still has nothing HEAD, the head that merged, lacks, no other task works
+    on it or merges into it, as one retargeted while the registry lock was
+    let go may, and no worktree has it checked out: with the config Git
+    keeps of it, as `git branch -D` would. What stays and why, for `leftBehind`, or None; and, once it is
+    deleted, the remote and the branch there that it followed, for
+    `drop_gone_tracking`."""
+    repo = task["repo"]
+    remote, merge = followed(repo, branch)
+    # Its remote-tracking branch as the remote's refspec names it.
+    upstream = read_git(repo, "rev-parse", "--symbolic-full-name", "refs/heads/%s@{upstream}" % branch).stdout.strip()
+    ref = upstream if upstream.startswith("refs/remotes/") else tracking_ref(repo, remote, merge)
+    tip = branch_tip(task, branch)
+    if not tip:
+        # Gone already, as after a request cut short here: what Git kept of
+        # it goes as it would have.
+        git(repo, "config", "--remove-section", "branch." + branch, check=False)
+        return None, (remote, merge, ref)
+    moved = "branch %s, which has moved since its pull request merged" % branch
+    if not has_tip(task, head, tip):
+        return moved, None
+    if any(other["id"] != task["id"] and other.get("repo") == repo
+           and branch in (other.get("branch"), other.get("integrationBranch")) for other in store.all()):
+        return "branch %s, which a task now works on or merges into" % branch, None
+    if any(ref == "refs/heads/" + branch for _, ref, _ in worktree_entries(repo)):
+        return "branch %s, which is checked out in another worktree" % branch, None
+    # Only from where it was checked.
+    deleted = git(repo, "update-ref", "-d", "refs/heads/" + branch, tip, check=False)
+    if deleted.returncode:
+        if branch_tip(task, branch) != tip:
+            return moved, None
+        return "branch %s, which Git didn't delete: %s" % (branch, deleted.stderr.strip() or "it failed"), None
+    git(repo, "config", "--remove-section", "branch." + branch, check=False)
+    return None, (remote, merge, ref)
+
+
+def followed(repo, branch):
+    """The remote BRANCH follows, and the branch there, as Git keeps them
+    for it, else origin's of its name."""
+    return (read_git(repo, "config", "--get", "branch.%s.remote" % branch).stdout.strip() or "origin",
+            read_git(repo, "config", "--get", "branch.%s.merge" % branch).stdout.strip() or "refs/heads/" + branch)
+
+
+def tracking_ref(repo, remote, merge):
+    """The remote-tracking branch of MERGE, a branch on REMOTE, or None for
+    one Roost won't name."""
+    if remote.startswith("-") or remote == "." or not merge.startswith("refs/heads/"):
+        return None
+    if not read_git(repo, "config", "--get", "remote.%s.url" % remote).stdout.strip():
+        return None
+    return "refs/remotes/%s/%s" % (remote, merge[len("refs/heads/"):])
+
+
+def followed_tip(repo, remote, merge, ref=None):
+    """Where REF, or else the remote-tracking branch of MERGE on REMOTE, is,
+    or None."""
+    ref = ref or tracking_ref(repo, remote, merge)
+    tracked = read_git(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}") if ref else None
+    return tracked.stdout.strip() if tracked and tracked.returncode == 0 else None
+
+
+def drop_gone_tracking(repo, remote, merge, ref, head):
+    """Delete REF, the remote-tracking branch of MERGE, the branch on REMOTE
+    that a branch Roost deleted followed, when REMOTE has it no more, as after its
+    forge deleted it on merging, and it holds nothing HEAD, the head that
+    merged, lacks: as `git fetch --prune` would, for that one branch. Never
+    the branch on the remote. Best effort, and without the registry lock,
+    as it asks the remote."""
+    if not (ref and ref.startswith("refs/remotes/") and tracking_ref(repo, remote, merge)):
+        return
+    commit = followed_tip(repo, remote, merge, ref)
+    if not (commit and (commit == head or (commit_id(head) and is_ancestor(repo, commit, head)))):
+        return
+    with contextlib.suppress(OSError, RoostError):
+        # 2: the remote has no such branch.
+        if remote_git(repo, "ls-remote", "--exit-code", remote, merge, check=False,
+                      timeout=PULL_REQUEST_DEADLINE).returncode == 2:
+            git(repo, "update-ref", "-d", ref, commit, check=False)
+
+
 def branches_going(store, task):
     """The branches of the other tasks in TASK's repository whose worktrees
     Roost is removing, or was when it stopped: what finishes such a task
@@ -8658,7 +8963,8 @@ def discard_losses(task, branch_exists, worktree, worktree_exists, work, going=(
         unreadSubmodules=sum(entry["commits"] is None for entry in submodules))
 
 
-def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, offers=None):
+def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, offers=None, other=None,
+            other_head=None, other_seen=None, keep=False):
     """Delete a task's worktree, branch, window and record, whatever they
     hold. With DRY_RUN, only say what would be lost, as `discard_losses`
     counts it. Otherwise EXPECT is the branch's commit when you were told,
@@ -8670,7 +8976,12 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
     whose agent has offered a task since, which OFFERS, the IDs of the
     offers the question named, lacks (`require_offers_named`).
     TEARDOWN, the project's teardown command, runs in the worktree before it
-    is removed."""
+    is removed. OTHER is a branch its worktree went to that you said to
+    delete too, as its pull request merged all of it: at OTHER_HEAD, as its
+    forge says now, and at OTHER_SEEN when you were asked. It goes only
+    while it has nothing that head lacks (`require_branch_may_go`, and
+    `delete_merged_branch` once more at the end); the remote's branch never.
+    KEEP says you said no to that."""
     began = time.monotonic()
     repo = task["repo"]
     branch = task["branch"]
@@ -8705,6 +9016,29 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
                                 "its agent is at work, so stop it (K), then " if task["status"] in ACTIVE else ""))
     more_than_told(False)
     require_offers_named(task, offers, "discarding")
+    # Your yes, kept in the record for a request that doesn't say, as a
+    # retry from Emacs once the worktree has gone, when it no longer sees
+    # the branch to ask about: checked again, and forgotten, the branch
+    # kept, where it no longer holds. KEEP, your no, forgets it too.
+    recorded = task.get("deletingBranch") if isinstance(task.get("deletingBranch"), dict) else {}
+    forgotten = None
+    if other:
+        require_branch_may_go(store, task, other, other_head, other_seen)
+        task["deletingBranch"] = dict(branch=other, head=other_head, seen=other_seen)
+        store.save(task)
+    elif keep or not text(recorded.get("branch")):
+        if task.pop("deletingBranch", None) is not None:
+            store.save(task)
+    else:
+        other, other_head, other_seen = (text(recorded.get("branch")), text(recorded.get("head")),
+                                         text(recorded.get("seen")))
+        try:
+            require_branch_may_go(store, task, other, other_head, other_seen)
+        except RoostError:
+            forgotten = "branch %s, kept, as it changed since you said to delete it" % other
+            other = None
+            task.pop("deletingBranch")
+            store.save(task)
     store.note_time(task, "checks", time.monotonic() - began)
     with store.timed(task, "stop"):
         stop(store, task)
@@ -8722,13 +9056,18 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
             if not worktree_exists:
                 unregister_gone(repo, worktree)
             delete_branch(repo, branch, commit)
-    left = agent_left(task)
+    # Checked again, as the registry lock was let go for the teardown command.
+    stays, tracked = delete_merged_branch(store, task, other, other_head) if other else (None, None)
+    left = agent_left(task) + [said for said in (stays, forgotten) if said]
     # What a retire refused after it kept them had kept: you chose to lose it.
     with kept_locked(store):
         drop_kept(store, task["id"])
     note_finished(store, task, "discarded")
     store.remove(task["id"])
     task.update(status="discarded", updatedAt=now(), live=False, leftBehind=left)
+    task.pop("deletingBranch", None)
+    if tracked:
+        task["dropTracking"] = [*tracked, other_head]
     return task
 
 
@@ -11287,7 +11626,7 @@ def require_not_removing(store, task, action):
 
 # Kept in task records for the helper's own use, and not sent to Emacs.
 PRIVATE = ("lastReply", "transcript", "requestFrom", "requestCall", "requestQuestion", "activityFrom", "hookAt",
-           "panePid", "endedRun", "integrating")
+           "panePid", "endedRun", "integrating", "deletingBranch")
 
 
 def outgoing(result):
@@ -11337,7 +11676,11 @@ TASK_ACTIONS = {
                                                     request.get("dryRun") is True,
                                                     text(request.get("teardown")),
                                                     request.get("told"),
-                                                    request.get("offers")),
+                                                    request.get("offers"),
+                                                    text(request.get("deleteBranch")),
+                                                    text(request.get("branchMergedHead")),
+                                                    text(request.get("deleteBranchAt")),
+                                                    request.get("deleteBranch") is False),
     "update": lambda store, task, request: update(store, task),
     "take-offer": lambda store, task, request: take_offer(store, task, text(request.get("offer"))),
     "shown": lambda store, task, request: fetch_shown(store, task),
@@ -11449,6 +11792,21 @@ def answer(request):
             with store.timed(task, "forge"):
                 merged_head, still_open, remote_head = merged_pull_request_head(task)
             request = dict(request, mergedHead=merged_head, stillOpen=still_open)
+        if action == "discard":
+            # Likewise for the branch its worktree went to, which you said to
+            # delete too: only what its forge says now counts.
+            other = None if request.get("dryRun") is True else text(request.get("deleteBranch"))
+            merged_head = None
+            if other:
+                with store.locked():
+                    task = store.read_to_act_on(request["id"])
+                    # As below, before the wait on the forge.
+                    if task["status"] == "retired":
+                        raise RoostError("Task is retired")
+                    require_not_removing(store, task, action)
+                with store.timed(task, "forge"):
+                    merged_head = merged_branch_head(task, other)
+            request = dict(request, branchMergedHead=merged_head)
         with store.locked():
             if action == "list":
                 result = list_tasks(store, request)
@@ -11458,6 +11816,9 @@ def answer(request):
                     raise RoostError("Task is retired")
                 require_not_removing(store, task, action)
                 result = TASK_ACTIONS[action](store, task, request)
+                # Once it is finished, and not before, as one refused goes on.
+                if action in FINISHING and not request.get("dryRun"):
+                    close_others(task, request.get("closeOthers"))
             else:
                 raise RoostError("Unknown action: " + str(action))
         if action == "list":
@@ -11490,6 +11851,8 @@ def answer(request):
                         task["landed"] = False
         elif action in ("retire", "merge") and result.pop("remoteCleanup", None):
             delete_remote_branch(result["repo"], result["branch"], remote_head)
+        elif action == "discard" and isinstance(result, dict) and result.get("dropTracking"):
+            drop_gone_tracking(result["repo"], *result.pop("dropTracking"))
         # Asked again, it went long since: you haven't looked at what came after.
         elif prepared and not result.get("alreadySent"):
             with contextlib.suppress(RoostError, OSError):

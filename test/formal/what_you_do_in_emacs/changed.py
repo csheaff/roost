@@ -19,7 +19,7 @@ COVERED = {
         "roost-compose-submit", "roost--compose-what", "roost--compose-words",
         "roost--compose-made", "roost--compose-listed", "roost--task-made",
         "roost--create-task", "roost--compose-agents", "roost--attempt-field",
-        "roost--compose-continues", "roost--compose-offer",
+        "roost--compose-continues", "roost--compose", "roost--compose-offer",
         "roost--compose-looked-p", "roost--compose-offer-waiting",
         "roost--when-out-of-minibuffer", "roost--close-buffer",
         "roost--quit-questions-left-open", "roost--quit-questions-here",

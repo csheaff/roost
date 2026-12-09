@@ -912,9 +912,9 @@ def next_waiting(qa, repo):
             qa.wait("the narrow sidebar", lambda s: qa.window(s, "roost-sidebar-list-mode")["total"] == 18)
             qa.step("A narrow sidebar", expect=[
                 ("the one asking keeps its name, and has a ?",
-                 lambda s: re.fullmatch(re.escape(asking[:12]) + r".* \?", sidebar_row(qa, s, asking))),
+                 lambda s: cut_name(asking, sidebar_row(qa, s, asking), r" \?")),
                 ("the one that finished has a disc",
-                 lambda s: re.fullmatch(re.escape(streaming[:12]) + r".* ●", sidebar_row(qa, s, streaming)))])
+                 lambda s: cut_name(streaming, sidebar_row(qa, s, streaming), r" ●"))])
         finally:
             qa.emacs.eval(widen % (default, default))
         qa.wait("the sidebar as it was", lambda s: qa.window(s, "roost-sidebar-list-mode")["total"] == default)
@@ -1586,8 +1586,8 @@ def draft_fields(qa, repo):
         qa.keys("C-c r x")
         qa.wait("the question", lambda s: "Discard it?" in (s["prompt"] or ""))
         qa.type("y")
-        qa.wait("its name", lambda s: "Type its name" in (s["prompt"] or ""))
-        qa.type(name + "\r")
+        qa.wait("the word to type", lambda s: "Type discard" in (s["prompt"] or ""))
+        qa.type("discard\r")
         qa.wait("the task to go", lambda s: qa.task(s, name) is None, timeout=30)
     finally:
         qa.emacs.eval("(setq roost-agent-commands (cdr qa-agents))")
@@ -2262,10 +2262,11 @@ def retire(qa, repo):
     qa.keys("C-c r x")
     qa.wait("the question", lambda s: s["prompt"])
     qa.type("y")
-    qa.wait("the name to type", lambda s: s["prompt"] and dirty in s["prompt"])
-    qa.step("Discarding asks for its name", expect=[
-        ("the prompt names it", lambda s: dirty in (s["prompt"] or ""))])
-    qa.type(dirty + "\r")
+    qa.wait("the word to type", lambda s: s["prompt"] and dirty in s["prompt"])
+    qa.step("Discarding asks for the word discard", expect=[
+        ("the prompt names it", lambda s: dirty in (s["prompt"] or "")),
+        ("and asks for discard", lambda s: "Type discard" in (s["prompt"] or ""))])
+    qa.type("discard\r")
     qa.wait("the task to go", lambda s: qa.task(s, dirty) is None, timeout=30)
     qa.step("Discarded", expect=[
         ("its branch is gone", lambda s: not qa.git(repo, "branch", "--list", "roost/" + dirty + "*"))])
@@ -2284,11 +2285,12 @@ def retire(qa, repo):
         ("its branch is gone", lambda s: not qa.git(repo, "branch", "--list", "roost/" + named + "*"))])
 
 
-@journey("Discard a task, typing its name")
+@journey("Discard a task, typing discard")
 def discard(qa, repo):
     """M-x roost-discard says what discarding a task would lose: its commits
     no other branch has, its files not committed, and its agent, stopped.  A
-    name typed wrong keeps it, and its name discards it, worktree, branch
+    task's name typed instead keeps it, and discard, as dictation gives it,
+    discards it, worktree, branch
     and all.  From its row's menu, a task with nothing to lose goes once a
     dialog asks."""
     name = new_task(qa, "ask printf 'kept\\n' > KEPT.md && git add KEPT.md && git commit -qm 'Keep a file'"
@@ -2299,23 +2301,23 @@ def discard(qa, repo):
     worktree = task_worktree(qa, name)
     branch = qa.git(repo, "branch", "--list", "--format=%(refname:short)", "roost/%s-*" % name)
     asks = "Discarding %s loses 1 commit no other branch has and 1 uncommitted file, and stops its agent.  " % name
-    for typed in ("not-" + name, name):
+    for typed in (name, "Discard."):
         qa.keys("M-x")
         qa.wait("the question", lambda s: s["prompt"])
         qa.type("roost-discard\r")
-        qa.wait("what it would lose", lambda s: "Type its name" in (s["prompt"] or ""))
-        if typed != name:
+        qa.wait("what it would lose", lambda s: "Type discard" in (s["prompt"] or ""))
+        if typed == name:
             qa.step("Discarding says what it would lose", expect=[
                 ("its commit, its file not committed, and its agent",
-                 lambda s: s["prompt"] == asks + "Type its name to discard it: ")])
+                 lambda s: s["prompt"] == asks + "Type discard to discard it: ")])
         qa.type(typed + "\r")
-        if typed != name:
-            qa.step("A name typed wrong keeps it", expect=[
+        if typed == name:
+            qa.step("Its name typed instead keeps it", expect=[
                 ("the echo area says so", lambda s: s["echo"] == "%s was not discarded" % name),
                 ("the task is still there", lambda s: qa.task(s, name)),
                 ("and its worktree", lambda s: Path(worktree).is_dir())])
     qa.wait("the task to go", lambda s: qa.task(s, name) is None, timeout=30)
-    qa.step("Its name discards it", expect=[
+    qa.step("Discard discards it", expect=[
         ("the echo area says so", lambda s: s["echo"] == "Discarded " + name),
         ("its worktree is gone", lambda s: not Path(worktree).exists()),
         ("its branch too", lambda s: branch and not qa.git(repo, "branch", "--list", branch)),
@@ -2756,11 +2758,11 @@ def leave_note_box(qa, tasks):
 
 
 def leave_discard_question(qa, tasks):
-    # Its file not committed: discarding it asks for its name.
+    # Its file not committed: discarding it asks you to type discard.
     qa.keys("M-x")
     qa.wait("the question", lambda s: s["prompt"])
     qa.type("roost-discard\r")
-    qa.wait("its name", lambda s: "Type its name" in (s["prompt"] or ""))
+    qa.wait("the word to type", lambda s: "Type discard" in (s["prompt"] or ""))
     qa.leave_question()
 
 
@@ -3836,7 +3838,8 @@ def switched_branch(qa, repo):
     and pushed, says which branch the work is on, and shows the pull
     request from that branch, its checks and its status, though P and m
     act on the task's branch. x offers to discard the task, keeping that
-    branch, rather than to merge it with m, which refuses."""
+    branch, rather than to merge it with m, which refuses; once its pull
+    request merged, x asks first whether to delete that branch too."""
     origin(qa, repo)
     # Its own names: a journey taken again in the same repository.
     feat = "feat-" + uuid.uuid4().hex[:4]
@@ -3885,13 +3888,19 @@ def switched_branch(qa, repo):
     qa.keys("C-c r g")
     qa.wait("its merge", lambda s: "is merged" in panel_text(qa, s))
     qa.step("Its branch's pull request merged", expect=[
-        ("the panel says x discards the task, keeping that branch",
-         lambda s: "#23 from %s is merged: x discards the task, keeping %s\n" % (feat, feat) in panel_text(qa, s)),
+        ("the panel says x discards the task, and asks about that branch",
+         lambda s: ("#23 from %s is merged: x discards the task, and asks whether to delete %s too\n"
+                    % (feat, feat)) in panel_text(qa, s)),
         ("not m or P", lambda s: "to merge its work" not in panel_text(qa, s)),
         ("its row doesn't say merged, as the task's branch isn't",
          lambda s: not sidebar_row(qa, s, name).endswith("merged"))])
     qa.keys("C-c r x")
     qa.wait("the question", lambda s: s["prompt"])
+    qa.step("Retiring asks whether to delete the merged branch", expect=[
+        ("it names the branch and its pull request",
+         lambda s: ("Delete %s too?  Its pull request #23 merged all of it" % feat) in (s["prompt"] or ""))])
+    qa.type("n")
+    qa.wait("the next question", lambda s: "Discard the task" in (s["prompt"] or ""))
     qa.step("Retiring offers to discard it", expect=[
         ("it names the branch, and that discarding keeps it",
          lambda s: re.search(r"worktree is on %s, not its branch roost/.*Discard the task, keeping %s\?" % (feat, feat),
@@ -3919,7 +3928,7 @@ def merged(qa, repo):
     qa.status(name, "merged")
     qa.step("Merged", expect=[
         ("its row in the sidebar says so",
-         lambda s: [line for line in sidebar_rows(s).splitlines() if line.rstrip().endswith(" merged")]),
+         lambda s: sidebar_row(qa, s, name).endswith(" merged")),
         ("the panel says x retires it", lambda s: "Its work is merged; x retires it" in panel_text(qa, s)),
         ("and not to bring it up to date with main, which merged it",
          lambda s: "has moved on" not in panel_text(qa, s))])
@@ -3976,9 +3985,25 @@ def sidebar_rows(screen):
 
 def sidebar_row(qa, screen, name):
     """NAME's row in the sidebar, as drawn, or "". The name may be cut
-    short there, to leave room for its status."""
-    return next((line.strip() for line in sidebar_rows(screen).splitlines()
-                 if line.strip().startswith(name[:12])), "")
+    short there, with a …, to leave room for its status: of the rows
+    whose name NAME starts with, the one that shows most of it. Without
+    the button that ends it, ⋯ or …, which a space sets apart from a
+    name cut short."""
+    best, shown = "", 0
+    for line in sidebar_rows(screen).splitlines():
+        row = re.sub(r"\s+(?:⋯+|…)$", "", line.strip())
+        if row.startswith(name):
+            return row
+        cut = re.match(r"(.+?)…", row)
+        if cut and name.startswith(cut.group(1)) and len(cut.group(1)) > shown:
+            best, shown = row, len(cut.group(1))
+    return best
+
+
+def cut_name(name, row, end):
+    """Whether ROW is NAME, cut short or not, then END, a regexp."""
+    match = re.fullmatch(r"(.+?)…?" + end, row)
+    return bool(match and name.startswith(match.group(1)))
 
 
 def origin(qa, repo):
@@ -4513,7 +4538,7 @@ def crashed(qa, repo):
 def read_conversation(qa, repo):
     """A task's conversation, read as a page in place of its terminal: a
     click on Read in its panel sets it, at the newest turn, where Read then
-    reads Terminal, and a click on that takes you back; so does q. In a web
+    reads Back, and a click on that takes you back; so does q. In a web
     view where this Emacs has one, else as Emacs's own HTML renderer sets it."""
     task = new_task(qa, "read the ledger report")
     qa.status(task, "ready", "idle")
@@ -4528,14 +4553,14 @@ def read_conversation(qa, repo):
         ("no terminal of the task shows", lambda s: not terminals(s)),
         ("it is the window you are in", lambda s: reading(s)["selected"]),
         ("the panel still shows beside it", lambda s: qa.window(s, "roost-task-info-mode")),
-        ("the panel offers the way back", lambda s: "V Terminal" in qa.window(s, "roost-task-info-mode")["text"]),
+        ("the panel offers the way back", lambda s: "V Back" in qa.window(s, "roost-task-info-mode")["text"]),
         ("what you sent reads in it" if not web else "a web view draws it",
          lambda s: ("read the ledger report" in reading(s)["text"]) if not web
          else qa.emacs.eval("(with-current-buffer %s (and (roost--page-view) t))" % lisp(name)) == "t")])
-    if qa.emacs.eval("(qa-click-text \"V Terminal\" \"roost-task-info-mode\")") != "t":
-        raise Stuck("No V Terminal in the panel to click")
+    if qa.emacs.eval("(qa-click-text \"V Back\" \"roost-task-info-mode\")") != "t":
+        raise Stuck("No V Back in the panel to click")
     qa.wait("the terminal again", lambda s: terminals(s) and not reading(s))
-    qa.step("A click on Terminal brings the agent's terminal back", expect=[
+    qa.step("A click on Back brings the agent's terminal back", expect=[
         ("the terminal is where the page was", lambda s: terminals(s)),
         ("the panel offers to read it again", lambda s: "V Read" in qa.window(s, "roost-task-info-mode")["text"])])
     qa.emacs.eval("(qa-click-text \"V Read\" \"roost-task-info-mode\")")

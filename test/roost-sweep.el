@@ -118,6 +118,9 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (diff . "1 file +12 −3") (ahead . 2) (files . ,(roost-sweep--files '("report.py" . committed))))
     ("seen" (status . "ready") (live . t) (lastMessage . "Done.") (seen . "2026-10-03T20:00:00+00:00")
      (diff . "") (ahead . 0))
+    ;; Finishing it asks whether to close the window you opened beside it.
+    ("with a window of yours in its session" (status . "ready") (live . t) (diff . "") (ahead . 0)
+     (sessionOthers ((pane . "%9") (window . 1) (command . "bash"))))
     ;; In no project of yours: in the helper's own repository.
     ("conversation" (status . "ready") (live . t) (conversation . t)
      (repo . "/home/user/.local/share/roost/conversations") (integrationBranch . "main")
@@ -193,6 +196,11 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
     ("merged, seen" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 2) (landed . t) (dirty)
      (diff . "1 file +12 −3") (files . ,(roost-sweep--files '("report.py" . committed)))
      (pr (number . 14) (url . "https://github.com/o/r/pull/14") (state . "MERGED")))
+    ;; Merged from another conversation after its agent's last reply, unopened here.
+    ("merged after its reply" (status . "ready") (live . t) (ahead . 2) (landed . t) (dirty)
+     (updatedAt . "2026-10-03T20:00:00+00:00")
+     (pr (number . 17) (url . "https://github.com/o/r/pull/17") (state . "MERGED")
+         (mergedAt . "2026-10-03T20:05:00Z")))
     ("commits since a merge" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 3)
      (landed) (dirty) (pr (number . 15) (url . "https://github.com/o/r/pull/15")) (prStatus (state . "MERGED")))
     ("merged, stopped" (status . "stopped") (live) (seen . "2026-10-03T20:00:00+00:00") (ahead . 0) (landed . t)
@@ -278,7 +286,11 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (shown (id . "1b2c3d4e") (name . "what changed") (kind . "html") (at . "2026-10-03T19:58:00+00:00")))
     ;; Offered by the agent of the state named, and started by you.
     ("started from another task" (status . "running") (live . t) (parentState . "offers a task"))
-    ("started from a task since retired" (status . "ready") (live . t) (parent . "ffffffffffffffff"))
+    ("started from a task since retired" (status . "ready") (live . t) (parent . "ffffffffffffffff")
+     (parentName . "Write the parser"))
+    ;; Offered for another repository, which lists it at the top of its own.
+    ("started for another project" (status . "running") (live . t) (parentState . "offers a task")
+     (repo . "/home/user/parser"))
     ;; Two of the three tasks a draft made from one prompt: both change
     ;; ledger.py, and each a file the other leaves alone.  The third is finished.
     ("first attempt" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 1)
@@ -1062,6 +1074,82 @@ From the window it is in, or the one beside it, as from a terminal."
                     problems))))))
     (nreverse problems)))
 
+(defun roost-sweep--check-hover (view state width)
+  "Problems hovering over STATE's row in VIEW at WIDTH, a sidebar.
+Each row but the current task's shows its button while the mouse is
+over it: over its status, in the window under the mouse alone, keeping
+the row's width; its click shows that task's actions; a redraw keeps
+it; and it goes once the mouse leaves the window."
+  (let (problems)
+    (dolist (layout '(selected both))
+      (roost-sweep--world
+        (save-window-excursion
+          (let* ((buffer (roost-sweep--draw view state width layout))
+                 (row (roost-sweep--row state))
+                 (help (and row (get-text-property row 'help-echo)))
+                 (windows (get-buffer-window-list buffer))
+                 (window (car windows))
+                 (place (roost-sweep--layout layout))
+                 (shown (lambda ()
+                          (let* ((row (roost-sweep--row state))
+                                 (end (save-excursion (goto-char row) (line-end-position)))
+                                 (overlay (seq-find (lambda (o) (overlay-get o 'display)) (overlays-in row end))))
+                            (and overlay
+                                 (cons overlay (concat (buffer-substring-no-properties row (overlay-start overlay))
+                                                       (overlay-get overlay 'display)
+                                                       (overlay-get overlay 'after-string))))))))
+            (unwind-protect
+                (if (not (and row (get-text-property row 'roost-row-hover) (functionp help)))
+                    ;; Nothing to hover is right only on the current task's row.
+                    (when (and row (not (roost--current-task-p
+                                         (gethash (roost-sweep--key state) roost--tasks))))
+                      (push (format "its row, shown %s, has no button for the mouse" place) problems))
+                  (let ((width (save-excursion (goto-char row)
+                                               (string-width (buffer-substring row (line-end-position))))))
+                    (condition-case err
+                        (progn
+                          (funcall help window buffer row)
+                          (pcase-let ((`(,overlay . ,text) (funcall shown)))
+                            (cond
+                             ((not overlay) (push (format "hovering, shown %s, shows no button" place) problems))
+                             (t
+                              (unless (eq (overlay-get overlay 'window) window)
+                                (push (format "hovering, shown %s, shows its button in another window" place)
+                                      problems))
+                              (unless (= (string-width text) width)
+                                (push (format "hovering, shown %s, makes the row %d columns, not %d"
+                                              place (string-width text) width)
+                                      problems))
+                              (let* ((display (overlay-get overlay 'after-string))
+                                     (at (1- (length display))))
+                                (unless (and (eq (get-text-property at 'keymap display) roost--row-menu-map)
+                                             (equal (get-text-property at 'roost-task display)
+                                                    (roost-sweep--key state)))
+                                  (push (format "hovering, shown %s, shows a button not for this task" place)
+                                        problems))
+                                ;; Clicked, as Emacs gives a click on a string.
+                                (let ((click (list 'mouse-1 (list window row '(0 . 0) 0 (cons display at)))))
+                                  (condition-case err
+                                      (roost-dashboard-mouse-menu click)
+                                    (roost-sweep-outside
+                                     (unless (eq (cadr err) 'popup-menu)
+                                       (push (format "its button, shown %s, reaches %s" place (cadr err))
+                                             problems)))
+                                    (error (push (format "its button, shown %s, fails: %S" place err) problems)))))
+                              (roost-sweep--at-width width (funcall (roost-sweep--view view :render)))
+                              (unless (funcall shown)
+                                (push (format "a redraw, shown %s, hides the button under the mouse" place)
+                                      problems))
+                              (cl-letf (((symbol-function 'mouse-pixel-position)
+                                         (lambda () (cons (selected-frame) (cons -50 10)))))
+                                (roost--row-hover-check (list nil 0) 0.25))
+                              (when (or (funcall shown) roost--row-hover-timer)
+                                (push (format "leaving, shown %s, keeps the button" place) problems))))))
+                      (error (push (format "hovering, shown %s, fails: %S" place err) problems)))))
+              (roost--row-hover-hide)
+              (kill-buffer buffer))))))
+    (delete-dups (nreverse problems))))
+
 (defun roost-sweep--check-named-keys (view state width)
   "Problems with the keys VIEW for STATE at WIDTH tells you to press.
 Each key in what to do next must be bound there to a command that
@@ -1480,6 +1568,11 @@ Return them as (PROBLEM . PLACES), PLACES naming the view, state and width."
   :tags '(sliced)
   (roost-test--isolated
    (roost-sweep--report (roost-sweep--run #'roost-sweep--check-key-clicks '(panel)))))
+
+(ert-deftest roost-sweep-a-sidebar-row-shows-its-button-on-hover ()
+  :tags '(sliced)
+  (roost-test--isolated
+   (roost-sweep--report (roost-sweep--run #'roost-sweep--check-hover '(sidebar)))))
 
 (ert-deftest roost-sweep-a-narrow-sidebar-hides-no-status ()
   "At any width, each task's row fits, and ends in its status or its mark."

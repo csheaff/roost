@@ -1385,8 +1385,12 @@ class Lifecycle(unittest.TestCase):
 
         # Offered by its agent, under a title and with a brief the agent
         # chose, and started from that offer, under its task; another done
-        # where it was offered, by the line Do it here sends.
+        # where it was offered, by the line Do it here sends. Titles this
+        # long come only from older helpers' records now.
         title, brief = hostile("offer"), hostile("brief") + "\n" + hostile("brief-second")
+        long_titles = patch.object(roost, "TITLE_LIMIT", 1000)
+        long_titles.start()
+        self.addCleanup(long_titles.stop)
         child = reply_to(self.started(task, title=title, brief=brief), brief)
         self.assertEqual((child["name"], child["prompt"], child["parent"], child["integrationBranch"]),
                          (title, brief, task["id"], branch))
@@ -1397,6 +1401,7 @@ class Lifecycle(unittest.TestCase):
         reply_to(task, line)
         self.assertTrue(self.request("take-offer", id=task["id"], offer=here["id"])["ok"])
         self.assertNotIn("offers", roost.Store(str(self.state)).read(task["id"]))
+        long_titles.stop()
         told = self.request("discard", id=child["id"], dryRun=True)["result"]["discard"]
         self.assertTrue(self.request("discard", id=child["id"], expect=told["commit"])["ok"])
 
@@ -3975,6 +3980,80 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(roost.integration_for(roost.Store(str(self.state)), str(self.repo.resolve()),
                                                    str(self.repo), "origin/release", "main"), "release")
 
+    def lagging_main(self):
+        """Have origin's main two commits, and two files, ahead of local
+        main, which tracks it, as when you haven't pulled lately."""
+        remote = self.root / "remote.git"
+        roost.git(self.root, "clone", "-q", "--bare", str(self.repo), str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("fetch", "-q", "origin")
+        self.git("branch", "-q", "--set-upstream-to=origin/main", "main")
+        for name in ("upstream-one", "upstream-two"):
+            (self.repo / name).write_text(name + "\n")
+            self.git("add", name)
+            self.git("commit", "-qm", name)
+        self.git("push", "-q", "origin", "main")
+        self.git("reset", "-q", "--hard", "HEAD~2")
+
+    def test_a_task_on_a_branch_from_upstream_counts_only_its_own_work(self):
+        self.lagging_main()
+        task = self.create(name="lagging")
+        self.request("stop", id=task["id"])
+        # Its worktree on a branch of origin's main, with one commit.
+        wt = Path(task["worktree"])
+        self.git("switch", "-q", "-c", "feat", "origin/main", cwd=wt)
+        self.commit_in(task, "mine")
+        listed = self.request("list", full=True)["result"][0]
+        self.assertEqual((listed["ahead"], [entry["path"] for entry in listed["files"]]), (1, ["mine"]))
+        self.assertEqual(listed["diff"], "1 file changed, 1 insertion(+)")
+        # Behind is of the branch an update merges in, which origin's commits aren't in.
+        self.assertEqual(listed["behind"], 0)
+        # Local main with a commit of its own: diverged, it is compared with as before.
+        self.git("commit", "-q", "--allow-empty", "-m", "local")
+        listed = self.request("list", full=True)["result"][0]
+        self.assertEqual(listed["ahead"], 3)
+        # With no upstream, too.
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.git("branch", "-q", "--unset-upstream", "main")
+        self.assertEqual(self.request("list", full=True)["result"][0]["ahead"], 3)
+
+    def test_a_fetch_moves_a_task_s_git_stamp(self):
+        # A fetch can move the upstream a task's work is compared with.
+        self.lagging_main()
+        task = self.create(name="fetched")
+        self.request("stop", id=task["id"])
+        # Origin's main moved on, then fetched from the task's own
+        # worktree, writing no FETCH_HEAD.
+        (self.repo / "upstream-three").write_text("three\n")
+        self.git("add", "upstream-three")
+        self.git("commit", "-qm", "upstream-three")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/side")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        roost.git(self.root / "remote.git", "update-ref", "refs/heads/main", "side")
+        stamp = self.request("list")["result"][0]["gitStamp"]
+        time.sleep(0.01)
+        self.git("fetch", "-q", "--no-write-fetch-head", "origin", cwd=Path(task["worktree"]))
+        self.assertNotEqual(self.request("list")["result"][0]["gitStamp"], stamp)
+        # Of a remote whose name holds a slash, which main may track.
+        self.git("remote", "add", "team/origin", str(self.root / "remote.git"))
+        self.git("fetch", "-q", "team/origin")
+        self.git("branch", "-q", "--set-upstream-to=team/origin/main", "main")
+        roost.git(self.root / "remote.git", "update-ref", "refs/heads/main", "side~1")
+        stamp = self.request("list")["result"][0]["gitStamp"]
+        time.sleep(0.01)
+        self.git("fetch", "-q", "--no-write-fetch-head", "team/origin")
+        self.assertNotEqual(self.request("list")["result"][0]["gitStamp"], stamp)
+        # Packed, with no reflog or loose ref left of any remote's.
+        self.git("pack-refs", "--all")
+        shutil.rmtree(self.repo / ".git" / "logs" / "refs" / "remotes")
+        shutil.rmtree(self.repo / ".git" / "refs" / "remotes", ignore_errors=True)
+        stamp = self.request("list")["result"][0]["gitStamp"]
+        time.sleep(0.01)
+        self.git("-c", "core.logAllRefUpdates=false", "update-ref", "refs/remotes/origin/main", "refs/remotes/origin/side~1")
+        self.git("pack-refs", "--all")
+        shutil.rmtree(self.repo / ".git" / "refs" / "remotes", ignore_errors=True)
+        self.assertNotEqual(self.request("list")["result"][0]["gitStamp"], stamp)
+
     def test_new_tasks_default_to_primary_branch_and_explicit_head_forks(self):
         first = self.create()
         wt = Path(first["worktree"])
@@ -5139,6 +5218,112 @@ class Lifecycle(unittest.TestCase):
         self.request("shell", id=task["id"])
         self.assertTrue(self.request("stop", id=task["id"])["ok"])
         self.assertEqual(roost.tmux(self.socket, "has-session", "-t", "=" + task["session"], check=False).returncode, 1)
+
+    def test_finishing_a_task_leaves_what_else_is_in_its_session_unless_you_say(self):
+        def others(task):
+            return next(t for t in self.request("list")["result"] if t["id"] == task["id"])["sessionOthers"]
+
+        def window(task):
+            pane = roost.tmux(self.socket, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", task["session"] + ":",
+                              "sleep 30").stdout.strip()
+            # tmux runs it through a shell, which it names until sleep starts.
+            deadline = time.monotonic() + 10
+            while (roost.tmux(self.socket, "display", "-p", "-t", pane, "#{pane_current_command}").stdout.strip()
+                   != "sleep" and time.monotonic() < deadline):
+                time.sleep(0.05)
+            return pane
+
+        def session_alive(task):
+            return not roost.tmux(self.socket, "has-session", "-t", "=" + task["session"], check=False).returncode
+
+        # Its agent and its shell are the task's own, and say nothing.
+        task = self.create(name="kept")
+        self.request("shell", id=task["id"])
+        self.assertEqual(others(task), [])
+        yours = window(task)
+        said = others(task)
+        self.assertEqual([(other["pane"], other["command"]) for other in said], [(yours, "sleep")])
+        self.assertEqual(said[0]["window"], roost.pane_inventory(self.socket)[yours]["index"])
+        # Said by a listing alone: a reply to anything else would say it as it was.
+        self.assertNotIn("sessionOthers", self.request("seen", id=task["id"])["result"])
+        # Left as it is unless you say so, and the session with it.
+        self.assertTrue(self.request("retire", id=task["id"])["ok"])
+        self.assertIn(yours, roost.pane_inventory(self.socket))
+        self.assertTrue(session_alive(task))
+        # Closed when you do, and the session with it, by each way to
+        # finish a task; one opened since you were asked stays.
+        for action in ("retire", "discard", "forget"):
+            task = self.create(name=action)
+            named = [window(task)]
+            asked = others(task)
+            self.assertEqual([other["pane"] for other in asked], named)
+            parameters = dict(closeOthers=asked)
+            if action == "discard":
+                parameters["expect"] = self.told(task)[0]
+            if action == "forget":
+                self.assertTrue(self.request("stop", id=task["id"])["ok"])
+            self.assertTrue(self.request(action, id=task["id"], **parameters)["ok"])
+            self.assertFalse(session_alive(task), action)
+            task = self.create(name=action + " later")
+            named = [window(task)]
+            asked = others(task)
+            later = window(task)
+            if action == "forget":
+                self.assertTrue(self.request("stop", id=task["id"])["ok"])
+            parameters = dict(closeOthers=asked, **({"expect": self.told(task)[0]} if action == "discard" else {}))
+            self.assertTrue(self.request(action, id=task["id"], **parameters)["ok"])
+            panes = roost.pane_inventory(self.socket)
+            self.assertNotIn(named[0], panes)
+            self.assertIn(later, panes)
+        # Nor is a pane named of another session, or another task's, closed.
+        def pid(pane):
+            return int(roost.tmux(self.socket, "display", "-p", "-t", pane, "#{pane_pid}").stdout)
+
+        task, other = self.create(name="mine"), self.create(name="another")
+        self.assertTrue(self.request("retire", id=task["id"], closeOthers=[
+            dict(pane=other["paneId"], pid=pid(other["paneId"])), dict(pane=yours, pid=pid(yours))])["ok"])
+        panes = roost.pane_inventory(self.socket)
+        self.assertIn(other["paneId"], panes)
+        self.assertIn(yours, panes)
+        # Nor one whose process isn't the one you were asked about, as a
+        # pane ID tmux, started again, gives another.
+        task = self.create(name="reused")
+        named = window(task)
+        self.assertTrue(self.request("retire", id=task["id"],
+                                     closeOthers=[dict(pane=named, pid=pid(named) + 1)])["ok"])
+        self.assertIn(named, roost.pane_inventory(self.socket))
+        # Nor a window linked into another session too: it goes on there.
+        task = self.create(name="linked")
+        named = window(task)
+        roost.tmux(self.socket, "link-window", "-d", "-s", named, "-t", other["session"] + ":")
+        self.assertEqual(others(task), [])
+        self.assertTrue(self.request("retire", id=task["id"],
+                                     closeOthers=[dict(pane=named, pid=pid(named))])["ok"])
+        self.assertIn(named, roost.pane_inventory(self.socket))
+        # Nor one linked there between one close and the next.
+        task = self.create(name="moved")
+        first, second = window(task), window(task)
+        asked = others(task)
+        original = roost.tmux
+
+        def linking(socket, *args, **kwargs):
+            result = original(socket, *args, **kwargs)
+            if args[:3] == ("kill-pane", "-t", first):
+                original(socket, "link-window", "-d", "-s", second, "-t", other["session"] + ":")
+            return result
+
+        with patch.object(roost, "tmux", linking):
+            roost.close_others(roost.Store(str(self.state)).read(task["id"]), asked)
+        panes = roost.pane_inventory(self.socket)
+        self.assertNotIn(first, panes)
+        self.assertIn(second, panes)
+        # A session the project's tasks shared, as before each had its own,
+        # says nothing of the others there.
+        window(other)
+        record = roost.Store(str(self.state)).read(other["id"])
+        inventory = roost.pane_inventory(self.socket)
+        self.assertEqual(len(roost.session_others(record, inventory, [record])), 1)
+        self.assertEqual(roost.session_others(record, inventory, [record, dict(record, id="0" * 32)]), [])
 
     def test_resuming_and_forgetting_leave_what_you_keep_beside_a_dead_agent(self):
         task = self.create()
@@ -7567,6 +7752,12 @@ directory = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 with open(os.path.join(directory, "log"), "a") as log:
     log.write(json.dumps(args) + "\\n")
+# Which remote's repository gh would take, as it asks Git, in a checkout.
+import subprocess
+resolved = subprocess.run(["git", "config", "--get-regexp", r"^remote\\..*\\.gh-resolved$"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+with open(os.path.join(directory, "resolved"), "a") as log:
+    log.write(json.dumps([args[:2], resolved.split()]) + "\\n")
 def canned(name, default=None):
     path = os.path.join(directory, name)
     if os.path.exists(path):
@@ -8154,7 +8345,7 @@ sys.exit(status)
         self.assertEqual(listed["unpushed"], 0)
         self.assertEqual(self.gh_calls()[-2],
                          ["pr", "list", "--head", task["branch"], "--state", "all", "--limit", "10", "--json",
-                          "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName"])
+                          "number,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName,mergedAt"])
         self.assertEqual(self.gh_calls()[-1][:3], ["api", "graphql", "--hostname"])
         self.assertNotIn("prStatus", store.read(task["id"]))
         self.assertNotIn("unpushed", store.read(task["id"]))
@@ -9326,6 +9517,39 @@ sys.exit(status)
         with patch.object(roost, "agent_path", lambda inherited: str(self.gh_dir)):
             self.assertEqual(roost.merged_pull_request_head(roost.Store(str(self.state)).read(task["id"]))[0], tip)
 
+    def test_a_merge_records_when_the_latest_merged(self):
+        # For Emacs to count an agent's reply before it as seen.
+        self.github()
+        task = self.create()
+        tip = self.commit_in(task)
+        self.push(task)
+        (self.gh_dir / "list.json").write_text(json.dumps([
+            dict(number=11, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:05:00Z"),
+            dict(number=10, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:01:00Z")]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
+        # The later kept when only the earlier is listed, as on a full page.
+        (self.gh_dir / "list.json").write_text(json.dumps(
+            [dict(number=n, state="CLOSED", headRefOid=tip) for n in range(20, 11, -1)]
+            + [dict(number=10, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:01:00Z")]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
+        # Kept when a later lookup lists them no more.
+        (self.gh_dir / "list.json").write_text(json.dumps([dict(number=n, state="CLOSED", headRefOid=tip)
+                                                           for n in range(20, 10, -1)]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:05:00Z")
+        # Gone with the merge, once the branch has commits since.
+        later = self.commit_in(task, "more")
+        self.assertNotIn("mergedAt", self.request("list", full=True)["result"][0]["pr"])
+        # Only a merge that has the tip gives its time: not a later one of an
+        # earlier commit, recorded while that was the tip.
+        self.push(task)
+        (self.gh_dir / "list.json").write_text(json.dumps([
+            dict(number=13, state="MERGED", headRefOid=later, mergedAt="2026-10-03T20:21:00Z"),
+            dict(number=12, state="MERGED", headRefOid=tip, mergedAt="2026-10-03T20:25:00Z")]))
+        self.git("reset", "-q", "--hard", tip, cwd=Path(task["worktree"]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:25:00Z")
+        self.git("reset", "-q", "--hard", later, cwd=Path(task["worktree"]))
+        self.assertEqual(self.request("list", full=True)["result"][0]["pr"]["mergedAt"], "2026-10-03T20:21:00Z")
+
     def test_a_merge_at_the_tip_stays_when_a_later_lookup_lists_it_no_more(self):
         # A branch with more than a page of pull requests.
         self.github()
@@ -9415,6 +9639,188 @@ sys.exit(status)
         (self.gh_dir / "gh").unlink()
         with patch.object(roost, "agent_path", lambda inherited: str(self.gh_dir)):
             self.assertNotIn("worktreePr", self.request("list", full=True)["result"][0])
+
+    def merged_on_another_branch(self):
+        """A task whose agent switched its worktree to a branch of its own,
+        feat, pushed it and had its pull request squash-merged, GitHub
+        deleting the branch: so `git branch -d feat` refuses it. The task,
+        and feat's tip."""
+        self.github()
+        task = self.create()
+        wt = Path(task["worktree"])
+        self.git("switch", "-q", "-c", "feat", cwd=wt)
+        there = self.commit_in(task, "there")
+        self.git("push", "-q", "-u", "origin", "feat", cwd=wt)
+        (self.gh_dir / "list.json").write_text(json.dumps([
+            dict(number=12, url="https://github.com/octo/repo/pull/12", headRefName="feat", state="MERGED",
+                 headRefOid=there, baseRefName="main")]))
+        self.git("branch", "-D", "feat", cwd=self.origin)
+        return task, there
+
+    def discard_told(self, task, **args):
+        told = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+        return self.request("discard", id=task["id"], expect=told.pop("commit"), told=told, **args)
+
+    def has_ref(self, ref, cwd=None):
+        return roost.git(cwd or self.repo, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 0
+
+    def test_discard_deletes_the_branch_a_pull_request_merged_all_of_when_you_say_so(self):
+        # x left feat behind every time (#309).
+        task, there = self.merged_on_another_branch()
+        self.assertEqual(roost.git(self.repo, "branch", "-d", "feat", check=False).returncode, 1)
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"], [])
+        self.assertNotIn("dropTracking", reply["result"])
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertFalse(self.has_ref("refs/heads/" + task["branch"]))
+        # With what Git kept of it, as `git branch -D` leaves nothing, and
+        # the remote-tracking branch of a branch the remote has no more.
+        self.assertEqual(roost.git(self.repo, "config", "--get-regexp", r"^branch\.feat\.", check=False).stdout, "")
+        self.assertFalse(self.has_ref("refs/remotes/origin/feat"))
+        # GitHub was asked again, of feat.
+        self.assertIn(["pr", "list", "--head", "feat"], [call[:4] for call in self.gh_calls()])
+
+    def test_discard_keeps_the_branch_a_pull_request_merged_unless_you_say_so(self):
+        task, there = self.merged_on_another_branch()
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+        self.assertTrue(self.has_ref("refs/remotes/origin/feat"))
+        self.assertEqual(self.git("config", "--get", "branch.feat.remote"), "origin")
+        self.assertFalse(self.has_ref("refs/heads/" + task["branch"]))
+
+    def test_discard_keeps_a_merged_branch_that_moved_since_you_were_asked(self):
+        task, there = self.merged_on_another_branch()
+        later = self.commit_in(task, "later")
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertEqual(reply, {"ok": False, "error": "feat has moved since you were asked; nothing was "
+                                                        "discarded, so look at it again"})
+        # Nothing was discarded.
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        self.assertTrue(self.has_ref("refs/heads/" + task["branch"]))
+        self.assertTrue(self.has_ref("refs/remotes/origin/feat"))
+        # Asked at the commit after the merge: GitHub merged none of it.
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=later)
+        self.assertEqual(reply, {"ok": False, "error": "Its forge doesn't say now that a pull request merged all "
+                                                        "of feat; nothing was discarded"})
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        # A yes refused leaves nothing behind for a discard you said no to.
+        self.assertNotIn("deletingBranch", roost.Store(str(self.state)).read(task["id"]))
+        self.assertTrue(self.discard_told(task)["ok"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
+
+    def test_discard_asked_again_once_the_worktree_went_deletes_the_branch_you_said_to(self):
+        # Emacs no longer sees the branch the worktree was on, so asks again
+        # without it.
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "delete_branch", side_effect=roost.RoostError("Killed")):
+            reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertEqual(reply, {"ok": False, "error": "Killed"})
+        self.assertFalse(Path(task["worktree"]).exists())
+        self.assertTrue(self.has_ref("refs/heads/feat"))
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertFalse(self.has_ref("refs/remotes/origin/feat"))
+
+    def test_discard_you_say_no_to_after_a_yes_keeps_the_branch(self):
+        # Your yes, refused once the agent stopped, then no when asked again.
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "stop", side_effect=roost.RoostError("Refused")):
+            self.assertFalse(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)["ok"])
+        self.assertEqual(roost.Store(str(self.state)).read(task["id"])["deletingBranch"]["branch"], "feat")
+        reply = self.discard_told(task, deleteBranch=False)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+
+    def test_a_yes_kept_for_a_branch_that_moved_since_keeps_it(self):
+        task, there = self.merged_on_another_branch()
+        with patch.object(roost, "stop", side_effect=roost.RoostError("Refused")):
+            self.assertFalse(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)["ok"])
+        later = self.commit_in(task, "later")
+        # Asked by an Emacs that no longer sees feat.
+        reply = self.discard_told(task)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"],
+                         ["branch feat, kept, as it changed since you said to delete it"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), later)
+
+    def test_discard_keeps_a_merged_branch_that_moves_as_its_worktree_goes(self):
+        # The teardown command runs in the worktree, on feat, without the
+        # registry lock: whatever commits there then stays.
+        task, there = self.merged_on_another_branch()
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there,
+                                  teardown="git commit -q --allow-empty -m late")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"],
+                         ["branch feat, which has moved since its pull request merged"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat~"), there)
+        self.assertEqual(self.git("config", "--get", "branch.feat.remote"), "origin")
+        self.assertTrue(self.has_ref("refs/remotes/origin/feat"))
+        self.assertFalse(self.has_ref("refs/heads/" + task["branch"]))
+
+    def test_discard_keeps_a_merged_branch_another_task_takes_as_its_worktree_goes(self):
+        # A task retargeted to merge into feat while the registry lock was
+        # let go for the teardown has it now.
+        task, there = self.merged_on_another_branch()
+        other = self.create(name="other")
+        original = roost.remove_worktrees
+
+        def retargeting(store, *args, **kwargs):
+            record = store.read(other["id"])
+            record["integrationBranch"] = "feat"
+            store.save(record)
+            return original(store, *args, **kwargs)
+
+        with patch.object(roost, "remove_worktrees", retargeting):
+            reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["leftBehind"], ["branch feat, which a task now works on or merges into"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat"), there)
+
+    def test_discard_keeps_the_remote_tracking_branch_of_a_branch_the_remote_still_has(self):
+        task, there = self.merged_on_another_branch()
+        self.git("push", "-q", "origin", "feat")
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertEqual(self.git("rev-parse", "refs/remotes/origin/feat"), there)
+        # Nor ever the remote's branch.
+        self.assertEqual(self.git("rev-parse", "refs/heads/feat", cwd=self.origin), there)
+
+    def test_discard_keeps_a_remote_tracking_branch_that_has_more_than_merged(self):
+        task, there = self.merged_on_another_branch()
+        wt = Path(task["worktree"])
+        later = self.commit_in(task, "later")
+        self.git("update-ref", "refs/remotes/origin/feat", later)
+        self.git("reset", "-q", "--hard", there, cwd=wt)
+        reply = self.discard_told(task, deleteBranch="feat", deleteBranchAt=there)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(self.has_ref("refs/heads/feat"))
+        self.assertEqual(self.git("rev-parse", "refs/remotes/origin/feat"), later)
+
+    def test_discard_deletes_only_a_branch_of_the_tasks_worktree_its_forge_merged(self):
+        task, there = self.merged_on_another_branch()
+        main = self.git("rev-parse", "main")
+        for branch, at, error in (
+                ("main", main, "main is a branch a task works on or merges into, so Roost won't delete it; "
+                               "nothing was discarded"),
+                (task["branch"], task["baseCommit"], "%r is not a branch Roost can delete with the task"
+                 % task["branch"]),
+                ("--force", there, "'--force' is not a branch Roost can delete with the task")):
+            self.assertEqual(self.discard_told(task, deleteBranch=branch, deleteBranchAt=at),
+                             {"ok": False, "error": error})
+        # Checked out elsewhere.
+        other = self.root / "elsewhere"
+        self.git("worktree", "add", "-q", "--detach", str(other), there)
+        self.git("switch", "-q", "--ignore-other-worktrees", "feat", cwd=other)
+        self.assertEqual(self.discard_told(task, deleteBranch="feat", deleteBranchAt=there),
+                         {"ok": False, "error": "feat is checked out in %s; nothing was discarded"
+                          % roost.shown(os.path.realpath(other))})
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        self.assertTrue(self.has_ref("refs/heads/feat"))
 
     def test_a_pull_request_from_a_branch_of_the_same_name_is_not_the_worktrees(self):
         # A task retired earlier, or someone else's fork, with a branch of
@@ -9622,6 +10028,12 @@ directory = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 with open(os.path.join(directory, "log"), "a") as log:
     log.write(json.dumps(args) + "\\n")
+# Which remote's repository gh would take, as it asks Git, in a checkout.
+import subprocess
+resolved = subprocess.run(["git", "config", "--get-regexp", r"^remote\\..*\\.gh-resolved$"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+with open(os.path.join(directory, "resolved"), "a") as log:
+    log.write(json.dumps([args[:2], resolved.split()]) + "\\n")
 def canned(name, default):
     path = os.path.join(directory, name)
     return json.load(open(path)) if os.path.exists(path) else default
@@ -9660,6 +10072,42 @@ print(json.dumps(dict(data=data)))
         """What a glab api graphql CALL sends as GraphQL variables."""
         return dict(call[i + 1].split("=", 1) for i in range(len(call) - 1)
                     if call[i] == "-f" and not call[i + 1].startswith("query="))
+
+    def test_gh_asks_about_origins_repository_beside_a_remote_named_upstream(self):
+        # gh prefers upstream to origin; Roost pushes to origin, so its pull
+        # requests and issues are origin's. One you set as gh's default wins.
+        self.github()
+        self.git("remote", "add", "upstream", "https://github.com/someone/original.git")
+        task = self.create()
+        self.commit_in(task)
+        self.assertTrue(self.request("pr", id=task["id"], title="Mine")["ok"])
+        self.listed(full=True)
+        roost.GitHubForge(None).issues(str(self.repo))
+        log = self.gh_dir / "resolved"
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        asked = {tuple(command) for command, _ in calls}
+        self.assertTrue({("pr", "list"), ("pr", "create"), ("issue", "list")} <= asked, asked)
+        for command, resolved in calls:
+            if command[0] in ("pr", "issue"):
+                self.assertEqual(resolved, ["remote.origin.gh-resolved", "base"], command)
+        # A default you set, on any remote, is left to gh alone.
+        for remote, before in (("upstream", None), ("work", "upstream")):
+            log.unlink()
+            if before:
+                self.git("config", "--unset", "remote.%s.gh-resolved" % before)
+            self.git("config", "remote.%s.gh-resolved" % remote, "base")
+            roost.GitHubForge(None).issues(str(self.repo))
+            if remote == "work":
+                # Without a URL, gh doesn't read it as a default at all.
+                [(command, resolved)] = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual(sorted(resolved), sorted(["remote.work.gh-resolved", "base",
+                                                           "remote.origin.gh-resolved", "base"]))
+                log.unlink()
+                # A URL to push to is enough.
+                self.git("config", "remote.work.pushurl", "https://github.com/someone/work.git")
+                roost.GitHubForge(None).issues(str(self.repo))
+            [(command, resolved)] = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual(resolved, ["remote.%s.gh-resolved" % remote, "base"])
 
     def test_pr_opens_one_of_its_own_beside_a_forks_of_the_same_branch_name(self):
         self.github()
@@ -11525,7 +11973,8 @@ print(json.dumps(dict(data=data)))
         record = roost.Store(str(self.state)).read(parent["id"])
         reply = self.request("create", directory=directory or record["repo"], name=offer["title"],
                              prompt=offer["brief"], base=record["integrationRef"], parent=parent["id"],
-                             createId=uuid.uuid4().hex[:24], socket=self.socket, command=record["command"])
+                             offer=offer["id"], createId=uuid.uuid4().hex[:24], socket=self.socket,
+                             command=record["command"])
         self.assertTrue(reply["ok"], reply)
         return reply["result"]
 
@@ -12475,6 +12924,51 @@ console.log(JSON.stringify(seen));
                              command=[sys.executable, str(FAKE)])
         self.assertEqual(reply, dict(ok=False, error="Invalid task ID"))
 
+    def test_a_task_from_an_offer_keeps_its_parents_name(self):
+        parent = self.create(name="parent")
+        child = self.started(parent)
+        store = roost.Store(str(self.state))
+        # In its record, so that it still says where it came from once the
+        # parent is gone.
+        self.assertEqual((child["parent"], child["parentName"]), (parent["id"], "parent"))
+        self.assertEqual(store.read(child["id"])["parentName"], "parent")
+        self.wait(child, "ready")
+        # A parent this host has no record of names nothing.
+        reply = self.request("create", directory=str(self.repo), name="orphan", parent="0123456789abcdef",
+                             socket=self.socket, command=[sys.executable, str(FAKE)])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["parent"], "0123456789abcdef")
+        self.assertNotIn("parentName", reply["result"])
+        self.wait(reply["result"], "ready")
+
+    def test_a_task_from_an_offer_starts_at_the_upstream_its_branch_lags(self):
+        remote = self.root / "remote.git"
+        roost.git(self.root, "clone", "-q", "--bare", str(self.repo), str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("fetch", "-q", "origin")
+        self.git("branch", "-q", "--set-upstream-to=origin/main", "main")
+        parent = self.create(name="parent")
+        self.git("commit", "-q", "--allow-empty", "-m", "upstream")
+        self.git("push", "-q", "origin", "main")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        child = self.started(parent)
+        # It merges into local main still, from origin's.
+        self.assertEqual((child["baseCommit"], child["baseRef"], child["integrationBranch"]),
+                         (self.git("rev-parse", "origin/main"), "origin/main", "main"))
+        # Local main with a commit of its own: diverged, it starts there.
+        self.git("commit", "-q", "--allow-empty", "-m", "local")
+        child = self.started(parent, title="Test calc")
+        self.assertEqual((child["baseCommit"], child["baseRef"]), (self.git("rev-parse", "main"), "main"))
+        # Another attempt at an offer names its parent but not the offer,
+        # which the first took: it starts where the first does.
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        record = roost.Store(str(self.state)).read(parent["id"])
+        reply = self.request("create", directory=record["repo"], name="attempt 2", base=record["integrationRef"],
+                             parent=parent["id"], createId=uuid.uuid4().hex[:24], socket=self.socket,
+                             command=record["command"])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["baseCommit"], self.git("rev-parse", "origin/main"))
+
     def failing_checkout(self):
         """Have the repository's post-checkout hook write a file, then fail,
         and return the hook."""
@@ -12577,6 +13071,34 @@ console.log(JSON.stringify(seen));
         self.assertTrue(self.request("stop", id=parent["id"])["ok"])
         said = self.propose(parent, "Later", "Brief")
         self.assertIn("This task is stopped", said["content"][0]["text"])
+
+    def test_an_offer_with_a_long_title_is_refused_for_a_short_one(self):
+        # The title names the task's row in the sidebar, so a sentence is
+        # refused, and the agent reads why, as a tool's error, and offers
+        # it again.
+        parent = self.create(name="parent")
+        long = "Make the helper refuse long titles for proposed tasks"
+        reply = self.serve(parent, dict(id="call", method="tools/call", params=dict(
+            name="propose_task", arguments=dict(title=long, brief="Do it."))))["call"]
+        self.assertNotIn("error", reply, reply)
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("at most 32 characters", reply["result"]["content"][0]["text"])
+        self.assertIn("the brief holds the rest", reply["result"]["content"][0]["text"])
+        self.assertFalse(roost.Store(str(self.state)).read(parent["id"]).get("offers"))
+        # The schema says so too, for an agent that reads it.
+        tools = self.serve(parent, dict(id="tools", method="tools/list"))["tools"]["result"]["tools"]
+        [schema] = [tool["inputSchema"] for tool in tools if tool["name"] == "propose_task"]
+        self.assertEqual(schema["properties"]["title"]["maxLength"], roost.TITLE_LIMIT)
+        # At the limit, counted in characters, it waits; offered again by
+        # that title, its brief changes.
+        title = "é" * (roost.TITLE_LIMIT - 4) + " cal"
+        first = self.offered(parent, title=title, brief="First.")
+        again = self.offered(parent, title=title, brief="Second.")
+        self.assertEqual((again["id"], again["brief"]), (first["id"], "Second."))
+        # A record from an older helper keeps its long title.
+        store = roost.Store(str(self.state))
+        store.save(dict(store.read(parent["id"]), offers=[dict(id="0a1b2c3d", title=long, brief="Old.", at=1)]))
+        self.assertEqual([offer["title"] for offer in self.offers_listed(parent)], [long])
 
     def test_the_agent_offers_through_the_server_its_command_line_names(self):
         # As Claude Code does, from what Roost gave it, and once it offered,

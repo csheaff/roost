@@ -15,7 +15,7 @@ day of work, every command and option, and how Roost works.
 
 Requirements: Emacs 29.1+ built with dynamic modules, and the two packages
 that draw a task's terminal: [Ghostel](https://github.com/dakra/ghostel)
-0.65.0+ and [ghostel-tmux](https://github.com/dakra/ghostel-tmux) 0.4.0+.
+0.68.0+ and [ghostel-tmux](https://github.com/dakra/ghostel-tmux) 0.4.0+.
 Ghostel offers to download its native module the first time a terminal
 opens. Each task host needs
 Python 3.9+, Git, tmux 3.1+, and an installed, signed-in agent CLI (Claude Code
@@ -101,7 +101,9 @@ Magit is optional (review falls back to Dired).
   terminal takes the place of another's. `r`, `f` or `D` on another task's
   row opens its terminal first, then its Magit, files or diff. Retiring,
   merging, discarding or forgetting a task closes its workspace; files you
-  opened in it stay open. Set `roost-workspace` to choose.
+  opened in it stay open. If you were in it, you land in the task you came
+  from, else the one waiting for you that `n` opens first, else the task
+  you used last; in a workspace of no task only when no task has one left. Set `roost-workspace` to choose.
 - **Evil.** Roost's dashboard and panels start in Emacs state so their keys work
   (`roost-evil-state`); `j`/`k` move between tasks. So do several images
   or a page an agent shows, and a terminal still connecting; over one
@@ -266,13 +268,19 @@ own status is as it would be without it.
 - Click it, or press `RET` on it, to open it as a new task draft, filled in:
   in the same project, with the same agent, starting from the branch the
   offering task merges into, named and prompted as the agent offered it.
+  When that branch is behind its upstream with no commits of its own, as
+  when you haven't pulled lately, the task starts at the upstream as your
+  last fetch left it, and still merges into the local branch.
   Opening it only shows it: the offer waits under its task until you create
   the task, have the agent do it, or dismiss it, so you can look and go
   elsewhere. Open it again and the draft is as you left it. The draft is
   like any other, with one more button, **Dismiss offer**; cancelling it
   leaves the offer waiting, and asks first only if you changed the brief.
   The task you create shows under the one that offered it, each task's
-  panel names the other, and you stay where you were.
+  panel names the other, and you stay where you were. Once the task that
+  offered it is retired, discarded or forgotten, its panel still names
+  that task, by the name it had when you created this one, as a task Roost
+  no longer has.
 - `e` on it, or **Do it here** from its right-click menu, sends that agent
   `Do this task here: “TITLE”`, as `e` sends a prompt, and the offer no
   longer waits. The agent wrote the brief, so the title is enough.
@@ -287,7 +295,9 @@ own status is as it would be without it.
   when its agent did the work since: ask the agent, or dismiss it.
 
 A task keeps at most three offers waiting, and one offered again by its
-title changes its brief. An offer goes with its task, and the question before
+title changes its brief. A title has at most 32 characters, a few words that
+the sidebar cuts little if at all: Roost refuses a longer one, and the agent
+offers it again with a shorter title. An offer goes with its task, and the question before
 you merge, retire, discard or forget the task names it. One its agent makes
 while you read that question keeps the task, and Roost says which: ask again,
 and the question names it. A new task starts
@@ -318,7 +328,7 @@ Press `V` in a task's panel or the dashboard, or click *Read* in the
 panel, and the conversation is set as a page in the terminal's place: each turn is what
 you sent and the agent's last words, in a serif at a measure for reading,
 with what the agent wrote on the way folded under them. It opens at the
-newest turn. *Read* in the panel then reads *Terminal*, and a click on it,
+newest turn. *Read* in the panel then reads *Back*, and a click on it,
 or `q` or `V` in the page, take you back; `g` reads it again. The page follows your theme's background and whether it is
 dark. In an Emacs built with xwidgets it is a web view; elsewhere, Emacs's
 own HTML renderer sets it, without the folded notes. The host reads the
@@ -579,7 +589,10 @@ The task panel says how large a task's
 changes are, counted from where its work leaves the branch it merges into,
 with uncommitted work and new files included: `14 files +540 −88`, then the
 top-level directories they are in, `In docs/, src/, test/ and the top
-level`. A task whose changes reach 400 lines (added and removed together),
+level`. When that branch is behind its upstream, such as `origin/main`,
+with no commits of its own, the count is from the upstream as your last
+fetch left it, so work upstream that you haven't pulled isn't counted as
+the task's; the same goes for how many commits the task is ahead. A task whose changes reach 400 lines (added and removed together),
 10 files or 3 top-level directories gets a dim `±` after its name in the
 sidebar and dashboard, so you can tell an hour of reading from ten minutes
 before you open Magit; hover over the row for its numbers. The mark only
@@ -693,7 +706,8 @@ as Roost does the telling.
 
 A task whose work is merged, on GitHub or GitLab or into the branch it
 merges into, says `merged` in the dashboard and sidebar once you've seen its
-agent's last reply, so you can tell which tasks to retire without opening them.
+agent's last reply, or merged its pull request after it, as from another
+conversation, so you can tell which tasks to retire without opening them.
 Nothing is lost by retiring it with `x`: nothing is left uncommitted, and its
 commits are all in what was merged. Commits made after its pull request merged
 keep it from saying so. One made on GitHub or GitLab before it merged doesn't, as
@@ -751,7 +765,8 @@ request from `feat`, below. To finish it:
   worktree and merge `feat` into it.
 - `x` discards the task: its worktree, its own branch and its window go,
   and `feat` keeps its commits. It first says what that loses, as files not
-  committed, or commits made on a detached HEAD.
+  committed, or commits made on a detached HEAD. For a `feat` that a pull
+  request merged all of, it asks whether to delete `feat` too (below).
 
 Once `feat` is pushed, Roost also looks up pull requests from it, as when
 the agent made it to follow a team's naming and opened one, and shows the
@@ -767,10 +782,19 @@ GitHub: `P` still acts on the task's branch, so it neither pushes to that
 pull request nor opens it; its number in the panel opens it. Roost doesn't
 record it, so the task's own pull request, `m`, retiring and
 `roost-task-merged-functions` stay the task branch's. Once it merged all of
-`feat`, the next step says so, and that `x` discards the task, keeping
-`feat`, which then loses no commits; the task doesn't say `merged`, which
-means its own branch is. When the worktree goes back to the task's branch,
-or on to a third, the task's own pull request shows again at once.
+`feat`, the next step says so, and that `x` discards the task, which loses
+no commits; the task doesn't say `merged`, which means its own branch is.
+`x` then asks first: "Delete feat too? Its pull request #12 merged all of
+it". Answer `y`, and its host asks GitHub again and deletes `feat`, though
+Git, after a squash merge, would call it unmerged, but only while that pull
+request still has all of it: a commit on `feat` since you were asked keeps
+the task and `feat` as they are, and one made as the worktree goes keeps
+`feat`, which Roost then says it left in place. A remote-tracking branch,
+`origin/feat`, goes too once the remote has no `feat`, unless it has
+commits the pull request lacks; the branch on the remote never does.
+Answer `n` to discard the task keeping `feat`. When the worktree goes back
+to the task's branch, or on to a third, the task's own pull request shows
+again at once.
 
 ### How many agents you keep up with
 
@@ -819,7 +843,7 @@ redraws the panel and `q` closes it:
 | `u` | `roost-update` | Bring the task up to date: merge the branch it merges into, such as `main`, into it; for uncommitted changes or conflicts, offers to have its agent do it |
 | `P` | `roost-pr` | Draft a pull request for the task; if it has one, push new commits and open it (`C-u`: open only); after one closed, or merged with commits since, draft another |
 | `m` | `roost-merge-retire` | Merge committed work as one commit, then retire the task (a merge commit with `roost-merge-style` set to `merge`) |
-| `x` | `roost-retire` | Finish with a task: retire it when its work is merged or it has none, otherwise offer to discard it (`roost-discard`), first saying what would be lost; to lose commits or files you type its name. An agent with work left in the background is stopped first, once you say so; one in the middle of a turn is refused, and `K` stops it |
+| `x` | `roost-retire` | Finish with a task: retire it when its work is merged or it has none, otherwise offer to discard it (`roost-discard`), first saying what would be lost; to lose commits or files you type `discard`. An agent with work left in the background is stopped first, once you say so; one in the middle of a turn is refused, and `K` stops it |
 | `X` | `roost-forget` | Drop the task from Roost, leaving its worktree and branch as they are |
 | `K` | `roost-stop` | Stop the agent's window, and what it left running; keep all work |
 | `s` | `roost-resume` | Restart a stopped, exited or crashed task in its recorded conversation; when other agents crashed on its host too, as after it restarted, ask whether to resume those as well. Refuses while the agent runs in the task's shell or another window of its tmux session, which Roost didn't start |
@@ -850,6 +874,13 @@ it and closes the draft. The other
 keys act on the task it sits under.
 
 `j`/`k`, or `TAB` and `S-TAB`, move between tasks; `mouse-1` opens one and `mouse-3` shows its actions.
+In the sidebar, a small `⋯` button shows them too, so a click there and
+one on "Retire or discard…" finishes a task. It takes the place of a
+row's status while the mouse is over the row, and goes soon after the
+mouse leaves; the current task's row always ends with it. Emacs on macOS
+tells Roost where the mouse is only while Emacs is the active app. Where
+Emacs can't draw images, or `roost-decorate` is off, the button is a
+plain `⋯`.
 Outside the dashboard, commands act on the task of the current terminal,
 worktree file, Org entry or perspective, or ask. In an agent's terminal, where
 every other key goes to the agent, `C-c ?` opens the menu for its task (while
@@ -1234,7 +1265,7 @@ for writing a note shows.
 
 Roost shows a task's tmux session with
 [ghostel-tmux](https://github.com/dakra/ghostel-tmux), which draws it with
-[Ghostel](https://github.com/dakra/ghostel). It needs Ghostel 0.65.0 and
+[Ghostel](https://github.com/dakra/ghostel). It needs Ghostel 0.68.0 and
 ghostel-tmux 0.4.0 or newer; `M-x roost-doctor` checks both.
 
 - A terminal's keys are ghostel-tmux's: tmux's own, after `C-t`, such as
@@ -1362,6 +1393,10 @@ earlier run cannot overwrite a resumed one. The tag goes with the pane, so a
 pane you move in tmux is still the agent's, wherever it is; what you start in
 it with `respawn-pane` is not. Stopping a task closes the agent's pane and its
 shell, and their window if nothing else is in it: a pane of your own stays.
+So does a window you opened in the task's tmux session, and the session
+with it. When you retire, merge, discard or forget the task, Roost names
+what else is there, as "bash in window 1", and asks whether to close it
+too; it closes only what it named, and only if you say yes.
 What the agent or that shell left running, as a server started with `nohup`,
 stops too, so that nothing writes into the worktree as retiring removes it,
 but for a daemon, such as a build tool's server, which other tasks may share.
@@ -1629,7 +1664,9 @@ What Roost never does:
   no branch points at, made with a copy of the index, until Git prunes
   it (see [How it works](#how-it-works));
 - delete commits no other branch holds, or uncommitted or untracked
-  files, unless you discard the task and type its name. Removing a
+  files, unless you discard the task and type `discard`; nor a branch it
+  didn't make, but the one a task's worktree went to, once a pull request
+  merged all of it and you say to. Removing a
   worktree, as merging and retiring do, deletes the files Git ignores in
   it, such as build output or a `.env` made there.
 
