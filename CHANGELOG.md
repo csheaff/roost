@@ -9,6 +9,11 @@ What each release changes, and what to do when upgrading. Newest first.
   `.dir-locals.el`. A task that changes one gets a `⚑` after its name in
   the sidebar and dashboard, and its panel names the paths. Off until you
   set it. Nothing to do when upgrading.
+- A working agent that has sent no event for 15 minutes, and for three
+  times the longest gap between its events this session, says `quiet`,
+  dim, in place of `running` in the sidebar, dashboard and task panel: it
+  may hang or loop. It doesn't count as waiting. `roost-quiet-after` sets
+  the 15 minutes, or nil to turn it off. Nothing to do when upgrading.
 - `c`, or a project's `+` in the sidebar, starts a new task's draft
   after you opened an offer only to read it. It used to show that offer's
   draft again, so you could not start a task of your own without

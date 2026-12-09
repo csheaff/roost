@@ -135,6 +135,10 @@ ghostel-tmux, the default, choose it themselves."
          (roost--held-notices nil) (roost--notice-timer nil) (roost--resuming nil)
          (roost--side-widths nil)
          (roost--risky-paths-read (make-hash-table :test 'equal))
+         (roost--event-gaps (make-hash-table :test 'equal))
+         ;; Tests' events are fixed in time, long past: a test of quiet
+         ;; agents says so.
+         (roost-quiet-after nil)
          (roost--perspectives (make-hash-table :test 'equal)))
      (set-frame-parameter nil 'roost-task nil)
      ;; Watching the layout, as Roost is once it has shown a terminal or a
@@ -321,6 +325,65 @@ terminal's, on a pty.  Skips the test where it can't be made."
     (worktree . "/home/user/work/fix auth") (branch . "codex/roost/fix-auth-123456")
     (socket . "main") (session . "roost-123456") (windowId . "@9") (paneId . "%12")
     (updatedAt . "2026-10-03T20:00:00+00:00") (task . "fix authentication"))))
+
+(defun roost-test--ago (seconds)
+  "The time SECONDS ago, as hosts write it."
+  (format-time-string "%FT%T+00:00" (time-subtract nil seconds) t))
+
+(ert-deftest roost-a-working-agent-long-without-an-event-is-quiet ()
+  (roost-test--isolated
+   (let* ((roost-quiet-after 900)
+          (task (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200)))
+                                               (roost-test--task "1111111111111111" "running"))))
+          (busy (roost--cache-task nil (append `((name . "busy") (updatedAt . ,(roost-test--ago 60)))
+                                               (roost-test--task "2222222222222222" "running")))))
+     ;; Twenty minutes without an event: quiet, dim, and not waiting.
+     (should (roost--quiet-p task))
+     (should-not (roost--quiet-p busy))
+     (should (equal (roost--row-word task) "quiet"))
+     (should (equal (roost--row-word busy) "running"))
+     (should-not (roost--waiting-p task))
+     (let ((row (roost--sidebar-row task 40)))
+       (should (string-match-p "\\` fix auth +quiet\\'" row))
+       (should (eq (get-text-property (string-search "quiet" row) 'face row) 'roost-dim)))
+     (should (string-match-p " running\\'" (roost--sidebar-row busy 40)))
+     (should (string-match-p "  quiet  " (roost--dashboard-row task (roost--dashboard-layout (list task busy) 120)
+                                                              120)))
+     (should (string-match-p "1 quiet" (substring-no-properties (roost--summary (list task busy)))))
+     ;; Only a working agent is.
+     (should-not (roost--quiet-p (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200)))
+                                                                (roost-test--task "3333333333333333" "ready")))))
+     (let ((roost-quiet-after nil))
+       (should-not (roost--quiet-p task))))))
+
+(ert-deftest roost-a-task-whose-events-come-far-apart-is-quiet-later ()
+  (roost-test--isolated
+   (let* ((roost-quiet-after 600)
+          (id "1111111111111111")
+          (event (lambda (seconds-ago &optional status)
+                   (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago seconds-ago)))
+                                                  (roost-test--task id (or status "running")))))))
+     ;; Its tests take ten minutes between events, while it works.
+     (funcall event 3600)
+     (funcall event 3000)
+     (should (equal (gethash (roost--key (funcall event 2400)) roost--event-gaps) '(600.0 600.0)))
+     ;; So it is quiet only past half an hour, which 40 minutes is.
+     (should (= (roost--quiet-threshold (funcall event 2400)) 1800.0))
+     (should (roost--quiet-p (funcall event 2400)))
+     ;; An event 12 minutes later makes it 36 minutes, past its 28.
+     (should-not (roost--quiet-p (funcall event 1700)))
+     (should (= (roost--quiet-threshold (funcall event 1700)) 2100.0))
+     ;; A reply read before the latest changes nothing.
+     (funcall event 2000)
+     (should (equal (gethash (roost--key (funcall event 1700)) roost--event-gaps) '(700.0 600.0 600.0)))
+     ;; A gap after it stopped working isn't one of its own.
+     (let ((other "2222222222222222"))
+       (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 9000))) (roost-test--task other "ready")))
+       (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 60))) (roost-test--task other "running")))
+       (should-not (gethash (roost--key (roost-test--task other)) roost--event-gaps)))
+     ;; Retired, its gaps go with it.
+     (funcall event 1000 "retired")
+     (should-not (gethash (roost--key (roost-test--task id)) roost--event-gaps)))))
 
 (ert-deftest roost-qualified-task-identity ()
   (roost-test--isolated
