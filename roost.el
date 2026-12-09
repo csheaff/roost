@@ -13837,7 +13837,11 @@ Hide any other row's."
                                             'roost-current 'default)
                                   'mouse-face 'highlight 'help-echo echo row))
               (overlay-put overlay 'after-string
-                           (roost--row-menu-button row (roost--row-menu-frame (current-buffer))))
+                           (let ((button (roost--row-menu-button row (roost--row-menu-frame (current-buffer)))))
+                             ;; On the current task's band, as its own button is.
+                             (when (get-text-property pos 'roost-row-current)
+                               (add-face-text-property 0 (length button) 'roost-current t button))
+                             button))
               (setq roost--row-hover overlay)
               (roost--row-hover-watch roost--note-mouse-interval))))))))
 
@@ -15842,7 +15846,8 @@ Collapsed, it is a strip with a button to expand it; see
                    ;; and fits.  A narrower row keeps those, and mouse-3.
                    ;; On hover, any row but the current task's shows its
                    ;; button only while the mouse is over it, over its
-                   ;; status: see `roost--row-hover-show'.
+                   ;; status: see `roost--row-hover-show'.  The current
+                   ;; task's does too where it can't end with it, below.
                    (current (roost--current-task-p task))
                    (hover (not current))
                    (text (roost--sidebar-row task (if hover width (- width 3))))

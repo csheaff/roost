@@ -1076,8 +1076,9 @@ From the window it is in, or the one beside it, as from a terminal."
 
 (defun roost-sweep--check-hover (view state width)
   "Problems hovering over STATE's row in VIEW at WIDTH, a sidebar.
-Each row but the current task's shows its button while the mouse is
-over it: over its status, in the window under the mouse alone, keeping
+Each row without a button of its own, which is every row but the
+current task's and that one where it can't end with its button, shows
+its button while the mouse is over it: over its status, in the window under the mouse alone, keeping
 the row's width; its click shows that task's actions; a redraw keeps
 it; and it goes once the mouse leaves the window."
   (let (problems)

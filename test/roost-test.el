@@ -3684,7 +3684,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                                        (concat (overlay-get overlay 'display)
                                                                (overlay-get overlay 'after-string))))))))))
                (roost--render-sidebar)
-               ;; Only the current task's row has its button without hover.
+               ;; Only the current task's row has its button without hover,
+               ;; where it has room for it.
                (should (string-suffix-p "permission  ⋯" (funcall shown '("dev" "1111111111111111"))))
                (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222"))))
                (should-not (seq-find (lambda (o) (overlay-get o 'display)) (overlays-in (point-min) (point-max))))
@@ -3760,6 +3761,9 @@ terminal's, on a pty.  Skips the test where it can't be made."
                        (should (string-suffix-p "  ⋯" (funcall shown '("dev" "1111111111111111"))))
                        (should (eq (get-text-property 0 'face (overlay-get roost--row-hover 'display))
                                    'roost-current))
+                       (let ((button (overlay-get roost--row-hover 'after-string)))
+                         (should (memq 'roost-current
+                                       (ensure-list (get-text-property (1- (length button)) 'face button)))))
                        (roost--row-hover-hide))))))
            (roost--row-hover-hide)
            (kill-buffer)))))))
