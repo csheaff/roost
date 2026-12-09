@@ -608,6 +608,17 @@ run in its terminal. Beside the terminal, where the reply is the terminal's,
 a task without a pull request leaves `Checks` out. Roost judges neither, and
 gives no score or verdict on whether to merge.
 
+`M-x roost-check` runs a command that checks the task's work, such as
+`make test`, in its worktree, in a compilation buffer, on another host
+over TRAMP. It offers the command you last ran for the task, or
+`roost-check-command` as the project sets it in its primary checkout's
+`.dir-locals.el` (not the worktree's, which the agent can change), for
+you to confirm or change. Under `Checks`, the panel then says how it went,
+as `✓ make test passed here at 14:02`, with a button for its output, and
+says when the task changed since it ran: its Git state moved, or its agent
+had an event. It is the check of someone other than the agent, run where
+you can see it. Roost merges nothing on it, and `m` doesn't wait for it.
+
 ### Since you last looked
 
 Opening a task with `r`, or its whole diff with
@@ -1126,6 +1137,9 @@ header line. A failed creation keeps the draft.
   tool adds to each request the agent makes, and a page shows only in a
   graphical Emacs built with xwidgets. For tasks started after you turn it
   on.
+- `roost-check-command` (nil): what `M-x roost-check` offers to run in a
+  task's worktree; a project can set its own in `.dir-locals.el`
+  ([What a merge rests on](#what-a-merge-rests-on)).
 - `roost-large-change` (`(:lines 400 :files 10 :directories 3)`): when a
   task's row gets its `±`. Leave one out to mark by the others, as
   `(:lines 400)`; nil marks none

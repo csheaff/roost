@@ -116,10 +116,14 @@ account, with no badge or verdict.
   agent-deck's does, would show them in the sidebar and mode line, and for a
   task stopped by a limit, when it resets. Pro and Max plans only, and each
   session reports what it saw last. Orca shows usage in its status bar.
-- **Scripts beyond setup.** A teardown command before a worktree is removed,
-  a check command that must pass before `m` (the local stand-in for the CI
-  a pull request runs, which `m` skips, its result under the task panel's
-  Checks, saying it ran here), and a block of ports per task
+- **Scripts beyond setup.** A check command, run by hand, is on branch
+  `next/check-command`: `M-x roost-check` runs it in a task's worktree,
+  and its result shows under the task panel's Checks, saying it ran here
+  and whether the task changed since. Still to try: having it pass before
+  `m` (the local stand-in for the CI a pull request runs, which `m`
+  skips), running it in a clean worktree as the evidence entry under
+  [Toward 2027](#toward-2027) asks, a teardown command before a worktree
+  is removed, and a block of ports per task
   (`$ROOST_PORT`) so two tasks' servers don't collide. A remote task's port
   can be forwarded over the SSH connection Roost already shares. From
   Conductor (setup, run and archive scripts, ten ports per workspace),

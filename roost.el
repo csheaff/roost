@@ -491,6 +491,16 @@ find less and take longer; the numbers are rough."
   :type '(choice (const :tag "Mark none" nil)
                  (plist :tag "Mark at" :options ((:lines natnum) (:files natnum) (:directories natnum)))))
 
+(defcustom roost-check-command nil
+  "A command that checks a task's work in its worktree, as \"make test\".
+\\[roost-check] offers it, to run there in a compilation buffer, and the
+task panel says how it went beside the pull request's checks.  A
+project sets its own in its primary checkout's .dir-locals.el, not a
+task's worktree, which the agent can change; it is safe to set there,
+since you confirm the command before it runs, as for `compile-command'."
+  :type '(choice (const :tag "None" nil) (string :tag "Command"))
+  :safe #'stringp)
+
 (defcustom roost-program-status nil
   "Whether Roost reads the status an agent reports to its terminal.
 Claude Code 2.1.295, Codex 0.163.0 and Pi 1.1.0 and later report
@@ -716,6 +726,13 @@ Plain, as the sign tells them apart; inherit `error' to colour them.")
          (or (locate-library "roost") file)
        file)))
   "Directory holding roost.el and scripts/roost_remote.py.")
+
+(defvar roost--checks (make-hash-table :test 'equal)
+  "The latest check run in each task's worktree, by task key.
+A plist: `:command', `:buffer', `:started' and `:finished' times,
+`:status' (`running', `passed' or `failed'), `:message', Compilation's
+word on how it ended, and `:stamp' and `:updated', the task's
+`gitStamp' and `updatedAt' as it started.  See `roost-check'.")
 
 (defvar roost--tasks (make-hash-table :test 'equal)
   "Cached task records keyed by (HOST ID).")
@@ -1617,7 +1634,8 @@ A reply to create read before then can come after.")
              (remhash key roost--telling)
              (remhash key roost--told-here)
              (remhash key roost--sent-at)
-             (remhash key roost--untold))
+             (remhash key roost--untold)
+             (remhash key roost--checks))
             ((or (roost--judged-p task) (not (eq had 'unknown))) (puthash key turn roost--pr-verdicts)))
       ;; One held about it that is so no longer goes no more, though the
       ;; task may come to be so again before it would go.
@@ -9108,6 +9126,99 @@ there are no CI results, which looks unlike checks that passed.  As
                (roost--insert-indented (format "Run on %s as pushed, not on %s" number (string-join since " or "))
                                        'roost-dim))))))))
 
+;;;; Checks run here
+
+(defvar-local roost--check-key nil
+  "The key of the task whose check this compilation buffer runs.")
+
+(defun roost-check (&optional task)
+  "Run a command that checks TASK's work, in its worktree.
+It offers the command last run for the task, or `roost-check-command'
+as its project sets it, to confirm or change, and runs it there in a
+compilation buffer, on another host over TRAMP.  The task panel says
+how it went, under what a merge rests on, and whether the task changed
+since.  Roost merges nothing on it, and `m' doesn't wait for it."
+  (interactive)
+  (let* ((task (roost--choose task))
+         (key (roost--key task))
+         ;; As the cache has it now, whatever the caller held.
+         (task (or (gethash key roost--tasks) task))
+         (last (gethash key roost--checks)))
+    (when (or (roost--field task 'conversation) (not (roost--field task 'worktree)))
+      (user-error "%s has no worktree to check" (roost--field task 'name)))
+    (when (roost--field task 'worktreeMissing)
+      (user-error "%s's worktree is gone" (roost--field task 'name)))
+    (when (and (eq (plist-get last :status) 'running)
+               (buffer-live-p (plist-get last :buffer))
+               (get-buffer-process (plist-get last :buffer)))
+      (user-error "%s's check still runs: see %s" (roost--field task 'name)
+                  (buffer-name (plist-get last :buffer))))
+    (let* ((default (or (plist-get last :command)
+                        (and (roost--field task 'repo)
+                             (roost--project-value (file-name-as-directory (roost--project-directory task))
+                                                   'roost-check-command))
+                        roost-check-command))
+           (command (read-shell-command (format "Check %s with: " (roost--field task 'name))
+                                        default))
+           (name (format "*roost check: %s*" (roost--field task 'name))))
+      (when (string-blank-p command)
+        (user-error "No command to check with"))
+      (let* ((default-directory (roost--remote-directory task))
+             (buffer (compilation-start command nil (lambda (_) name))))
+        (with-current-buffer buffer
+          (setq roost--check-key key)
+          (add-hook 'compilation-finish-functions #'roost--check-finished nil t))
+        (puthash key (list :command command :buffer buffer :started (current-time) :status 'running
+                           :stamp (roost--field task 'gitStamp) :updated (roost--field task 'updatedAt))
+                 roost--checks)
+        (roost--redraw)
+        buffer))))
+
+(defun roost--check-finished (buffer how)
+  "Record how the check in BUFFER ended, as Compilation's HOW says."
+  (when-let* ((key (buffer-local-value 'roost--check-key buffer))
+              (check (gethash key roost--checks))
+              ((eq (plist-get check :buffer) buffer)))
+    (puthash key (append (list :status (if (string-prefix-p "finished" how) 'passed 'failed)
+                               :message (string-trim how)
+                               :finished (current-time))
+                         check)
+             roost--checks)
+    (roost--redraw)))
+
+(defun roost--check-changed-since-p (task check)
+  "Whether TASK may have changed since CHECK, one of `roost--checks', started.
+Its Git state moved, or its agent had an event since."
+  (or (not (equal (roost--field task 'gitStamp) (plist-get check :stamp)))
+      (when-let* ((updated (roost--time (roost--field task 'updatedAt))))
+        (time-less-p (plist-get check :started) updated))))
+
+(defun roost--insert-local-check (task)
+  "Insert, in TASK's panel, how the check last run here went, if one was.
+See `roost-check'."
+  (when-let* ((check (gethash (roost--key task) roost--checks)))
+    (let* ((status (plist-get check :status))
+           (command (plist-get check :command))
+           (when (format-time-string "%H:%M" (or (plist-get check :finished) (plist-get check :started))))
+           (line (pcase status
+                   ('running (concat (propertize "…" 'face 'roost-dim) " " command " runs here"))
+                   ('passed (concat (propertize "✓" 'face 'roost-dim) " " command " passed here at " when))
+                   (_ (concat (propertize "✗" 'face 'roost-status-failed) " " command " failed here at " when
+                              (when-let* ((message (plist-get check :message))
+                                          ((string-match "code \\([0-9]+\\)" message)))
+                                (format " (exit %s)" (match-string 1 message)))))))
+           (buffer (plist-get check :buffer)))
+      (insert "  " line)
+      ;; Its output, while Emacs keeps it.
+      (when (buffer-live-p buffer)
+        (insert "  ")
+        (insert-text-button "output" 'follow-link t 'face 'roost-dim
+                            'help-echo (format "mouse-1: show %s" (buffer-name buffer))
+                            'action (lambda (_) (pop-to-buffer buffer))))
+      (insert "\n")
+      (when (and (not (eq status 'running)) (roost--check-changed-since-p task check))
+        (roost--insert-indented "The task changed since it ran: M-x roost-check runs it again" 'roost-dim)))))
+
 (defconst roost--review-threads-shown 5
   "How many open review threads a task panel lists before counting the rest.")
 
@@ -13465,6 +13576,7 @@ own.  BESIDE means the agent's terminal is on screen."
     ;; reply, which the terminal shows rather than the panel.
     (when (and evidence (or (roost--pr-state (roost--pr-view task)) (not beside)))
       (roost--insert-checks task)
+      (roost--insert-local-check task)
       (roost--insert-review-threads task width))
     (unless beside
       (roost--insert-latest-reply task width evidence))))
