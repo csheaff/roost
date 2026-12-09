@@ -581,7 +581,9 @@ top-level directories they are in, `In docs/, src/, test/ and the top
 level`. When that branch is behind its upstream, such as `origin/main`,
 with no commits of its own, the count is from the upstream as your last
 fetch left it, so work upstream that you haven't pulled isn't counted as
-the task's; the same goes for how many commits the task is ahead. A task whose changes reach 400 lines (added and removed together),
+the task's; the same goes for how many commits the task is ahead, its
+diff and unmerged commits in Magit and the commits a pull request's text
+lists. A task whose changes reach 400 lines (added and removed together),
 10 files or 3 top-level directories gets a dim `±` after its name in the
 sidebar and dashboard, so you can tell an hour of reading from ten minutes
 before you open Magit; hover over the row for its numbers. The mark only
