@@ -864,7 +864,9 @@ keys act on the task it sits under.
 In the sidebar, a small `⋯` button shows them too, so a click there and
 one on "Retire or discard…" finishes a task. It takes the place of a
 row's status while the mouse is over the row, and goes soon after the
-mouse leaves; the current task's row always ends with it. Emacs on macOS
+mouse leaves; the current task's row ends with it, or shows it on hover
+too when the sidebar is too narrow for it or the row's status is a mark
+such as `!`. Emacs on macOS
 tells Roost where the mouse is only while Emacs is the active app. Where
 Emacs can't draw images, or `roost-decorate` is off, the button is a
 plain `⋯`.

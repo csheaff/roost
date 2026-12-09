@@ -27,8 +27,9 @@ What each release changes, and what to do when upgrading. Newest first.
   upgrading.
 
 - A task's row in the sidebar shows a small `⋯` button while the mouse
-  is over it, in place of its status, and the current task's row always
-  ends with one. A click on it shows the task's actions, as `mouse-3` on
+  is over it, in place of its status, and the current task's row ends
+  with one, or shows it on hover too where the sidebar is too narrow for
+  it or its status is a mark such as `!`. A click on it shows the task's actions, as `mouse-3` on
   the row does, so you can finish a task, or do anything else to it, with
   the mouse alone. Task menus put "Retire or discard…" second, under
   "Open agent terminal". The current task's name and status have three

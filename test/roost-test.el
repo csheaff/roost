@@ -3684,7 +3684,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                                        (concat (overlay-get overlay 'display)
                                                                (overlay-get overlay 'after-string))))))))))
                (roost--render-sidebar)
-               ;; Only the current task's row has its button without hover.
+               ;; Only the current task's row has its button without hover,
+               ;; where it has room for it.
                (should (string-suffix-p "permission  ⋯" (funcall shown '("dev" "1111111111111111"))))
                (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222"))))
                (should-not (seq-find (lambda (o) (overlay-get o 'display)) (overlays-in (point-min) (point-max))))
@@ -3729,7 +3730,41 @@ terminal's, on a pty.  Skips the test where it can't be made."
                      (roost--row-hover-check (list nil 0) 0.25))
                    (should-not roost--row-hover)
                    (should-not roost--row-hover-timer)
-                   (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222")))))))
+                   (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222")))))
+                 ;; Collapsed, the sidebar keeps no button of a row it hides.
+                 (funcall help window (current-buffer) row)
+                 (should roost--row-hover)
+                 (let ((roost--sidebar-collapsed t))
+                   (roost--render-sidebar))
+                 (should-not roost--row-hover)
+                 (should-not roost--row-hover-timer)
+                 (should-not (seq-find (lambda (o) (overlay-get o 'after-string))
+                                       (overlays-in (point-min) (point-max))))
+                 (roost--render-sidebar))
+               ;; With no room for its button, or with a mark for its status,
+               ;; the current task's row shows it on hover, as the others do,
+               ;; on the current task's band.
+               (pcase-dolist (`(,width ,status ,branch)
+                              '((24 "permission" nil) (30 "idle" "a-branch-made-in-its-worktree")))
+                 (progn
+                   (roost--cache-task "dev" (append `((name . "budget-alerts") (repo . "/srv/ledger")
+                                                      (worktreeBranch . ,branch))
+                                                    (roost-test--task "1111111111111111" status)))
+                   (cl-letf (((symbol-function 'roost--narrowest-width) (lambda (&rest _) width)))
+                     (roost--render-sidebar)
+                     (let* ((row (roost--task-row '("dev" "1111111111111111")))
+                            (help (get-text-property row 'help-echo)))
+                       (should (get-text-property row 'roost-row-hover))
+                       (should-not (text-property-any row (save-excursion (goto-char row) (line-end-position))
+                                                      'keymap roost--row-menu-map))
+                       (funcall help window (current-buffer) row)
+                       (should (string-suffix-p "  ⋯" (funcall shown '("dev" "1111111111111111"))))
+                       (should (eq (get-text-property 0 'face (overlay-get roost--row-hover 'display))
+                                   'roost-current))
+                       (let ((button (overlay-get roost--row-hover 'after-string)))
+                         (should (memq 'roost-current
+                                       (ensure-list (get-text-property (1- (length button)) 'face button)))))
+                       (roost--row-hover-hide))))))
            (roost--row-hover-hide)
            (kill-buffer)))))))
 

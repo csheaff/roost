@@ -1076,8 +1076,9 @@ From the window it is in, or the one beside it, as from a terminal."
 
 (defun roost-sweep--check-hover (view state width)
   "Problems hovering over STATE's row in VIEW at WIDTH, a sidebar.
-Each row but the current task's shows its button while the mouse is
-over it: over its status, in the window under the mouse alone, keeping
+Each row without a button of its own, which is every row but the
+current task's and that one where it can't end with its button, shows
+its button while the mouse is over it: over its status, in the window under the mouse alone, keeping
 the row's width; its click shows that task's actions; a redraw keeps
 it; and it goes once the mouse leaves the window."
   (let (problems)
@@ -1100,9 +1101,13 @@ it; and it goes once the mouse leaves the window."
                                                        (overlay-get overlay 'after-string))))))))
             (unwind-protect
                 (if (not (and row (get-text-property row 'roost-row-hover) (functionp help)))
-                    ;; Nothing to hover is right only on the current task's row.
-                    (when (and row (not (roost--current-task-p
-                                         (gethash (roost-sweep--key state) roost--tasks))))
+                    ;; Nothing to hover is right only on the current task's
+                    ;; row, and only when the row ends with its button.
+                    (when (and row (not (and (roost--current-task-p
+                                              (gethash (roost-sweep--key state) roost--tasks))
+                                             (text-property-any row (save-excursion (goto-char row)
+                                                                                    (line-end-position))
+                                                                'keymap roost--row-menu-map))))
                       (push (format "its row, shown %s, has no button for the mouse" place) problems))
                   (let ((width (save-excursion (goto-char row)
                                                (string-width (buffer-substring row (line-end-position))))))
