@@ -134,6 +134,7 @@ ghostel-tmux, the default, choose it themselves."
          (roost--next-run nil)
          (roost--held-notices nil) (roost--notice-timer nil) (roost--resuming nil)
          (roost--side-widths nil)
+         (roost--risky-paths-read (make-hash-table :test 'equal))
          (roost--perspectives (make-hash-table :test 'equal)))
      (set-frame-parameter nil 'roost-task nil)
      ;; Watching the layout, as Roost is once it has shown a terminal or a
@@ -9121,6 +9122,126 @@ the host records, and the host what each sends."
      (dolist (width '(150 100 75 60 50 45))
        (should (<= (string-width (roost--dashboard-row (car tasks) (roost--dashboard-layout tasks width) width))
                    width))))))
+
+(ert-deftest roost-risky-path-patterns-match-as-gitignore-does ()
+  (let ((matches (lambda (pattern path) (string-match-p (roost--risky-path-regexp pattern) path))))
+    ;; A name alone matches it anywhere, as a file or a directory.
+    (should (funcall matches "Makefile" "Makefile"))
+    (should (funcall matches "Makefile" "tools/Makefile"))
+    (should (funcall matches "auth" "src/auth/token.py"))
+    (should-not (funcall matches "Makefile" "Makefile.am"))
+    (should-not (funcall matches "auth" "src/oauth.py"))
+    ;; A slash ties it to the top; a last one, to a directory.
+    (should (funcall matches ".github/workflows/" ".github/workflows/ci.yml"))
+    (should-not (funcall matches ".github/workflows/" "docs/.github/workflows/ci.yml"))
+    (should-not (funcall matches ".github/workflows/" ".github/workflows"))
+    (should (funcall matches "/setup.py" "setup.py"))
+    (should-not (funcall matches "/setup.py" "pkg/setup.py"))
+    ;; Stars within a name and across directories.
+    (should (funcall matches "*.lock" "web/yarn.lock"))
+    (should-not (funcall matches "src/*.py" "src/auth/token.py"))
+    (should (funcall matches "src/**/*.py" "src/auth/token.py"))
+    (should (funcall matches "src/**/*.py" "src/main.py"))
+    (should (funcall matches "**/migrations/**" "app/db/migrations/0001.sql"))
+    (should (funcall matches "release-?.sh" "release-2.sh"))
+    ;; Characters a regexp would read are only themselves.
+    (should-not (funcall matches "a.b" "axb"))
+    (should (funcall matches "c++/" "c++/x.cc"))))
+
+(ert-deftest roost-a-task-that-changes-a-risky-path-is-marked ()
+  (roost-test--isolated
+   (let* ((project (make-temp-file "roost-project" t))
+          (files '(((path . ".github/workflows/ci.yml") (added . 2) (deleted . 1) (uncommitted . t))
+                   ((path . "src/auth/token.py") (added . 9) (deleted . 0))
+                   ((path . "docs/guide.md") (from . "auth/guide.md") (added . 1) (deleted . 1))
+                   ((path . "README.md") (added . 1) (deleted . 0))))
+          (task (roost--cache-task nil (append `((repo . ,project) (files . ,files)
+                                                 (size (added . 13) (deleted . 2) (files . 4)
+                                                       (directories ".github" "src") (topLevel . t)))
+                                               (roost-test--task "1111111111111111" "ready"))))
+          (plain (roost--cache-task nil (append `((repo . ,project) (name . "typo")
+                                                  (files ((path . "README.md") (added . 1) (deleted . 0))))
+                                                (roost-test--task "2222222222222222" "ready")))))
+     (unwind-protect
+         (progn
+           ;; With nothing set, nothing is marked.
+           (should-not (roost--risky-files task))
+           (should-not (roost--risky-mark task))
+           (clrhash roost--risky-paths-read)
+           ;; A project sets its own, read without asking about the rest
+           ;; of its local variables.
+           (with-temp-file (expand-file-name ".dir-locals.el" project)
+             (prin1 '((nil . ((roost-risky-paths . (".github/" "auth/"))
+                              (compile-command . "make it"))))
+                    (current-buffer)))
+           (should (equal (roost--risky-files task)
+                          '(".github/workflows/ci.yml" "src/auth/token.py" "docs/guide.md")))
+           (should-not (roost--risky-files plain))
+           ;; Read once a session.
+           (delete-file (expand-file-name ".dir-locals.el" project))
+           (should (equal (length (roost--risky-files task)) 3))
+           ;; A mark in the colour of a word to read, on its rows.
+           (let ((roost-watch-mode t) (roost--name-counts nil))
+             (let ((row (roost--sidebar-row task 40)))
+               (should (string-match-p "\\` fix auth ⚑ +ready\\'" row))
+               (should (eq (get-text-property (string-search "⚑" row) 'face row)
+                           'roost-status-permission)))
+             (should-not (string-match-p "⚑" (roost--sidebar-row plain 40)))
+             (should (string-match-p "\\`  . fix auth ⚑  "
+                                     (roost--dashboard-row task (roost--dashboard-layout (list task plain) 120)
+                                                           120)))
+             ;; Cutting the name keeps it.
+             (should (string-suffix-p " ⚑" (roost--row-name task 6)))
+             ;; Its help names the paths, two and a count.
+             (should (equal (roost--marks-echo task)
+                            "⚑ Changes .github/workflows/ci.yml, src/auth/token.py and 1 more\n"))
+             (with-temp-buffer
+               (roost-sidebar-list-mode)
+               (roost--render-sidebar)
+               (goto-char (roost--task-row (roost--key task)))
+               (search-forward "⚑")
+               (should (string-match-p "\n⚑ Changes \\.github/workflows/ci\\.yml"
+                                       (get-text-property (1- (point)) 'roost-row-echo)))))
+           ;; The task panel says which, under what it changed.
+           (with-temp-buffer
+             (roost--insert-changes task 80 nil)
+             (goto-char (point-min))
+             (should (search-forward "⚑ Changes .github/workflows/ci.yml, src/auth/token.py and 1 more, on `roost-risky-paths'"
+                                     nil t)))
+           ;; Set off, nothing is marked.
+           (let ((roost-risky-paths nil))
+             (clrhash roost--risky-paths-read)
+             (should-not (roost--risky-files task))))
+       (delete-directory project t)))))
+
+(ert-deftest roost-risky-paths-of-a-remote-project-wait-for-a-connection ()
+  (roost-test--isolated
+   (let ((task (roost--cache-task "dev" (append '((repo . "/home/user/work/app")
+                                                  (files ((path . "deploy/prod.yml") (added . 1) (deleted . 0))))
+                                                (roost-test--task "1111111111111111" "ready"))))
+         (read nil))
+     (cl-letf (((symbol-function 'roost--read-risky-paths) (lambda (&rest _) (setq read t) '("deploy/"))))
+       ;; Not connected: no row waits on the network, and your own value
+       ;; applies.
+       (cl-letf (((symbol-function 'file-remote-p)
+                  (lambda (_file &optional _identification connected) (if connected nil "/ssh:dev:"))))
+         (let ((roost-risky-paths '("prod.yml")))
+           (should (equal (roost--risky-files task) '("deploy/prod.yml")))
+           (should-not read)))
+       ;; Connected, it reads the project's.
+       (cl-letf (((symbol-function 'file-remote-p) (lambda (&rest _) "/ssh:dev:")))
+         (should (equal (roost--risky-files task) '("deploy/prod.yml")))
+         (should read)))
+     ;; Reading the project to start a task there reads them too.
+     (let ((directory (make-temp-file "roost-project" t)))
+       (unwind-protect
+           (let ((roost--project-values (list t)))
+             (with-temp-file (expand-file-name ".dir-locals.el" directory)
+               (prin1 '((nil . ((roost-risky-paths . ("infra/"))))) (current-buffer)))
+             (roost--project-value (file-name-as-directory directory) 'roost-setup-command)
+             (should (equal (gethash (file-name-as-directory directory) roost--risky-paths-read)
+                            '(("infra/")))))
+         (delete-directory directory t))))))
 
 (ert-deftest roost-a-large-change-is-marked-and-waits-for-nothing ()
   (roost-test--isolated

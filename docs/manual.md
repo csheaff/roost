@@ -588,6 +588,24 @@ review find that reviewers catch less, and take longer, as changes grow and
 spread; they support marking large changes more than these exact numbers,
 which you can change with `roost-large-change`.
 
+A task that changes a path you named in `roost-risky-paths` gets a `⚑`
+after its name, in the colour of a status to read, and the task panel
+names the paths under its changed files. Name the paths whose changes you
+want to read closely, as CI workflows, authentication or releases, with
+patterns as in `.gitignore`:
+
+```elisp
+((nil . ((roost-risky-paths . (".github/workflows/" "auth/" "*.lock")))))
+```
+
+in a project's `.dir-locals.el`, or for every project in your own
+configuration. Emacs reads it without asking, once a session; a project on
+another host is read once you start a task there or Emacs is connected to
+it, as for review in Magit. Roost matches the files the panel can list,
+the first 50; a task with more is marked `±` too. Like `±`, the mark is
+not a verdict: the task doesn't count as waiting for it, and nothing is
+approved or merged for it.
+
 ### What a merge rests on
 
 Under the files, the task panel lists
@@ -1130,6 +1148,9 @@ header line. A failed creation keeps the draft.
   task's row gets its `±`. Leave one out to mark by the others, as
   `(:lines 400)`; nil marks none
   ([How large a change is](#how-large-a-change-is)).
+- `roost-risky-paths` (nil): patterns, as in `.gitignore`, of paths whose
+  changes mark a task's row `⚑`; a project can set its own in
+  `.dir-locals.el` ([How large a change is](#how-large-a-change-is)).
 - `roost-notes-file`: review notes not yet sent, kept across sessions.
   Faces `roost-note` and `roost-note-button` color the notes and the `+`.
   Two Emacs on one machine can share this file, `roost-hosts-file` and
