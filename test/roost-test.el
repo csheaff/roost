@@ -17527,9 +17527,10 @@ it of the same ID's, or nil for the first."
            ;; With no page left, nothing is left to tidy.
            (should-not (memq #'roost--reading-left (default-value 'window-buffer-change-functions)))))))))
 
-(ert-deftest roost-a-page-left-from-its-menu-is-put-away ()
+(ert-deftest roost-a-page-left-from-its-menu-gives-its-window-back ()
   ;; A command from the page's menu can put its own buffer in the page's
-  ;; window; the window is kept as it was, and the page goes, as with q.
+  ;; window; the window is kept as it was, as with q, and the panel's
+  ;; Read reads again.  The page stays for another tab that may show it.
   (roost-test--isolated
    (save-window-excursion
      (delete-other-windows)
@@ -17537,7 +17538,8 @@ it of the same ID's, or nil for the first."
                                                    (roost-test--task "1111111111111111" "ready"))))
             (reading (get-buffer-create "*budget: conversation*"))
             (shell (get-buffer-create "*budget: shell*"))
-            (window (selected-window)))
+            (window (selected-window))
+            redrawn)
        (unwind-protect
            (progn
              (switch-to-buffer reading)
@@ -17547,21 +17549,57 @@ it of the same ID's, or nil for the first."
              ;; V in the menu says what it does from here.
              (cl-letf (((symbol-function 'roost--dispatch-task) (lambda () task)))
                (should (equal (roost--read-conversation-description) "Back from conversation")))
-             ;; While the page shows, nothing changes.
-             (roost--reading-left nil)
+             (cl-letf (((symbol-function 'roost--reading-changed)
+                        (lambda (key) (push key redrawn))))
+               ;; While the page shows, nothing changes.
+               (roost--reading-left nil)
+               (should (window-parameter window 'roost-reading-dedicated))
+               (should-not redrawn)
+               (switch-to-buffer shell)
+               (roost--reading-left nil)
+               (should (equal redrawn (list (roost--key task)))))
              (should (buffer-live-p reading))
-             (should (window-parameter window 'roost-reading-dedicated))
-             (switch-to-buffer shell)
-             (roost--reading-left nil)
-             (should-not (buffer-live-p reading))
              (should-not (window-parameter window 'roost-reading-dedicated))
              (should (window-dedicated-p window))
-             (should-not (memq #'roost--reading-left (default-value 'window-buffer-change-functions)))
              (cl-letf (((symbol-function 'roost--dispatch-task) (lambda () task)))
-               (should (equal (roost--read-conversation-description) "Read conversation"))))
+               (should (equal (roost--read-conversation-description) "Read conversation")))
+             ;; The hook stays while a page is left, and goes with the last.
+             (should (memq #'roost--reading-left (default-value 'window-buffer-change-functions)))
+             (kill-buffer reading)
+             (roost--reading-left nil)
+             (should-not (memq #'roost--reading-left (default-value 'window-buffer-change-functions))))
          (set-window-dedicated-p window nil)
          (remove-hook 'window-buffer-change-functions #'roost--reading-left)
+         (when (buffer-live-p reading) (kill-buffer reading))
          (kill-buffer shell))))))
+
+(ert-deftest roost-a-page-read-in-another-tab-is-there-when-you-come-back ()
+  ;; The page read in one tab is in no live window while another tab
+  ;; shows, but the first tab keeps its windows aside, as a window
+  ;; configuration does here: switching back shows the page.
+  (roost-test--isolated
+   (save-window-excursion
+     (delete-other-windows)
+     (let* ((task (roost--cache-task "dev" (append '((name . "budget"))
+                                                   (roost-test--task "1111111111111111" "ready"))))
+            (reading (get-buffer-create "*budget: conversation*"))
+            (other (get-buffer-create "*budget: other*"))
+            tab)
+       (unwind-protect
+           (progn
+             (switch-to-buffer reading)
+             (setq-local roost--reading (roost--key task))
+             (add-hook 'window-buffer-change-functions #'roost--reading-left)
+             (setq tab (current-window-configuration))
+             (switch-to-buffer other)
+             (should-not (get-buffer-window reading t))
+             (roost--reading-left nil)
+             (should (buffer-live-p reading))
+             (set-window-configuration tab)
+             (should (eq (window-buffer) reading)))
+         (remove-hook 'window-buffer-change-functions #'roost--reading-left)
+         (when (buffer-live-p reading) (kill-buffer reading))
+         (kill-buffer other))))))
 
 (ert-deftest roost-the-panels-read-goes-back-while-the-page-shows ()
   ;; The panel's Read reads Terminal while the conversation is on screen,

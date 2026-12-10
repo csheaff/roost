@@ -12961,19 +12961,21 @@ own HTML renderer sets the page."
 (defun roost--reading-left (frame)
   "Tidy up after a window of FRAME left a conversation to read some
 other way than \\`q', as a command from its menu can: as
-`roost--leave-reading' does, keep the window as it was kept before,
-and put away a page no window shows.  For `window-buffer-change-functions',
-which gives a frame, or as a buffer's own, a window."
-  (dolist (window (window-list (if (windowp frame) (window-frame frame) frame) 'no-minibuffer))
-    (when-let* ((kept (window-parameter window 'roost-reading-dedicated))
-                ((not (buffer-local-value 'roost--reading (window-buffer window)))))
-      (set-window-parameter window 'roost-reading-dedicated nil)
-      (set-window-dedicated-p window (car kept))))
-  (dolist (buffer (roost--reading-pages))
-    (unless (get-buffer-window buffer t)
-      (let ((key (buffer-local-value 'roost--reading buffer)))
-        (kill-buffer buffer)
-        (roost--reading-changed key))))
+`roost--leave-reading' does, keep the window as it was kept before.
+The page itself stays, since another tab or workspace may still show
+it in a window configuration it keeps aside, and reading it again
+takes it up.  For `window-buffer-change-functions', which gives a
+frame, or as a buffer's own, a window."
+  (let (left)
+    (dolist (window (window-list (if (windowp frame) (window-frame frame) frame) 'no-minibuffer))
+      (when-let* ((kept (window-parameter window 'roost-reading-dedicated))
+                  ((not (buffer-local-value 'roost--reading (window-buffer window)))))
+        (set-window-parameter window 'roost-reading-dedicated nil)
+        (set-window-dedicated-p window (car kept))
+        (setq left t)))
+    (when left
+      (dolist (buffer (roost--reading-pages))
+        (roost--reading-changed (buffer-local-value 'roost--reading buffer)))))
   (unless (roost--reading-pages)
     (remove-hook 'window-buffer-change-functions #'roost--reading-left)))
 
