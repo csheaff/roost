@@ -119,6 +119,26 @@ your configuration or a project's `.dir-locals.el`:
 `M-x roost-check` in a task's panel or terminal runs the check. `quiet`
 needs nothing set.
 
+### Trying each feature
+
+- **Risky paths.** Set `roost-risky-paths` to a path a task will touch,
+  such as `'("README.md")`, and ask an agent to edit that file. Once it
+  has, the task's row shows `⚑` and its panel names the path. Set it back
+  to `nil` and the mark goes.
+- **Quiet tasks.** Set `roost-quiet-after` to `60` and give an agent a
+  long job, such as asking it to run `sleep 300`. After a minute with no
+  event, and three times its longest gap so far, its row says `quiet` in
+  place of `running`. The next event brings `running` back.
+- **Check command.** Set `roost-check-command` to `"make test"` in the
+  project's `.dir-locals.el`, then `M-x roost-check` in a task's panel.
+  Confirm the command, let it run, and the panel shows the result under
+  `Checks`. Change a file in the task and the panel says it changed since.
+- **Waves.** Ask a conversation to offer two or three small tasks, then
+  press `a` on one of its offers: all of them start after one question.
+  When every one has finished, the conversation gets one line saying so.
+  This is PR #345's work; that pull request and its branch stay as they
+  are.
+
 ## How the branches stay in step
 
 Each feature branch starts from main and merges into `claude-next` with a
