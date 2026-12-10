@@ -17516,9 +17516,52 @@ it of the same ID's, or nil for the first."
              (should-not (string-search "Looking" (buffer-string)))
              (should (looking-at-p "Second\\s-+ask"))
              (should (eq (keymap-lookup roost-reading-mode-map "V") #'roost-read-conversation))
+             ;; Roost's menu, for the page's task, as from its panel and
+             ;; from the terminal the page stands in for.
+             (dolist (key '("?" "C-c ?"))
+               (should (eq (key-binding (key-parse key)) #'roost-dispatch)))
+             (should (equal (roost--key (roost--task-at-point)) (roost--key task)))
              (roost-read-conversation))
            (should (eq (window-buffer) terminal))
-           (should-not (buffer-live-p reading))))))))
+           (should-not (buffer-live-p reading))
+           ;; With no page left, nothing is left to tidy.
+           (should-not (memq #'roost--reading-left (default-value 'window-buffer-change-functions)))))))))
+
+(ert-deftest roost-a-page-left-from-its-menu-is-put-away ()
+  ;; A command from the page's menu can put its own buffer in the page's
+  ;; window; the window is kept as it was, and the page goes, as with q.
+  (roost-test--isolated
+   (save-window-excursion
+     (delete-other-windows)
+     (let* ((task (roost--cache-task "dev" (append '((name . "budget"))
+                                                   (roost-test--task "1111111111111111" "ready"))))
+            (reading (get-buffer-create "*budget: conversation*"))
+            (shell (get-buffer-create "*budget: shell*"))
+            (window (selected-window)))
+       (unwind-protect
+           (progn
+             (switch-to-buffer reading)
+             (setq-local roost--reading (roost--key task))
+             (set-window-parameter window 'roost-reading-dedicated '(t))
+             (add-hook 'window-buffer-change-functions #'roost--reading-left)
+             ;; V in the menu says what it does from here.
+             (cl-letf (((symbol-function 'roost--dispatch-task) (lambda () task)))
+               (should (equal (roost--read-conversation-description) "Back from conversation")))
+             ;; While the page shows, nothing changes.
+             (roost--reading-left nil)
+             (should (buffer-live-p reading))
+             (should (window-parameter window 'roost-reading-dedicated))
+             (switch-to-buffer shell)
+             (roost--reading-left nil)
+             (should-not (buffer-live-p reading))
+             (should-not (window-parameter window 'roost-reading-dedicated))
+             (should (window-dedicated-p window))
+             (should-not (memq #'roost--reading-left (default-value 'window-buffer-change-functions)))
+             (cl-letf (((symbol-function 'roost--dispatch-task) (lambda () task)))
+               (should (equal (roost--read-conversation-description) "Read conversation"))))
+         (set-window-dedicated-p window nil)
+         (remove-hook 'window-buffer-change-functions #'roost--reading-left)
+         (kill-buffer shell))))))
 
 (ert-deftest roost-the-panels-read-goes-back-while-the-page-shows ()
   ;; The panel's Read reads Terminal while the conversation is on screen,
