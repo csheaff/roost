@@ -5931,7 +5931,11 @@ BODY gets the window and the last task's key."
           (with-temp-buffer
             (switch-to-buffer (current-buffer))
             (setq-local roost-magit-mode t)
-            (should (equal (roost--key-to-press "r") "C-c ? r"))))
+            (should (equal (roost--key-to-press "r") "C-c ? r"))
+            ;; Not for a key you will press in a terminal, which only
+            ;; Roost watching gives the menu.
+            (let ((roost-watch-mode nil))
+              (should (equal (roost--key-to-press "s" t) "s")))))
         ;; Elsewhere, as the panel, dashboard and sidebar bind it, or
         ;; as you bound it there.
         (with-temp-buffer

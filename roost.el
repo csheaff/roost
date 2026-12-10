@@ -17205,10 +17205,12 @@ task's terminal by the time you read it.  For a message naming the key,
 worked out as the message shows, from the window you are in, or came
 to the minibuffer from."
   (let ((window (if (window-minibuffer-p) (minibuffer-selected-window) (selected-window))))
-    (propertize (cond ((or (and roost-watch-mode terminal)
-                           (with-current-buffer (window-buffer (or window (selected-window)))
-                             (or roost-magit-mode
-                                 (and roost-watch-mode (roost--in-terminal t)))))
+    (propertize (cond ((if terminal
+                           ;; Not where you are now, which you will leave.
+                           roost-watch-mode
+                         (with-current-buffer (window-buffer (or window (selected-window)))
+                           (or roost-magit-mode
+                               (and roost-watch-mode (roost--in-terminal t)))))
                        (concat "C-c ? " key))
                       (command
                        (substitute-command-keys (format "\\<roost-task-info-mode-map>\\[%s]" command)))
