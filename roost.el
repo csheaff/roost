@@ -497,8 +497,8 @@ A task whose agent works says \"quiet\", dim, in place of \"running\",
 once its last event is older than this and than three times the longest
 gap between its events that Roost has seen this session, so a task
 whose tests always take a while isn't called quiet for them.  An agent
-that hangs or loops shows so, without counting as waiting.  Nil says
-it never."
+that hangs or loops shows so, without counting as waiting.  Nil, or 0,
+says it never."
   :type '(choice (const :tag "Never" nil) (natnum :tag "Seconds")))
 
 (defcustom roost-program-status nil
@@ -727,12 +727,19 @@ Plain, as the sign tells them apart; inherit `error' to colour them.")
        file)))
   "Directory holding roost.el and scripts/roost_remote.py.")
 
-(defvar roost--event-gaps (make-hash-table :test 'equal)
-  "The latest gaps between a working agent's events, in seconds, by task key.
-Newest first, as many as `roost--event-gaps-kept'.  See `roost-quiet-after'.")
+(defvar roost--quiet-notes (make-hash-table :test 'equal)
+  "What Roost noted of each task's events, by task key, as (NOTED EVENT . GAPS).
+NOTED is when this machine last cached the task, by its clock; EVENT
+when its agent's latest event came, by its host's; GAPS the latest gaps
+between its events while it worked, newest first, as many as
+`roost--event-gaps-kept'.  All in seconds.  See `roost-quiet-after'.")
 
 (defconst roost--event-gaps-kept 20
-  "How many gaps between a task's events `roost--event-gaps' keeps.")
+  "How many gaps between a task's events `roost--quiet-notes' keeps.")
+
+(defvar roost--host-clocks (make-hash-table :test 'equal)
+  "Seconds each host's clock is ahead of this machine's, by its latest reply.
+See `roost--note-host-clock'.")
 
 (defvar roost--tasks (make-hash-table :test 'equal)
   "Cached task records keyed by (HOST ID).")
@@ -1563,7 +1570,8 @@ A reply to create read before then can come after.")
 (defun roost--cache-task (host task)
   "Cache TASK from HOST and notify only on attention transitions."
   (setf (alist-get 'host task) host)
-  (dolist (field '(pushed alreadySent alreadyMade alreadyTold stale note))
+  (roost--note-host-clock host task)
+  (dolist (field '(pushed alreadySent alreadyMade alreadyTold stale note repliedAt))
     (setq task (assq-delete-all field task)))
   (when-let* ((old (gethash (roost--key task) roost--tasks)))
     ;; Looks and the agent's events move apart: the newer of each counts.
@@ -1579,7 +1587,7 @@ A reply to create read before then can come after.")
                                       old)
                                      looked)
                   old))))
-  (roost--note-event-gap task (gethash (roost--key task) roost--tasks))
+  (roost--note-events task (gethash (roost--key task) roost--tasks))
   (let* ((key (roost--key task))
          (old (gethash key roost--tasks))
          (had-merged (and old (roost--pr-merges old)))
@@ -1636,7 +1644,7 @@ A reply to create read before then can come after.")
              (remhash key roost--told-here)
              (remhash key roost--sent-at)
              (remhash key roost--untold)
-             (remhash key roost--event-gaps))
+             (remhash key roost--quiet-notes))
             ((or (roost--judged-p task) (not (eq had 'unknown))) (puthash key turn roost--pr-verdicts)))
       ;; One held about it that is so no longer goes no more, though the
       ;; task may come to be so again before it would go.
@@ -2159,6 +2167,7 @@ in `roost--list-requests'; without one, TASKS count as asked for now."
                  (remhash key roost--seen)
                  (remhash key roost--turns-sent)
                  (remhash key roost--merges-reported)
+                 (remhash key roost--quiet-notes)
                  (roost--forget-shown key)
                  (roost--remove-notes (lambda (note) (equal (roost--note-key note) key)))))
              roost--tasks)
@@ -2383,8 +2392,10 @@ Hosts in `roost-hosts' are watched until you take them out of it."
       (remhash (roost--key task) roost--statuses)
       (remhash (roost--key task) roost--pr-verdicts)
       (remhash (roost--key task) roost--agent-news)
-      (remhash (roost--key task) roost--turns-sent))
+      (remhash (roost--key task) roost--turns-sent)
+      (remhash (roost--key task) roost--quiet-notes))
     (remhash host roost--errors)
+    (remhash host roost--host-clocks)
     (remhash host roost--failures)
     (remhash host roost--measures-owed)
     (remhash host roost--measures-due)
@@ -10876,35 +10887,63 @@ shows starts it again."
     (ignore-errors
       (floor (max 0 (- (float-time) (float-time (date-to-time timestamp))))))))
 
-(defun roost--note-event-gap (task old)
-  "Note the gap between OLD's event and TASK's, the same task's next, if working.
-Polls see only the latest event, so a gap may hold several; it is the
-longer for it, which makes `roost--quiet-p' slower to say quiet."
-  (when-let* ((old)
-              ((equal (roost--field old 'status) "running"))
-              (then (roost--time (roost--field old 'updatedAt)))
-              (now (roost--time (roost--field task 'updatedAt)))
-              (gap (float-time (time-subtract now then)))
-              ((> gap 0)))
-    (let ((key (roost--key task)))
-      (puthash key (seq-take (cons gap (gethash key roost--event-gaps)) roost--event-gaps-kept)
-               roost--event-gaps))))
+(defun roost--event-at (task)
+  "When TASK's agent last sent an event, by its host's clock, in seconds; or nil.
+Hosts move `eventAt' with each event and `updatedAt' with each change of
+status, which is all a record from an older helper has."
+  (when-let* ((times (delq nil (mapcar (lambda (field) (roost--time (roost--field task field)))
+                                       '(updatedAt eventAt)))))
+    (apply #'max (mapcar #'float-time times))))
+
+(defun roost--note-host-clock (host task)
+  "Note how far HOST's clock is ahead of this machine's, as TASK says.
+TASK is as HOST replied with it, stamped `repliedAt' by its clock.  A
+reply that took a while makes the host's clock seem the further behind,
+which only makes `roost--quiet-p' the slower to say quiet."
+  (when-let* ((replied (roost--time (roost--field task 'repliedAt))))
+    (puthash host (- (float-time replied) (float-time)) roost--host-clocks)))
+
+(defun roost--note-events (task old)
+  "Note TASK's latest event, and the gap since the one before while it worked.
+OLD is what Roost held of the same task before TASK.  Polls see only the
+latest event, so a gap may hold several, and the longer for it.  One
+that ends long after Roost last saw the task may hold what it couldn't
+see, as this machine asleep, its host out of reach or a turn that ended
+and another that began meanwhile: of each gap only what Roost saw
+counts, the gap less the time since it last noted the task."
+  (let* ((key (roost--key task))
+         (had (gethash key roost--quiet-notes))
+         (noted (float-time))
+         (event (roost--event-at task))
+         (then (cadr had))
+         (gaps (cddr had)))
+    (when-let* ((had) (event) (then)
+                ((equal (roost--field old 'status) "running"))
+                (gap (- event then (- noted (car had))))
+                ((> gap 0)))
+      (setq gaps (seq-take (cons gap gaps) roost--event-gaps-kept)))
+    ;; A reply read before the latest takes no event back.
+    (puthash key (cons noted (cons (if (and event then) (max event then) (or event then)) gaps))
+             roost--quiet-notes)))
 
 (defun roost--quiet-threshold (task)
   "Seconds without an event after which TASK's working agent is quiet.
 `roost-quiet-after', or three times the longest gap between its events
-Roost has seen, whichever is longer; nil if `roost-quiet-after' is."
-  (when roost-quiet-after
+Roost has seen, whichever is longer; nil if `roost-quiet-after' is nil
+or 0."
+  (when (and (numberp roost-quiet-after) (> roost-quiet-after 0))
     (max roost-quiet-after
-         (* 3 (apply #'max 0 (gethash (roost--key task) roost--event-gaps))))))
+         (* 3 (apply #'max 0 (cddr (gethash (roost--key task) roost--quiet-notes)))))))
 
 (defun roost--quiet-p (task)
   "Whether TASK's agent works but has sent no event for unusually long.
+Measured by its host's clock, which may differ from this machine's.
 See `roost-quiet-after'."
   (when-let* (((equal (roost--field task 'status) "running"))
               (threshold (roost--quiet-threshold task))
-              (seconds (roost--seconds-since (roost--field task 'updatedAt))))
-    (> seconds threshold)))
+              (event (or (cadr (gethash (roost--key task) roost--quiet-notes)) (roost--event-at task))))
+    (> (- (+ (float-time) (gethash (roost--field task 'host) roost--host-clocks 0)) event)
+       threshold)))
 
 (defun roost--quieted (task status)
   "STATUS, TASK's, or \"quiet\" in place of \"running\" when `roost--quiet-p'."

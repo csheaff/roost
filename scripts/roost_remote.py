@@ -10402,6 +10402,10 @@ def update_hook(store, task_id, payload, run_id=None):
                 store.save(task)
         concerns = getattr(agent, "concerns", None)
         updates = agent.observe(payload, before) if not concerns or concerns(task, payload) else None
+        # An event of the agent's, whatever of it is recorded: how long it
+        # has gone without one says whether it may hang, which a turn's
+        # `updatedAt` doesn't once its reports give the status.
+        event_at = now() if updates else None
         # Where the agent says its conversation is, if its adapter says
         # where that may be: elsewhere, the one recorded before stands.
         own_session = getattr(agent, "own_session", None)
@@ -10437,7 +10441,7 @@ def update_hook(store, task_id, payload, run_id=None):
             named = updates.pop("request", None)
             if "lastPrompt" in updates:
                 updates["lastPrompt"] = later_prompt(task, updates["lastPrompt"])
-            task.update(updates)
+            task.update(updates, eventAt=event_at)
             note_activity(task, payload)
             request = (named or permission_request(payload, task.get("worktree"))) if asks else None
             if request:
@@ -10484,6 +10488,9 @@ def update_hook(store, task_id, payload, run_id=None):
                     task.pop("requestQuestion", None)
                 elif kind in MCP_QUESTIONS:
                     task["requestQuestion"] = True
+            store.save(task)
+        elif event_at:
+            task["eventAt"] = event_at
             store.save(task)
         capture(store, task_id, {"hook": payload}, read_at)
 
@@ -11445,8 +11452,12 @@ PRIVATE = ("lastReply", "transcript", "requestFrom", "requestCall", "requestQues
 
 def outgoing(result):
     """RESULT, a task or a list of them, without the fields only the helper
-    uses, and with only the offers it can show."""
+    uses, and with only the offers it can show. Each says when this host
+    replied, by its clock, which Emacs measures its times against."""
+    replied = now()
     for task in result if isinstance(result, list) else [result]:
+        if isinstance(task, dict) and "id" in task and "status" in task:
+            task["repliedAt"] = replied
         if isinstance(task, dict):
             for field in PRIVATE:
                 task.pop(field, None)

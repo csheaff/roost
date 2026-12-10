@@ -7,8 +7,12 @@ What each release changes, and what to do when upgrading. Newest first.
 - A working agent that has sent no event for 15 minutes, and for three
   times the longest gap between its events this session, says `quiet`,
   dim, in place of `running` in the sidebar, dashboard and task panel: it
-  may hang or loop. It doesn't count as waiting. `roost-quiet-after` sets
-  the 15 minutes, or nil to turn it off. Nothing to do when upgrading.
+  may hang or loop. It doesn't count as waiting. Each tool the agent
+  uses counts as an event, with `roost-program-status` on too, and time is
+  measured by its host's clock; a gap that spans time Roost couldn't see,
+  as while this machine slept, counts only as far as Roost saw it.
+  `roost-quiet-after` sets the 15 minutes, or nil or 0 to turn it off.
+  Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.

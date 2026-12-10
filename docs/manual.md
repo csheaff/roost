@@ -560,7 +560,7 @@ an error, which keeps its colour once you've seen it.
 | `ci failed` | Once you've seen its reply | A check of its pull request failed |
 | `comments` | Once you've seen its reply | A review thread on its pull request is unresolved, Copilot's too |
 | `running` | No | The agent works on a prompt |
-| `quiet` | No | The agent works but has sent no event for 15 minutes, and for three times the longest gap between its events this session (`roost-quiet-after`): it may hang or loop. Dim, as `running` is |
+| `quiet` | No | The agent works but has sent no event, such as using a tool, for 15 minutes by its host's clock, and for three times the longest gap between its events Roost saw this session (`roost-quiet-after`): it may hang or loop. Dim, as `running` is |
 | `background` | No | Claude's background work, or Pi's queued messages, remain. Claude counts a teammate, a named agent it can send to, even once it idles, so a task reads this after every turn once its session has started one; `x` offers to stop it and finish with the task |
 | `stopped` | No | Stopped with `K`; `s` resumes its conversation |
 | `merged` | No | Its work is merged, on GitHub or GitLab or into its branch; `x` retires it |
@@ -1140,7 +1140,9 @@ header line. A failed creation keeps the draft.
   on.
 - `roost-quiet-after` (900): seconds a working agent goes without an event
   before its row says `quiet`, if that is also three times the longest gap
-  between its events Roost has seen; nil never says it.
+  between its events Roost has seen; nil or 0 never says it. Of a gap that
+  spans time Roost couldn't see, as while this machine slept or its host
+  was out of reach, only what it saw counts.
 - `roost-large-change` (`(:lines 400 :files 10 :directories 3)`): when a
   task's row gets its `±`. Leave one out to mark by the others, as
   `(:lines 400)`; nil marks none

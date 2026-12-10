@@ -1948,9 +1948,12 @@ class Lifecycle(unittest.TestCase):
         hook = lambda **payload: roost.update_hook(store, task["id"], payload)
         hook(hook_event_name="UserPromptSubmit", session_id="s1")
         before = store.read(task["id"])
+        # Nothing changes but when its agent last did something.
         hook(hook_event_name="SessionStart", source="compact", session_id="s1")
+        before["eventAt"] = store.read(task["id"])["eventAt"]
         self.assertEqual(store.read(task["id"]), before)
         hook(hook_event_name="SessionStart", source="compact", session_id="s2")
+        before["eventAt"] = store.read(task["id"])["eventAt"]
         self.assertEqual(store.read(task["id"]), dict(before, agentSession="s2", claudeSession="s2"))
         # /clear ends one conversation and starts the next in the same process.
         hook(hook_event_name="Stop", session_id="s2")
@@ -14789,9 +14792,11 @@ class LastMessage(unittest.TestCase):
                     if not relayed:
                         self.assertEqual(task()["status"], "running")
                     # Sent while it works, as Pi's steering or a message OpenCode
-                    # takes up at the next step, it changes nothing else.
+                    # takes up at the next step, it changes nothing else, but
+                    # for when its agent last did something.
                     before = task()
                     hook(event="prompt", prompt="  Now add a test\n", source="interactive")
+                    before["eventAt"] = task()["eventAt"]
                     self.assertEqual(task(), dict(before, lastPrompt="Now add a test", lastReply=None)
                                      if agent == "pi" else dict(before, lastPrompt="Now add a test"))
                     # A message a Pi extension sent isn't yours.
@@ -14809,6 +14814,7 @@ class LastMessage(unittest.TestCase):
                         hook(event="asked", permission="bash", patterns=["make"], metadata=dict(command="make"))
                     asked = task()
                     hook(event="prompt", prompt="Also the docs")
+                    asked["eventAt"] = task()["eventAt"]
                     self.assertEqual(task(), dict(asked, lastPrompt="Also the docs")
                                      if agent == "opencode" else dict(asked, lastPrompt="Also the docs", lastReply=None))
                     # OpenCode's next turn, with no new message, as when it goes on after compacting.
@@ -15216,6 +15222,32 @@ class ProgramStatus(unittest.TestCase):
                 # Its next turn, read after that hook, is news.
                 roost.apply_program_status(task, dict(state="working", receivedAt=time.time() + 1), "run")
                 self.assertEqual(task["status"], "running")
+
+    def test_each_hook_event_moves_event_at_beside_reports(self):
+        """A relayed agent's tool events leave its status, and `updatedAt`,
+        to its reports, but say when it last did something: Emacs calls
+        an agent quiet by how long it has gone without one."""
+        for relayed in (False, True):
+            with self.subTest(relayed=relayed), tempfile.TemporaryDirectory() as root:
+                store = roost.Store(root)
+                store.save(dict(id="0" * 16, agent="claude", worktree="/w", status="running", runId="run",
+                                updatedAt="2026-01-01T00:00:00+00:00",
+                                programStatusRun="run" if relayed else None))
+                roost.update_hook(store, "0" * 16, dict(hook_event_name="PreToolUse", tool_name="Bash",
+                                                        tool_input=dict(command="make test")), "run")
+                task = store.read("0" * 16)
+                self.assertEqual(task["status"], "running")
+                self.assertEqual(task["updatedAt"] == "2026-01-01T00:00:00+00:00", relayed)
+                self.assertGreater(task["eventAt"], "2026-12")
+                # Another's event, which isn't the task's own run, moves nothing.
+                roost.update_hook(store, "0" * 16, dict(hook_event_name="PostToolUse", tool_name="Bash"), "old")
+                self.assertEqual(store.read("0" * 16)["eventAt"], task["eventAt"])
+
+    def test_each_task_replied_with_says_when_by_its_hosts_clock(self):
+        task, other = roost.outgoing([dict(id="0" * 16, status="ready"), dict(id="1" * 16, status="running")])
+        self.assertEqual(task["repliedAt"], other["repliedAt"])
+        self.assertGreater(task["repliedAt"], "2026-12")
+        self.assertNotIn("repliedAt", roost.outgoing(dict(created=True)))
 
     def test_a_codex_report_older_than_its_last_hook_is_left_out(self):
         # The relay reads reports at once but records them once the registry
