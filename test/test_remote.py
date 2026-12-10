@@ -12969,6 +12969,47 @@ console.log(JSON.stringify(seen));
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(reply["result"]["baseCommit"], self.git("rev-parse", "origin/main"))
 
+    def test_a_task_offered_for_another_project_starts_at_the_upstream_its_branch_lags(self):
+        # As a conversation's offers are, or a task's for a project not its
+        # own: the request names no base, as Emacs sends it.
+        self.lagging_main()
+        talk = self.create(name="Conversation 09:15", directory="/nowhere", conversation=True, mayOffer=True)
+        said = self.call(talk, "propose_task", title="Fix add", brief="Fix add in calc.py.", project=str(self.repo))
+        self.assertNotIn("isError", said, said)
+        [offer] = self.request("inspect", id=talk["id"])["result"]["offers"]
+        self.assertTrue(self.request("take-offer", id=talk["id"], offer=offer["id"])["ok"])
+        reply = self.request("create", directory=offer["project"], name=offer["title"], prompt=offer["brief"],
+                             parent=talk["id"], offer=offer["id"], createId=uuid.uuid4().hex[:24],
+                             socket=self.socket, command=[sys.executable, str(FAKE)])
+        self.assertTrue(reply["ok"], reply)
+        made = reply["result"]
+        self.assertEqual((made["baseCommit"], made["baseRef"], made["integrationBranch"]),
+                         (self.git("rev-parse", "origin/main"), "origin/main", "main"))
+        self.wait(made, "ready")
+        # Its own work is measured from there: none yet.
+        listed = {task["id"]: task for task in self.request("list", full=True)["result"]}
+        self.assertEqual((listed[made["id"]]["ahead"], listed[made["id"]]["files"]), (0, []))
+        # Local main with a commit of its own: diverged, it starts there.
+        self.git("commit", "-q", "--allow-empty", "-m", "local")
+        reply = self.request("create", directory=str(self.repo), name="diverged", parent=talk["id"],
+                             createId=uuid.uuid4().hex[:24], socket=self.socket, command=[sys.executable, str(FAKE)])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["result"]["baseCommit"], reply["result"]["baseRef"]),
+                         (self.git("rev-parse", "main"), "main"))
+        self.wait(reply["result"], "ready")
+        # A task you start yourself starts at local main as before.
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        mine = self.create(name="mine")
+        self.assertEqual((mine["baseCommit"], mine["baseRef"]), (self.git("rev-parse", "main"), "main"))
+        # With no upstream, an offered one does too.
+        self.git("branch", "-q", "--unset-upstream", "main")
+        reply = self.request("create", directory=str(self.repo), name="untracked", parent=talk["id"],
+                             createId=uuid.uuid4().hex[:24], socket=self.socket, command=[sys.executable, str(FAKE)])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["result"]["baseCommit"], reply["result"]["baseRef"]),
+                         (self.git("rev-parse", "main"), "main"))
+        self.wait(reply["result"], "ready")
+
     def failing_checkout(self):
         """Have the repository's post-checkout hook write a file, then fail,
         and return the hook."""
