@@ -2467,8 +2467,10 @@ Invariants:
   can have one time, or Git keep none. Fixed:
   `roost-a-branch-to-merge-into-named-elsewhere-is-measured-against`.
   `ahead` and the size are of that branch's upstream where the branch is behind
-  it with no commit of its own (`caught_up`); `behind`, `landed` and `conflicts`
-  are of the local branch, which `u` and `m` use.
+  it with no commit of its own (`caught_up`), and so are the diff, a file's diff,
+  Magit's unmerged commits and a pull request's commits in Emacs
+  (`roost--caught-up`); `behind`, `landed` and `conflicts` are of the local
+  branch, which `u` and `m` use.
 
 | From | Event | Guard | To | Effect | Code |
 |---|---|---|---|---|---|
@@ -3191,17 +3193,19 @@ Open: none.
 ### A sidebar row's button
 
 Kind: implicit. Lives in: `roost--row-hover`, `roost--row-hover-timer`. The
-current task's row always has its button; this is any other row's.
+current task's row has its button where it has room and its status is a word;
+this is any other row's, and the current task's otherwise (`roost-row-hover`).
 
 | From | Event | Guard | To | Effect | Code |
 |---|---|---|---|---|---|
-| Hidden | mouse over a row | not the current task's | Shown | overlay over its status in that window alone; timer at the fast interval | `roost--row-hover-echo` |
+| Hidden | mouse over a row | the row has no button of its own | Shown | overlay over its status in that window alone; timer at the fast interval | `roost--row-hover-echo` |
 | Shown | mouse over another row | | Shown | moved to that row | `roost--row-hover-show` |
 | Shown | rests for 8 looks | | Shown, slow | timer at 1 s | `roost--row-hover-check` |
 | Shown, slow | moves | | Shown | fast | `roost--row-hover-check` |
 | Shown | off the row, its window or Emacs | | Hidden | overlay deleted, timer cancelled | `roost--row-hover-check` |
 | Shown | sidebar redrawn | row still listed | Shown | on the same task's row | `roost--render-sidebar-tasks` |
 | Shown | sidebar redrawn | row gone | Hidden | | `roost--render-sidebar-tasks` |
+| Shown | sidebar collapsed | | Hidden | overlay deleted, timer cancelled | `roost--render-sidebar` |
 
 Open: none.
 
@@ -3850,14 +3854,14 @@ Invariants:
   branch does after. A commit made past that check stays out, and the task stays, as
   `safe_to_delete` then finds its branch has work unmerged.
 - I4. A count Git can't give isn't nothing: with a damaged index, a discard counts
-  every file in the worktree (`uncommitted_files`), so it wants the name. A new folder
+  every file in the worktree (`uncommitted_files`), so it wants `discard` typed. A new folder
   counts file by file, in a submodule too.
 
 | Question | From | Pins | The host checks again | Changes it misses |
 |---|---|---|---|---|
-| Discard, name typed | dry run | branch commit (`expect`), counts (`told`), the offers it named (`offers`) | branch moved, any count higher, an offer it didn't name | a change that adds to no count: a file edited, one swapped for another, a commit amended off the branch; an offer made again under its title with another brief |
-| Discard, y-or-n-p | dry run | the same, all counts 0 | the same: asked again, it wants the name | none: any new file or commit counts |
-| Delete feat too? (`x`, its worktree on a branch a pull request merged all of) | cache (`worktreePr`, `worktreeHead`) | that branch's commit (`deleteBranchAt`) | branch moved, the forge asked again; before `stop`, and again at the commit it deletes | none: one moved stays |
+| Discard, `discard` typed | dry run | branch commit (`expect`), counts (`told`), the offers it named (`offers`) | branch moved, any count higher, an offer it didn't name | a change that adds to no count: a file edited, one swapped for another, a commit amended off the branch; an offer made again under its title with another brief |
+| Discard, y-or-n-p | dry run | the same, all counts 0 | the same: asked again, it wants `discard` typed | none: any new file or commit counts |
+| Delete feat too? (`x`, its worktree on a branch a pull request merged all of, which no task works on or merges into) | cache (`worktreePr`, `worktreeHead`) | that branch's commit (`deleteBranchAt`) | branch moved, the forge asked again, a task on it or merging into it (`x` then asks again, keeping it); before `stop`, and again at the commit it deletes | none: one moved stays |
 | Retire | cache | the offers it named | agent, dirty, unmerged, an offer it didn't name | none: it refuses |
 | Retire, agent in the background | cache | the same | the same, after the `stop` it asked for | none: the stop and the retire are each refused on their own |
 | Merge | cache | branch commit (`branchTip`, as `expect`), once measured; the offers it named | branch moved, just before merging; agent, dirty, conflicts; an offer it didn't name, before merging and again after | a commit before it was measured, which is refused too: the question spoke of what was measured |

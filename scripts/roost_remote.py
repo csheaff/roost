@@ -2970,14 +2970,22 @@ def make_task(store, request, create_id):
     base = explicit_base or current or "HEAD"
     # An offer starts at the branch its task merges into, which you may
     # not have pulled lately: then at its upstream, as it stands here.
-    start = explicit_base
     # Each attempt at it too, which names the task that offered it but
-    # leaves the offer to the first.
-    if ((text(request.get("offer")) or request.get("parent")) and explicit_base
-            and explicit_base.startswith("refs/heads/")):
+    # leaves the offer to the first. An offer for another project, as each
+    # of a conversation's is, names no base: it starts at that project's
+    # own branch, which may lag the same way.
+    start = explicit_base
+    offered = text(request.get("offer")) or request.get("parent")
+    if offered and explicit_base and explicit_base.startswith("refs/heads/"):
         start = caught_up(directory, explicit_base[len("refs/heads/"):])
         if start != explicit_base:
             base = git(directory, "rev-parse", "--abbrev-ref", start, check=False).stdout.strip() or base
+    elif offered and not explicit_base and current:
+        start = caught_up(repo, current)
+        if start == "refs/heads/" + current:
+            start = None
+        else:
+            base = git(repo, "rev-parse", "--abbrev-ref", start, check=False).stdout.strip() or base
     # The primary checkout's branch by its full name, which a tag of the
     # same name would otherwise shadow.
     resolved = git(directory if explicit_base else repo, "rev-parse", "--verify", "--quiet",
