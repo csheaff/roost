@@ -235,6 +235,13 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (diff . "1 file +12 −3") (files . ,(roost-sweep--files '("report.py" . committed)))
      (worktreePr (branch . "PROJ-2-fix") (number . 22) (url . "https://github.com/o/r/pull/22") (state . "MERGED")
                  (head . "c3") (tip . "c3")))
+    ;; A task started from that branch merges into it, so `x' keeps it.
+    ("another branch's pull request merged, which a task merges into" (status . "ready") (live . t)
+     (seen . "2026-10-03T20:00:00+00:00") (integrationBranch . "PROJ-3-fix") (worktreeBranch . "PROJ-3-fix")
+     (worktreeHead . "d4") (ahead . 1) (dirty) (diff . "1 file +12 −3")
+     (files . ,(roost-sweep--files '("report.py" . committed)))
+     (worktreePr (branch . "PROJ-3-fix") (number . 23) (url . "https://github.com/o/r/pull/23") (state . "MERGED")
+                 (head . "d4") (tip . "d4")))
     ("running on another branch" (status . "running") (live . t) (integrationBranch . "main")
      (worktreeBranch . "feat") (ahead . 1) (diff . "1 file +12 −3")
      (files . ,(roost-sweep--files '("report.py" . committed))))

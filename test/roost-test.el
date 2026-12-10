@@ -5706,6 +5706,54 @@ BODY gets the window and the last task's key."
          (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
          (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
                                  (deleteBranch . :false))))))
+       ;; Nor one another task works on or merges into, which its host
+       ;; won't delete: you said yes, and it refused the discard.
+       (dolist (other '(((integrationBranch . "PROJ-1-fix") (repo . "/home/user/repo"))
+                        ((branch . "PROJ-1-fix") (repo . "/home/user/repo"))))
+         (let ((merged (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task))))
+           (roost--cache-task "dev" (append `((id . "fedcba9876543210") (name . "other")) other
+                                            (roost-test--task "fedcba9876543210")))
+           (setq asked nil acted nil)
+           (roost-retire merged)
+           (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
+           (should (string-suffix-p "Discard the task, keeping PROJ-1-fix? " (car (last asked))))
+           (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                                   (deleteBranch . :false)))))
+           (should (string-suffix-p ", keeping PROJ-1-fix, which a task works on or merges into"
+                                    (roost--other-branch-ways merged #'identity)))
+           (remhash (roost--key (roost--cache-task "dev" (roost-test--task "fedcba9876543210"))) roost--tasks)))
+       ;; One in another repository doesn't count.
+       (roost--cache-task "dev" (append '((id . "fedcba9876543210") (name . "other")
+                                          (integrationBranch . "PROJ-1-fix") (repo . "/home/user/elsewhere"))
+                                        (roost-test--task "fedcba9876543210")))
+       (setq asked nil)
+       (roost-retire (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task)))
+       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
+       ;; Its host knows of such a task before Roost lists one: it refuses
+       ;; the whole discard, and you are asked again, keeping the branch.
+       (setq asked nil acted nil
+             reply (roost--cache-task "dev" (append '((status . "discarded")) (roost-test--task))))
+       (let ((refused nil))
+         (cl-letf (((symbol-function 'roost--act)
+                    (lambda (_task action parameters &optional callback failure &rest _)
+                      (push (cons action parameters) acted)
+                      (if refused
+                          (funcall callback reply)
+                        (setq refused t)
+                        (funcall failure "PROJ-1-fix is a branch a task works on or merges into, so Roost won't delete it; nothing was discarded"))))
+                   ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed function) (funcall function))))
+           (roost-retire task)))
+       (should (equal (nreverse asked)
+                      (list "Delete PROJ-1-fix too?  Its pull request #12 merged all of it "
+                            (concat "Discard fix auth, stopping its agent and deleting its worktree and branch, and PROJ-1-fix "
+                                    "(nothing in them would be lost)? ")
+                            (concat "PROJ-1-fix is a branch a task works on or merges into, so Roost won't delete it.  "
+                                    "Discard fix auth, keeping PROJ-1-fix? ")
+                            (concat "Discard fix auth, stopping its agent and deleting its worktree and branch "
+                                    "(nothing in them would be lost)? "))))
+       (should (equal (mapcar (lambda (act) (alist-get 'deleteBranch (cdr act))) (reverse acted))
+                      '("PROJ-1-fix" :false)))
+       (should (equal said "Discarded fix auth"))
        ;; Discarding it straight, which names no branch to delete, tells its
        ;; host so too, whatever yes it kept: only once its worktree went
        ;; does its host finish one.

@@ -757,7 +757,8 @@ request from `feat`, below. To finish it:
 - `x` discards the task: its worktree, its own branch and its window go,
   and `feat` keeps its commits. It first says what that loses, as files not
   committed, or commits made on a detached HEAD. For a `feat` that a pull
-  request merged all of, it asks whether to delete `feat` too (below).
+  request merged all of, it asks whether to delete `feat` too (below),
+  unless a task works on `feat` or merges into it.
 
 Once `feat` is pushed, Roost also looks up pull requests from it, as when
 the agent made it to follow a team's naming and opened one, and shows the
@@ -776,16 +777,20 @@ record it, so the task's own pull request, `m`, retiring and
 `feat`, the next step says so, and that `x` discards the task, which loses
 no commits; the task doesn't say `merged`, which means its own branch is.
 `x` then asks first: "Delete feat too? Its pull request #12 merged all of
-it". Answer `y`, and its host asks GitHub again and deletes `feat`, though
-Git, after a squash merge, would call it unmerged, but only while that pull
+it", unless a task works on `feat` or merges into it, which its host won't
+delete: then the next step says `x` keeps `feat`, and `x` doesn't ask.
+Answer `y`, and its host asks GitHub again and deletes `feat`, though Git,
+after a squash merge, would call it unmerged, but only while that pull
 request still has all of it: a commit on `feat` since you were asked keeps
 the task and `feat` as they are, and one made as the worktree goes keeps
 `feat`, which Roost then says it left in place. A remote-tracking branch,
 `origin/feat`, goes too once the remote has no `feat`, unless it has
 commits the pull request lacks; the branch on the remote never does.
-Answer `n` to discard the task keeping `feat`. When the worktree goes back
-to the task's branch, or on to a third, the task's own pull request shows
-again at once.
+Answer `n` to discard the task keeping `feat`. Should its host know of a
+task on `feat`, or one merging into it, before Emacs lists it, a `y` gets
+the discard refused, and Roost then asks whether to discard the task
+keeping `feat`. When the worktree goes back to the task's branch, or on
+to a third, the task's own pull request shows again at once.
 
 ### How many agents you keep up with
 

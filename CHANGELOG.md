@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- `x` no longer offers to delete the branch a task's worktree went to when
+  a task works on that branch or merges into it. Its host won't
+  delete such a branch, so a yes used to get the whole discard refused.
+  It discards the task keeping that branch, and the next step and the
+  task panel say so. Should its host know of such a task before Emacs
+  does, `x` asks again whether to discard the task, keeping the branch. Nothing to do when upgrading.
 - A task's diff, a file's diff from its panel, the commits Magit's status
   lists as unmerged and the commits a pull request's text lists measure the task's own work from the upstream of
   the branch it merges into when that branch lags it, as the panel's
