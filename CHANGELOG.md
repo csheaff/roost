@@ -4,6 +4,14 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A message that names one of Roost's keys names it as you press it where
+  you are: in a task's terminal, where every other key goes to its agent,
+  and in Magit on a task's worktree, after `C-c ?`, as "stop it (C-c ? K)
+  first". That holds for resuming a
+  stopped agent you opened, what `n` says of a task it opens, finishing
+  a merge in Magit after `u`, and `x` on an agent at work. `x` on an agent
+  that asks you something says to answer it in its terminal, where it
+  used to say to wait. Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.
