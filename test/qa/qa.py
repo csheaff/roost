@@ -3501,8 +3501,10 @@ def forget_host(qa, repo):
         qa.wait("whether to", lambda s: "will no longer show" in (s["prompt"] or ""))
         qa.step("Forgetting it says what goes from view", expect=[
             ("how many tasks, and that their agents keep running",
-             lambda s: re.match(r"%d tasks? on %s will no longer show; their agents keep running\.  Forget %s\?"
-                                % (count, re.escape(qa.host_label), re.escape(qa.host_label)), s["prompt"] or ""))])
+             lambda s: re.match(r"%d tasks? on %s will no longer show; %s running\.  Forget %s\?"
+                                % (count, re.escape(qa.host_label),
+                                   "its agent keeps" if count == 1 else "their agents keep",
+                                   re.escape(qa.host_label)), s["prompt"] or ""))])
         qa.type("y")
         qa.wait("its tasks to go", lambda s: not on_host(s))
         qa.step("Forgotten", expect=[
@@ -3898,7 +3900,7 @@ def switched_branch(qa, repo):
     qa.wait("the question", lambda s: s["prompt"])
     qa.step("Retiring asks whether to delete the merged branch", expect=[
         ("it names the branch and its pull request",
-         lambda s: ("Delete %s too?  Its pull request #23 merged all of it" % feat) in (s["prompt"] or ""))])
+         lambda s: ("Its pull request #23 merged all of %s.  Delete %s too?" % (feat, feat)) in (s["prompt"] or ""))])
     qa.type("n")
     qa.wait("the next question", lambda s: "Discard the task" in (s["prompt"] or ""))
     qa.step("Retiring offers to discard it", expect=[

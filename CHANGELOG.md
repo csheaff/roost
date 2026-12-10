@@ -4,6 +4,16 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Questions and messages read more plainly. Deleting the branch a pull
+  request merged asks "Its pull request #12 merged all of feat. Delete
+  feat too?", the question last. Forgetting a task says "Forgot NAME"
+  even with nothing left behind, as retiring and discarding say what
+  they did. A host that doesn't answer in time is named, not the request
+  it was asked, which for `x` was "discard", and each of them when
+  several don't, with Jira named as Jira. An offer's title is quoted
+  where a question or "Already creating" names it; forgetting a host with one task says "its
+  agent", and the panel's collapse, with the panel off, names its key.
+  Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.
