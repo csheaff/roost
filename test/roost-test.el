@@ -135,6 +135,7 @@ ghostel-tmux, the default, choose it themselves."
          (roost--held-notices nil) (roost--notice-timer nil) (roost--resuming nil)
          (roost--side-widths nil)
          (roost--risky-paths-read (make-hash-table :test 'equal))
+         (roost--risky-files-found (make-hash-table :test 'eq :weakness 'key))
          (roost--perspectives (make-hash-table :test 'equal)))
      (set-frame-parameter nil 'roost-task nil)
      ;; Watching the layout, as Roost is once it has shown a terminal or a
@@ -9229,7 +9230,47 @@ the host records, and the host what each sends."
     (should (funcall matches "release-?.sh" "release-2.sh"))
     ;; Characters a regexp would read are only themselves.
     (should-not (funcall matches "a.b" "axb"))
-    (should (funcall matches "c++/" "c++/x.cc"))))
+    (should (funcall matches "c++/" "c++/x.cc"))
+    ;; A set of characters, or those not in it, none of them a slash.
+    (should (funcall matches "release-[0-9].sh" "release-2.sh"))
+    (should-not (funcall matches "release-[0-9].sh" "release-x.sh"))
+    (should (funcall matches "[Mm]akefile" "tools/makefile"))
+    (should (funcall matches "v[!0-9]" "vx"))
+    (should-not (funcall matches "v[!0-9]" "v2"))
+    (should-not (funcall matches "a[!x]b" "a/b"))
+    (should (funcall matches "x[]]" "x]"))
+    (should (funcall matches "x[-^]" "x^"))
+    (should (funcall matches "x[]^]" "x^"))
+    (should (funcall matches "x[^]" "x[^]"))
+    (should (funcall matches "x[[:digit:]]" "x7"))
+    (should (funcall matches "x[a" "x[a"))
+    ;; A backslash makes the next character itself.
+    (should (funcall matches "\\*.yml" "*.yml"))
+    (should-not (funcall matches "\\*.yml" "ci.yml"))
+    (should (funcall matches "\\[x]" "[x]"))))
+
+(ert-deftest roost-risky-paths-leave-out-comment-and-count-case-as-gitignore-does ()
+  (let ((risky (lambda (patterns path)
+                 (roost--risky-match-p (roost--risky-matchers patterns) path))))
+    ;; The last pattern that matches decides, and `!' leaves out.
+    (should (funcall risky '("auth/") "auth/token.py"))
+    (should-not (funcall risky '("auth/" "!*.md") "auth/README.md"))
+    (should (funcall risky '("auth/" "!*.md" "auth/SECURITY.md") "auth/SECURITY.md"))
+    (should-not (funcall risky '("!*.md") "auth/README.md"))
+    (should (funcall risky '("\\!x") "!x"))
+    ;; A comment, and spaces at the end.
+    (should-not (funcall risky '("#auth") "#auth"))
+    (should (funcall risky '("\\#auth") "#auth"))
+    (should (funcall risky '("auth/  ") "auth/token.py"))
+    (should (funcall risky '("a\\ ") "a "))
+    (should-not (funcall risky '("   ") " "))
+    ;; Case counts, whatever `case-fold-search' says.
+    (let ((case-fold-search t))
+      (should-not (funcall risky '("Auth/") "auth/token.py"))
+      (should-not (funcall risky '("*.LOCK") "yarn.lock")))
+    ;; A pattern no regexp can be made of is left out.
+    (should (equal (roost--risky-matchers '("x[[:nope:]]" "auth/"))
+                   (list (cons nil (roost--risky-path-regexp "auth/")))))))
 
 (ert-deftest roost-a-task-that-changes-a-risky-path-is-marked ()
   (roost-test--isolated
@@ -9257,8 +9298,9 @@ the host records, and the host what each sends."
              (prin1 '((nil . ((roost-risky-paths . (".github/" "auth/"))
                               (compile-command . "make it"))))
                     (current-buffer)))
+           ;; A moved file says where from, which is what matched.
            (should (equal (roost--risky-files task)
-                          '(".github/workflows/ci.yml" "src/auth/token.py" "docs/guide.md")))
+                          '(".github/workflows/ci.yml" "src/auth/token.py" "auth/guide.md → docs/guide.md")))
            (should-not (roost--risky-files plain))
            ;; Read once a session.
            (delete-file (expand-file-name ".dir-locals.el" project))
@@ -9294,37 +9336,89 @@ the host records, and the host what each sends."
            ;; Set off, nothing is marked.
            (let ((roost-risky-paths nil))
              (clrhash roost--risky-paths-read)
-             (should-not (roost--risky-files task))))
+             (should-not (roost--risky-files task))
+             ;; Your own value counts as it is now, for a project that
+             ;; sets none, read before you changed it.
+             (setq roost-risky-paths '("README.md"))
+             (should (equal (roost--risky-files plain) '("README.md")))
+             (setq roost-risky-paths '("docs/"))
+             (should-not (roost--risky-files plain))
+             (should (equal (roost--risky-files task) '("docs/guide.md")))))
        (delete-directory project t)))))
 
-(ert-deftest roost-risky-paths-of-a-remote-project-wait-for-a-connection ()
+(ert-deftest roost-risky-paths-of-a-remote-project-are-read-as-a-task-starts ()
   (roost-test--isolated
    (let ((task (roost--cache-task "dev" (append '((repo . "/home/user/work/app")
                                                   (files ((path . "deploy/prod.yml") (added . 1) (deleted . 0))))
                                                 (roost-test--task "1111111111111111" "ready"))))
          (read nil))
-     (cl-letf (((symbol-function 'roost--read-risky-paths) (lambda (&rest _) (setq read t) '("deploy/"))))
-       ;; Not connected: no row waits on the network, and your own value
-       ;; applies.
-       (cl-letf (((symbol-function 'file-remote-p)
-                  (lambda (_file &optional _identification connected) (if connected nil "/ssh:dev:"))))
-         (let ((roost-risky-paths '("prod.yml")))
-           (should (equal (roost--risky-files task) '("deploy/prod.yml")))
-           (should-not read)))
-       ;; Connected, it reads the project's.
-       (cl-letf (((symbol-function 'file-remote-p) (lambda (&rest _) "/ssh:dev:")))
-         (should (equal (roost--risky-files task) '("deploy/prod.yml")))
-         (should read)))
-     ;; Reading the project to start a task there reads them too.
-     (let ((directory (make-temp-file "roost-project" t)))
+     (cl-letf (((symbol-function 'roost--read-risky-paths) (lambda (&rest _) (setq read t) '(("deploy/"))))
+               ((symbol-function 'hack-dir-local-variables-non-file-buffer) (lambda () (setq read t))))
+       ;; Connected or not, no row waits on the network, and your own
+       ;; value applies.
+       (dolist (connected '(nil t))
+         (cl-letf (((symbol-function 'file-remote-p)
+                    (lambda (_file &optional _identification connecting) (when (or connected (not connecting))
+                                                                            "/ssh:dev:"))))
+           (let ((roost-risky-paths '("prod.yml")))
+             (should (equal (roost--risky-files task) '("deploy/prod.yml"))))
+           (should-not (roost--risky-files task))
+           (should-not read))))
+     ;; Starting a task there reads them, kept by the repository its host
+     ;; names: here the task was started from a directory in it, by
+     ;; another name.
+     (let ((directory (make-temp-file "roost-project" t))
+           (roost-hosts '("dev")))
        (unwind-protect
-           (let ((roost--project-values (list t)))
+           (cl-letf (((symbol-function 'roost--request)
+                      (lambda (_host action _params success &rest _)
+                        (when (equal action "create")
+                          (funcall success (append '((repo . "/home/user/work/app"))
+                                                   (roost-test--task "2222222222222222" "starting"))))))
+                     ((symbol-function 'roost--directory-host) (lambda (_) "dev"))
+                     ((symbol-function 'roost--terminal-size) #'ignore)
+                     ((symbol-function 'roost--remember-host) #'ignore)
+                     ((symbol-function 'roost--remember-project) #'ignore)
+                     ((symbol-function 'roost--redraw) #'ignore)
+                     ((symbol-function 'roost-watch-mode) #'ignore)
+                     ((symbol-function 'roost--when-out-of-minibuffer) #'ignore))
              (with-temp-file (expand-file-name ".dir-locals.el" directory)
-               (prin1 '((nil . ((roost-risky-paths . ("infra/"))))) (current-buffer)))
-             (roost--project-value (file-name-as-directory directory) 'roost-setup-command)
-             (should (equal (gethash (file-name-as-directory directory) roost--risky-paths-read)
-                            '(("infra/")))))
+               (prin1 '((nil . ((roost-risky-paths . ("deploy/"))))) (current-buffer)))
+             (make-directory (expand-file-name "src" directory))
+             (roost--create-task (expand-file-name "src/" directory) "new" nil "Fix it" nil)
+             (should (equal (roost--risky-files task) '("deploy/prod.yml")))
+             ;; A conversation is in no project, and reads none.
+             (clrhash roost--risky-paths-read)
+             (roost--create-task (expand-file-name "src/" directory) "talk" nil "Hi" nil nil nil
+                                 '((conversation . t)))
+             (should (= (hash-table-count roost--risky-paths-read) 0)))
          (delete-directory directory t))))))
+
+(ert-deftest roost-risky-paths-are-matched-once-for-each-list-of-files ()
+  ;; A view asks for each row's marks several times as it draws them,
+  ;; and draws them all again often.
+  (roost-test--isolated
+   (let* ((roost-risky-paths (list "deploy/" (format "x%d/" (random 1000000))))
+          (task (roost--cache-task "dev" (append '((repo . "/home/user/work/app")
+                                                   (files ((path . "deploy/prod.yml") (added . 1) (deleted . 0))
+                                                          ((path . "README.md") (added . 1) (deleted . 0))))
+                                                 (roost-test--task "1111111111111111" "ready"))))
+          (made 0) (matched 0))
+     (cl-letf* ((regexp (symbol-function 'roost--risky-path-regexp))
+                (match (symbol-function 'roost--risky-match-p))
+                ((symbol-function 'roost--risky-path-regexp)
+                 (lambda (&rest args) (cl-incf made) (apply regexp args)))
+                ((symbol-function 'roost--risky-match-p)
+                 (lambda (&rest args) (cl-incf matched) (apply match args))))
+       (dotimes (_ 3)
+         (should (equal (roost--risky-files task) '("deploy/prod.yml")))
+         (roost--row-name task 30)
+         (roost--marks-echo task))
+       (should (= made 2))
+       (should (= matched 2))
+       ;; A new list of patterns is matched anew.
+       (setq roost-risky-paths (cons "README.md" roost-risky-paths))
+       (should (equal (roost--risky-files task) '("deploy/prod.yml" "README.md")))))))
 
 (ert-deftest roost-a-large-change-is-marked-and-waits-for-nothing ()
   (roost-test--isolated

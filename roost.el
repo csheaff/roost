@@ -498,13 +498,18 @@ matches a file or directory of that name anywhere, as \"Makefile\"; one
 with a slash matches from the top of the repository, as
 \".github/workflows/\"; a last slash matches only a directory, and
 everything under it.  `*' matches within one name, `**' across
-directories, and `?' one character.  A project sets its own in
-.dir-locals.el, read once a session and without asking: for a project
-on another host, once you start a task there or Emacs is connected to
-it, as for review in Magit.  Roost matches the files a task's panel can
-list, the first 50, so a task with more is marked ± too
-\(`roost-large-change').  It only marks: it approves and merges nothing
-on its own."
+directories, `?' one character, and `[a-z]' or `[!a-z]' one character
+of a set or not of it; a backslash makes the next character itself.
+Case counts.  A pattern starting with `!' leaves out what it matches of
+the paths the patterns before it name, and one starting with `#' is
+left out, as are spaces at its end.
+
+A project sets its own in .dir-locals.el, read once a session and
+without asking; a project on another host is read when you start a task
+there, with `enable-remote-dir-locals' on, and until then your own value
+applies.  Roost matches the files a host lists for a task, the first
+50, those not yet committed first: a risky path past them is not
+marked.  It only marks: it approves and merges nothing on its own."
   :type '(repeat (string :tag "Pattern"))
   :safe (lambda (value) (and (listp value) (seq-every-p #'stringp value))))
 
@@ -3727,8 +3732,16 @@ a word, within 40 characters."
       (list agent)))
 
 (defvar roost--risky-paths-read (make-hash-table :test 'equal)
-  "`roost-risky-paths' as each project sets it, by its directory: (VALUE).
-A project is read once a session: see `roost--risky-patterns'.")
+  "`roost-risky-paths' as each project sets it, by (HOST . REPOSITORY).
+\(VALUE) for one that sets it, t for one that doesn't, so your own value
+applies as it is now.  A project is read once a session: see
+`roost--risky-patterns'.")
+
+(defun roost--risky-paths-key (host repository)
+  "The key of the project in REPOSITORY, on HOST, in `roost--risky-paths-read'.
+As a task's host and repository name it, which are the same however
+you named the directory you started it in."
+  (cons host (file-name-as-directory repository)))
 
 (defvar roost--project-values nil
   "What `roost--project-value' has read, while a command binds this to (t).
@@ -3739,26 +3752,25 @@ that asks a host for several things of one project, as a new task, or a
 draft that makes several attempts, reads the project once, so that Emacs
 asks about its local variables once.")
 
+(defun roost--project-locals (directory)
+  "The variables the project in DIRECTORY sets locally, as (VARIABLE . VALUE).
+Read once while a command binds `roost--project-values'."
+  (if-let* ((read (assoc directory (cdr roost--project-values))))
+      (cdr read)
+    (let ((locals (with-temp-buffer
+                    (setq default-directory directory)
+                    (let ((before (buffer-local-variables)))
+                      (hack-dir-local-variables-non-file-buffer)
+                      (seq-difference (buffer-local-variables) before)))))
+      (when roost--project-values
+        (push (cons directory locals) (cdr roost--project-values)))
+      locals)))
+
 (defun roost--project-value (directory variable)
   "VARIABLE's value for the project in DIRECTORY, which may set it locally."
-  (let ((locals (if-let* ((read (assoc directory (cdr roost--project-values))))
-                    (cdr read)
-                  (let ((locals (with-temp-buffer
-                                  (setq default-directory directory)
-                                  (let ((before (buffer-local-variables)))
-                                    (hack-dir-local-variables-non-file-buffer)
-                                    (seq-difference (buffer-local-variables) before)))))
-                    (when roost--project-values
-                      (push (cons directory locals) (cdr roost--project-values)))
-                    locals))))
-    ;; What a project sets of the paths to read closely, read with
-    ;; the rest, since a row can't wait on a host to read it.
-    (puthash (file-name-as-directory directory) (list (if-let* ((set (assq 'roost-risky-paths locals))) (cdr set)
-                               (default-value 'roost-risky-paths)))
-             roost--risky-paths-read)
-    (if-let* ((set (assq variable locals)))
-        (cdr set)
-      (default-value variable))))
+  (if-let* ((set (assq variable (roost--project-locals directory))))
+      (cdr set)
+    (default-value variable)))
 
 (defun roost--create-task (directory name base prompt agent &optional on-success on-failure extra)
   "Create an AGENT task NAME in DIRECTORY from BASE with PROMPT.
@@ -3774,6 +3786,10 @@ EXTRA is an alist of further request fields, such as the issue."
          ;; A conversation is in no project of yours, so none's setup runs.
          (setup (unless (alist-get 'conversation extra)
                   (roost--project-value directory 'roost-setup-command)))
+         ;; And the paths to read closely, kept by the repository the
+         ;; host names, since a row can't wait on a host to read them.
+         (risky (unless (alist-get 'conversation extra)
+                  (list (assq 'roost-risky-paths (roost--project-locals directory)))))
          (stayed (roost--you-stay)))
     (roost--request
      host "create"
@@ -3808,6 +3824,10 @@ EXTRA is an alist of further request fields, such as the issue."
            . ,extra)
      (lambda (task)
        (cl-incf (gethash host roost--revisions 0))
+       (when-let* ((risky)
+                   (repository (roost--field task 'repo)))
+         (puthash (roost--risky-paths-key host repository) (if (car risky) (list (cdar risky)) t)
+                  roost--risky-paths-read))
        (roost--task-made host task name on-success stayed))
      (lambda (err)
        (message "Roost could not create %s: %s" name err)
@@ -10968,14 +10988,61 @@ See `roost-large-change'."
   "A line saying what TASK's ± stands for, for a row's help, or \"\"."
   (if (roost--large-change-p task) (format "± %s\n" (roost--size-summary task)) ""))
 
+(defun roost--risky-bracket (body start)
+  "The set in brackets at START in BODY, part of a pattern, as (REGEXP . END).
+As in .gitignore: `!' or `^' first makes it match a character not in
+the set, other than a slash; a `]' first is itself, as is a character
+after a backslash.  Nil when no `]' closes it: the `[' is then itself."
+  (let ((i (1+ start)) (length (length body)) negated singles others)
+    (when (and (< i length) (memq (aref body i) '(?! ?^)))
+      (setq negated t i (1+ i)))
+    (let ((first i))
+      (catch 'closed
+        (while (< i length)
+          (let ((char (aref body i)))
+            (cond
+             ((and (eq char ?\]) (> i first))
+              ;; Where a regexp reads `]', `^' and `-' as themselves.
+              (let ((head (if (memq ?\] singles) "]" ""))
+                    (middle (concat (apply #'concat (nreverse others))
+                                    (apply #'string (nreverse (seq-difference singles '(?\] ?^ ?-))))
+                                    (if (memq ?^ singles) "^" "")))
+                    (tail (if (memq ?- singles) "-" "")))
+                (throw 'closed
+                       (cons (cond (negated (concat "[^" head middle "/" tail "]"))
+                                   ((and (string-empty-p head) (equal middle "^"))
+                                    (if (string-empty-p tail) "\\^" "[-^]"))
+                                   (t (concat "[" head middle tail "]")))
+                             (1+ i)))))
+             ;; A class, as [:digit:].
+             ((and (eq char ?\[) (< (1+ i) length) (eq (aref body (1+ i)) ?:)
+                   (string-search ":]" body (+ i 2)))
+              (let ((end (+ (string-search ":]" body (+ i 2)) 2)))
+                (push (substring body i end) others)
+                (setq i end)))
+             (t
+              (let* ((escaped (and (eq char ?\\) (< (1+ i) length)))
+                     (from (aref body (if escaped (1+ i) i)))
+                     (next (+ i (if escaped 2 1))))
+                (if (and (< (1+ next) length) (eq (aref body next) ?-)
+                         (not (eq (aref body (1+ next)) ?\])))
+                    (let* ((escaped (and (eq (aref body (1+ next)) ?\\) (< (+ next 2) length)))
+                           (to (aref body (+ next (if escaped 2 1)))))
+                      (push (string from ?- to) others)
+                      (setq i (+ next (if escaped 3 2))))
+                  (push from singles)
+                  (setq i next)))))))))))
+
 (defun roost--risky-path-regexp (pattern)
-  "A regexp for the paths PATTERN, one of `roost-risky-paths', matches."
+  "A regexp for the paths PATTERN, one of `roost-risky-paths', matches.
+PATTERN is without a `!' that leaves out what it matches."
   (let* ((directory (string-suffix-p "/" pattern))
          (body (string-trim pattern "/" "/"))
          ;; As in .gitignore: a slash before the end ties it to the top.
          (anchored (or (string-prefix-p "/" pattern) (string-search "/" body)))
          (regexp "")
-         (i 0))
+         (i 0)
+         set)
     (while (< i (length body))
       (let ((char (aref body i)))
         (cond ((string-prefix-p "**/" (substring body i))
@@ -10984,55 +11051,101 @@ See `roost-large-change'."
                (setq regexp (concat regexp ".*") i (+ i 2)))
               ((eq char ?*) (setq regexp (concat regexp "[^/]*") i (1+ i)))
               ((eq char ??) (setq regexp (concat regexp "[^/]") i (1+ i)))
+              ((and (eq char ?\\) (< (1+ i) (length body)))
+               (setq regexp (concat regexp (regexp-quote (string (aref body (1+ i))))) i (+ i 2)))
+              ((and (eq char ?\[) (setq set (roost--risky-bracket body i)))
+               (setq regexp (concat regexp (car set)) i (cdr set)))
               (t (setq regexp (concat regexp (regexp-quote (string char))) i (1+ i))))))
     (concat (if anchored "\\`" "\\(?:\\`\\|/\\)")
             regexp
             (if directory "/" "\\(?:/\\|\\'\\)"))))
 
+(defvar roost--risky-matchers (make-hash-table :test 'equal)
+  "What `roost--risky-matchers' made of each list of patterns it read.")
+
+(defun roost--risky-matchers (patterns)
+  "PATTERNS, of `roost-risky-paths', as (LEAVE-OUT . REGEXP), in their order.
+As in .gitignore, a `!' first leaves out what the rest matches, a `#'
+first makes it a comment, and spaces at its end don't count unless a
+backslash comes before them.  A pattern Emacs can't read as a regexp
+is left out.  Made once for each list."
+  (when (consp patterns)
+    (or (gethash patterns roost--risky-matchers)
+        (puthash
+         (copy-tree patterns)
+         (seq-keep (lambda (pattern)
+                     (when (and (stringp pattern) (not (string-prefix-p "#" pattern)))
+                       (let* ((out (string-prefix-p "!" pattern))
+                              (pattern (replace-regexp-in-string
+                                        "\\([^\\]\\) +\\'" "\\1" (if out (substring pattern 1) pattern) t)))
+                         (unless (string-blank-p (string-trim pattern "/" "/"))
+                           (when-let* ((regexp (ignore-error invalid-regexp
+                                                 (let ((regexp (roost--risky-path-regexp pattern)))
+                                                   (string-match-p regexp "")
+                                                   regexp))))
+                             (cons out regexp))))))
+                   patterns)
+         roost--risky-matchers))))
+
 (defun roost--read-risky-paths (directory)
-  "`roost-risky-paths' as the project in DIRECTORY sets it.
-Only values Emacs counts safe are read, so nothing is asked."
+  "`roost-risky-paths' as the project in DIRECTORY sets it: (VALUE), or t.
+T when it sets none, so your own value applies, as it is then.  Only
+values Emacs counts safe are read, so nothing is asked."
   (condition-case nil
       (with-temp-buffer
         (setq default-directory directory)
         (let ((enable-local-variables :safe))
           (hack-dir-local-variables-non-file-buffer))
-        roost-risky-paths)
-    (error (default-value 'roost-risky-paths))))
+        (if (local-variable-p 'roost-risky-paths) (list roost-risky-paths) t))
+    (error t)))
 
 (defun roost--risky-patterns (task)
   "The patterns of `roost-risky-paths' for TASK's project.
 A project on this machine is read the first time; one on another host
-only while Emacs is connected there, since a row is drawn without
-waiting on the network.  Until then, your own value applies."
-  (if-let* (((roost--field task 'repo))
-            (directory (ignore-errors (file-name-as-directory (roost--project-directory task)))))
-      (if-let* ((read (gethash directory roost--risky-paths-read)))
-          (car read)
-        (if (and (file-remote-p directory) (not (file-remote-p directory nil t)))
-            (default-value 'roost-risky-paths)
-          (car (puthash directory (list (roost--read-risky-paths directory))
-                        roost--risky-paths-read))))
-    (default-value 'roost-risky-paths)))
+when you start a task there, since a row is drawn without waiting on the
+network.  Until then, and for a project that sets none, your own value
+applies."
+  (let ((read (when-let* ((repository (roost--field task 'repo)))
+                (let ((key (roost--risky-paths-key (roost--field task 'host) repository)))
+                  (or (gethash key roost--risky-paths-read)
+                      (unless (roost--field task 'host)
+                        (puthash key (roost--read-risky-paths (roost--project-directory task))
+                                 roost--risky-paths-read)))))))
+    (if (consp read) (car read) (default-value 'roost-risky-paths))))
+
+(defun roost--risky-match-p (matchers path)
+  "Whether PATH is one that MATCHERS name and none after them leaves out."
+  (let ((case-fold-search nil)
+        risky)
+    (pcase-dolist (`(,out . ,regexp) matchers)
+      ;; The last that matches decides.
+      (when (and (eq out risky) (string-match-p regexp path))
+        (setq risky (not out))))
+    risky))
+
+(defvar roost--risky-files-found (make-hash-table :test 'eq :weakness 'key)
+  "What `roost--risky-files' found, by a task's `files': (MATCHERS . PATHS).
+A view asks for each row's several times, and draws them all again often.")
 
 (defun roost--risky-files (task)
   "The paths of TASK's changed files that `roost-risky-paths' matches.
-A moved file matches by where it was too."
+A moved file matches by where it was too, and is then \"FROM → PATH\"."
   (when-let* ((files (roost--field task 'files))
-              (patterns (roost--risky-patterns task))
-              (regexps (mapcar #'roost--risky-path-regexp
-                               (seq-filter (lambda (pattern)
-                                             (and (stringp pattern)
-                                                  (not (string-empty-p (string-trim pattern "/" "/")))))
-                                           patterns))))
-    (delq nil (mapcar (lambda (file)
-                        (let ((path (alist-get 'path file)))
-                          (when (seq-some (lambda (regexp)
-                                            (seq-some (lambda (one) (and one (string-match-p regexp one)))
-                                                      (list path (alist-get 'from file))))
-                                          regexps)
-                            path)))
-                      files))))
+              (matchers (roost--risky-matchers (roost--risky-patterns task))))
+    (let ((found (gethash files roost--risky-files-found)))
+      (if (eq (car found) matchers)
+          (cdr found)
+        (cdr (puthash files
+                      (cons matchers
+                            (seq-keep (lambda (file)
+                                        (let ((path (alist-get 'path file))
+                                              (from (alist-get 'from file)))
+                                          (cond ((and (stringp path) (roost--risky-match-p matchers path))
+                                                 path)
+                                                ((and (stringp from) (roost--risky-match-p matchers from))
+                                                 (format "%s → %s" from path)))))
+                                      files))
+                      roost--risky-files-found))))))
 
 (defun roost--risky-summary (files)
   "FILES, risky paths of a task, as \"a, b and 3 more\"."

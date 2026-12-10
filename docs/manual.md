@@ -603,12 +603,24 @@ patterns as in `.gitignore`:
 ```
 
 in a project's `.dir-locals.el`, or for every project in your own
-configuration. Emacs reads it without asking, once a session; a project on
-another host is read once you start a task there or Emacs is connected to
-it, as for review in Magit. Roost matches the files the panel can list,
-the first 50; a task with more is marked `±` too. Like `±`, the mark is
-not a verdict: the task doesn't count as waiting for it, and nothing is
-approved or merged for it.
+configuration. A pattern with no slash but a last one matches a name
+anywhere; one with a slash matches from the top of the repository; a last
+slash matches only a directory. `*`, `**`, `?`, sets such as `[0-9]` or
+`[!0-9]` and a backslash work as in `.gitignore`, and case counts. A
+pattern starting with `!` leaves out what it matches of the paths the
+patterns before it name, as `("auth/" "!*.md")`; one starting with `#` is
+left out, as are spaces at the end of one.
+
+Emacs reads a project's value without asking, once a session; where it
+sets none, your own applies, as it is now. A project on another host is
+read when you start a task there, and only with `enable-remote-dir-locals`
+on, since a row is drawn without waiting on the host; until then, your own
+value applies to its tasks. A moved file is marked when either of its
+paths matches. Roost matches the files a host lists for a task, the first
+50, those not yet committed first, so in a task that changes more a risky
+path past them is not marked; with `roost-large-change` as it comes, such a
+task is marked `±`. Like `±`, the mark is not a verdict: the task doesn't
+count as waiting for it, and nothing is approved or merged for it.
 
 ### What a merge rests on
 
