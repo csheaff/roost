@@ -9750,13 +9750,19 @@ it too."
                           ;; refused it all, so ask again, keeping that branch.
                           (roost--ask-after-reply
                            (roost--key task) listed
-                           (lambda ()
-                             (when (y-or-n-p (format "%s is a branch a task works on or merges into, so Roost won't delete it.  \
-Discard %s, keeping %s? "
-                                                     branch name branch))
-                               (let ((roost--close-others-answer close))
-                                 (roost-discard task nil t)))))
+                           (lambda () (roost--discard-keeping task branch close)))
                         (roost--finish-refused task err))))))))
+
+(defun roost--discard-keeping (task branch close)
+  "Offer to discard TASK keeping BRANCH, which its host wouldn't delete with it.
+A task works on BRANCH or merges into it, which Roost hadn't listed when
+you said to delete it.  CLOSE is what you said to closing what else is
+in its tmux session, which isn't asked again."
+  (when (y-or-n-p (format "%s is a branch a task works on or merges into, so Roost won't delete it.  \
+Discard %s, keeping %s? "
+                          branch (roost--field task 'name) branch))
+    (let ((roost--close-others-answer close))
+      (roost-discard task nil t))))
 
 (defun roost--typed-discard-p (answer)
   "Whether ANSWER, typed to lose a task's work, is the word discard.
