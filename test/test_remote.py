@@ -1948,12 +1948,9 @@ class Lifecycle(unittest.TestCase):
         hook = lambda **payload: roost.update_hook(store, task["id"], payload)
         hook(hook_event_name="UserPromptSubmit", session_id="s1")
         before = store.read(task["id"])
-        # Nothing changes but when its agent last did something.
         hook(hook_event_name="SessionStart", source="compact", session_id="s1")
-        before["eventAt"] = store.read(task["id"])["eventAt"]
         self.assertEqual(store.read(task["id"]), before)
         hook(hook_event_name="SessionStart", source="compact", session_id="s2")
-        before["eventAt"] = store.read(task["id"])["eventAt"]
         self.assertEqual(store.read(task["id"]), dict(before, agentSession="s2", claudeSession="s2"))
         # /clear ends one conversation and starts the next in the same process.
         hook(hook_event_name="Stop", session_id="s2")
@@ -14792,11 +14789,9 @@ class LastMessage(unittest.TestCase):
                     if not relayed:
                         self.assertEqual(task()["status"], "running")
                     # Sent while it works, as Pi's steering or a message OpenCode
-                    # takes up at the next step, it changes nothing else, but
-                    # for when its agent last did something.
+                    # takes up at the next step, it changes nothing else.
                     before = task()
                     hook(event="prompt", prompt="  Now add a test\n", source="interactive")
-                    before["eventAt"] = task()["eventAt"]
                     self.assertEqual(task(), dict(before, lastPrompt="Now add a test", lastReply=None)
                                      if agent == "pi" else dict(before, lastPrompt="Now add a test"))
                     # A message a Pi extension sent isn't yours.
@@ -14814,7 +14809,6 @@ class LastMessage(unittest.TestCase):
                         hook(event="asked", permission="bash", patterns=["make"], metadata=dict(command="make"))
                     asked = task()
                     hook(event="prompt", prompt="Also the docs")
-                    asked["eventAt"] = task()["eventAt"]
                     self.assertEqual(task(), dict(asked, lastPrompt="Also the docs")
                                      if agent == "opencode" else dict(asked, lastPrompt="Also the docs", lastReply=None))
                     # OpenCode's next turn, with no new message, as when it goes on after compacting.
@@ -15239,6 +15233,9 @@ class ProgramStatus(unittest.TestCase):
                 self.assertEqual(task["status"], "running")
                 self.assertEqual(task["updatedAt"] == "2026-01-01T00:00:00+00:00", relayed)
                 self.assertGreater(task["eventAt"], "2026-12")
+                # Another within the minute changes nothing: Emacs needs no finer.
+                roost.update_hook(store, "0" * 16, dict(hook_event_name="PostToolUse", tool_name="Bash"), "run")
+                self.assertEqual(store.read("0" * 16)["eventAt"], task["eventAt"])
                 # Another's event, which isn't the task's own run, moves nothing.
                 roost.update_hook(store, "0" * 16, dict(hook_event_name="PostToolUse", tool_name="Bash"), "old")
                 self.assertEqual(store.read("0" * 16)["eventAt"], task["eventAt"])
