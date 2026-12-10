@@ -7745,12 +7745,22 @@ sent once at a time."
        (signal (car err) (cdr err))))))
 
 ;;;###autoload
-(defun roost-goto-note (&optional task)
+(defun roost-goto-note (&optional task quit-questions)
   "Go to one of TASK's review notes, chosen in the minibuffer.
 The note shows in Magit, under its line, with point on the line:
-\\<roost-magit-mode-map>\\[roost-note] there edits it."
-  (interactive)
-  (setq task (or task (roost--task-in-directory default-directory) (roost--choose)))
+\\<roost-magit-mode-map>\\[roost-note] there edits it.  With
+QUIT-QUESTIONS, as when you give a command, first quit the questions you
+left open in the minibuffer, as `roost-review' does."
+  (interactive (list nil t))
+  (when (and quit-questions (roost--questions-left-open))
+    (let ((task (or task (roost--task-at-point))))
+      (roost--quit-questions-left-open
+       (lambda () (roost-goto-note (or task (roost--read-task "Task: ")))))))
+  ;; The task at point: a row's or a panel's, as the menu's heading names
+  ;; it, before the one whose worktree `default-directory' happens to be.
+  (setq task (roost--choose task))
+  (when (roost--field task 'worktreeMissing)
+    (user-error "%s's worktree is gone" (roost--field task 'name)))
   (roost--require-worktree task)
   (let* ((notes (or (roost--task-notes task)
                     (user-error "%s has no review notes" (roost--field task 'name))))
@@ -11315,11 +11325,13 @@ there are no tasks at all."
     ["Shell beside agent" roost-shell :active (roost--menu-applies-p 'roost-shell)]
     ["Browse files" roost-files :active (roost--menu-applies-p 'roost-files)]
     ["Send prompt…" roost-send :active (roost--menu-applies-p 'roost-send)]
+    ["Read conversation" roost-read-conversation :active (roost--menu-applies-p 'roost-read-conversation)]
     "---"
     ["Review in Magit" roost-review :active (roost--menu-applies-p 'roost-review)]
     ["Diff the task's changes" roost-diff :active (roost--menu-applies-p 'roost-diff)]
     ["Mark as looked at" roost-mark-looked :active (roost--menu-applies-p 'roost-mark-looked)]
     ["Bring up to date" roost-update :active (roost--menu-applies-p 'roost-update)]
+    ["Go to note…" roost-goto-note :active (roost--menu-applies-p 'roost-goto-note)]
     ["Compare attempts" roost-compare-attempts :active (roost--menu-applies-p 'roost-compare-attempts)]
     "---"
     ["Pull request…" roost-pr :active (roost--menu-applies-p 'roost-pr)]
@@ -11599,6 +11611,7 @@ terminal or worktree, or ask which task."
   "B" #'roost-retarget
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
+  "'" #'roost-goto-note
   "I" #'roost-task-panel-mode
   ;; Commands beyond this task, as in the dashboard and sidebar.
   "n" #'roost-next-waiting
@@ -13756,6 +13769,7 @@ are told apart."
   "B" #'roost-retarget
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
+  "'" #'roost-goto-note
   "n" #'roost-next-waiting
   "/" #'roost-search
   "w" #'roost-workload

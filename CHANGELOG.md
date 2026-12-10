@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- `'`, Go to note, works in the dashboard, the sidebar and a task's
+  panel, as every other task key of the menu does; it worked only in
+  Magit. From one of those, the menu's Go to note goes to the notes of
+  the task its heading names, not of the task whose worktree the buffer
+  was opened from. The right-click menu offers Read conversation and Go
+  to note. Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.

@@ -827,6 +827,7 @@ redraws the panel and `q` closes it:
 | `r` | `roost-review` | Magit in the worktree, showing what changed since you last looked |
 | `D` | `roost-diff` | Diff the task's own changes, including uncommitted ones; with no new file left out, that counts as looking at it |
 | `v` | `roost-mark-looked` | Record that you've looked at the task as it stands now, opening nothing, so what changed since you looked starts from here |
+| `'` | `roost-goto-note` | Go to one of the task's review notes, chosen in the minibuffer, in Magit |
 | `e` | `roost-send` | Paste a prompt into the agent and press Enter |
 | `i` | `roost-task-info` | The task's next step, prompt, your latest prompt, changes, checks, open review threads, the agent's latest reply and details |
 | `R` | `roost-rename` | Rename the task, in Roost, its tab or perspective, and its agent's tmux window; its branch and worktree keep the name it started with |
