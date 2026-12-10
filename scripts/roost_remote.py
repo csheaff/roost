@@ -10411,13 +10411,17 @@ def update_hook(store, task_id, payload, run_id=None):
             if new_place or new_made:
                 store.save(task)
         concerns = getattr(agent, "concerns", None)
-        updates = agent.observe(payload, before) if not concerns or concerns(task, payload) else None
+        concerned = not concerns or concerns(task, payload)
+        updates = agent.observe(payload, before) if concerned else None
         # An event of the agent's, whatever of it is recorded: how long it
         # has gone without one says whether it may hang, which a turn's
         # `updatedAt` doesn't once its reports give the status. Noted once a
         # minute at most, which is all Emacs's quarter of an hour needs, so
-        # an event that changes nothing else doesn't write the record.
-        event_at = now() if updates and event_noted_before(task, EVENT_AT_EVERY) else None
+        # an event that changes nothing else doesn't write the record. One
+        # that changes nothing at all, as a tool that failed, is an event
+        # all the same while the agent works.
+        event_at = now() if ((updates or (concerned and before == "running"))
+                             and event_noted_before(task, EVENT_AT_EVERY)) else None
         # Where the agent says its conversation is, if its adapter says
         # where that may be: elsewhere, the one recorded before stands.
         own_session = getattr(agent, "own_session", None)

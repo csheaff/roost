@@ -15240,6 +15240,20 @@ class ProgramStatus(unittest.TestCase):
                 roost.update_hook(store, "0" * 16, dict(hook_event_name="PostToolUse", tool_name="Bash"), "old")
                 self.assertEqual(store.read("0" * 16)["eventAt"], task["eventAt"])
 
+    def test_an_event_that_changes_nothing_is_one_while_the_agent_works(self):
+        """A tool that failed, or a subagent's end, records nothing of the
+        task, but the agent is no less busy for it."""
+        for event in ("PostToolUseFailure", "SubagentStop"):
+            for status, moves in (("running", True), ("ready", False)):
+                with self.subTest(event=event, status=status), tempfile.TemporaryDirectory() as root:
+                    store = roost.Store(root)
+                    store.save(dict(id="0" * 16, agent="claude", worktree="/w", status=status, runId="run",
+                                    updatedAt="2026-01-01T00:00:00+00:00"))
+                    roost.update_hook(store, "0" * 16, dict(hook_event_name=event, tool_name="Bash"), "run")
+                    task = store.read("0" * 16)
+                    self.assertEqual((task["status"], task["updatedAt"]), (status, "2026-01-01T00:00:00+00:00"))
+                    self.assertEqual("eventAt" in task, moves)
+
     def test_each_task_replied_with_says_when_by_its_hosts_clock(self):
         task, other = roost.outgoing([dict(id="0" * 16, status="ready"), dict(id="1" * 16, status="running")])
         self.assertEqual(task["repliedAt"], other["repliedAt"])

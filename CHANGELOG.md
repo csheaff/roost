@@ -9,9 +9,9 @@ What each release changes, and what to do when upgrading. Newest first.
   dim, in place of `running` in the sidebar, dashboard and task panel: it
   may hang or loop. It doesn't count as waiting. Each tool the agent
   uses counts as an event, with `roost-program-status` on too, and time is
-  measured by its host's clock; a gap that spans time Roost couldn't see,
-  as while this machine slept, counts only as far as Roost saw it.
-  `roost-quiet-after` sets the 15 minutes, or nil or 0 to turn it off.
+  measured by its host's clock; time Roost couldn't see, as while this
+  machine slept, counts in no gap. Claude Code and Codex only, as Pi and
+  OpenCode say only when a turn starts and ends. `roost-quiet-after` sets the 15 minutes, or nil or 0 to turn it off.
   Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't

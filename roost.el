@@ -728,14 +728,23 @@ Plain, as the sign tells them apart; inherit `error' to colour them.")
   "Directory holding roost.el and scripts/roost_remote.py.")
 
 (defvar roost--quiet-notes (make-hash-table :test 'equal)
-  "What Roost noted of each task's events, by task key, as (NOTED EVENT . GAPS).
-NOTED is when this machine last cached the task, by its clock; EVENT
-when its agent's latest event came, by its host's; GAPS the latest gaps
-between its events while it worked, newest first, as many as
-`roost--event-gaps-kept'.  All in seconds.  See `roost-quiet-after'.")
+  "What Roost noted of each task's events, by task key.
+As (NOTED EVENT UNSEEN LONGEST): NOTED when this machine last cached the
+task, by its clock; EVENT when its agent's latest event came, by its
+host's; UNSEEN how long since then Roost couldn't see it, as while this
+machine slept; LONGEST the longest gap between its events while it
+worked this session, or nil.  All in seconds.  See `roost-quiet-after'.")
 
-(defconst roost--event-gaps-kept 20
-  "How many gaps between a task's events `roost--quiet-notes' keeps.")
+(defconst roost--quiet-agents '("claude" "codex")
+  "Agents whose hosts hear of each tool they use, which `quiet' needs.
+Pi's and OpenCode's report a turn's start and end, so a long turn of
+theirs would read as quiet however busy.")
+
+(defconst roost--quiet-unseen-after 60
+  "Seconds between two lists of a task past which Roost missed the time between.
+Lists come every `roost-watch-interval' seconds, or
+`roost-watch-unfocused-interval', so a longer wait was a machine asleep
+or a host out of reach.")
 
 (defvar roost--host-clocks (make-hash-table :test 'equal)
   "Seconds each host's clock is ahead of this machine's, by its latest reply.
@@ -10906,24 +10915,24 @@ which only makes `roost--quiet-p' the slower to say quiet."
 (defun roost--note-events (task old)
   "Note TASK's latest event, and the gap since the one before while it worked.
 OLD is what Roost held of the same task before TASK.  Polls see only the
-latest event, so a gap may hold several, and the longer for it.  One
-that ends long after Roost last saw the task may hold what it couldn't
-see, as this machine asleep, its host out of reach or a turn that ended
-and another that began meanwhile: of each gap only what Roost saw
-counts, the gap less the time since it last noted the task."
-  (let* ((key (roost--key task))
-         (had (gethash key roost--quiet-notes))
-         (noted (float-time))
-         (event (roost--event-at task))
-         (then (cadr had))
-         (gaps (cddr had)))
-    (when-let* ((had) (event) (then)
-                ((equal (roost--field old 'status) "running"))
-                (gap (- event then (- noted (car had))))
-                ((> gap 0)))
-      (setq gaps (seq-take (cons gap gaps) roost--event-gaps-kept)))
+latest event, so a gap may hold several, and the longer for it.  Of a
+gap, the time Roost couldn't see, as this machine asleep or its host out
+of reach, doesn't count: each wait between lists past
+`roost--quiet-unseen-after' adds to it until the next event."
+  (pcase-let* ((key (roost--key task))
+               (`(,noted-before ,then ,unseen ,longest) (gethash key roost--quiet-notes))
+               (noted (float-time))
+               (event (roost--event-at task))
+               (unseen (if noted-before
+                           (+ (or unseen 0) (max 0 (- noted noted-before roost--quiet-unseen-after)))
+                         0)))
+    (when (and event then (> event then))
+      (let ((gap (- event then unseen)))
+        (when (and (equal (roost--field old 'status) "running") (> gap 0))
+          (setq longest (max gap (or longest 0)))))
+      (setq unseen 0))
     ;; A reply read before the latest takes no event back.
-    (puthash key (cons noted (cons (if (and event then) (max event then) (or event then)) gaps))
+    (puthash key (list noted (if (and event then) (max event then) (or event then)) unseen longest)
              roost--quiet-notes)))
 
 (defun roost--quiet-threshold (task)
@@ -10933,13 +10942,14 @@ Roost has seen, whichever is longer; nil if `roost-quiet-after' is nil
 or 0."
   (when (and (numberp roost-quiet-after) (> roost-quiet-after 0))
     (max roost-quiet-after
-         (* 3 (apply #'max 0 (cddr (gethash (roost--key task) roost--quiet-notes)))))))
+         (* 3 (or (nth 3 (gethash (roost--key task) roost--quiet-notes)) 0)))))
 
 (defun roost--quiet-p (task)
   "Whether TASK's agent works but has sent no event for unusually long.
 Measured by its host's clock, which may differ from this machine's.
 See `roost-quiet-after'."
   (when-let* (((equal (roost--field task 'status) "running"))
+              ((member (or (roost--field task 'agent) "claude") roost--quiet-agents))
               (threshold (roost--quiet-threshold task))
               (event (or (cadr (gethash (roost--key task) roost--quiet-notes)) (roost--event-at task))))
     (> (- (+ (float-time) (gethash (roost--field task 'host) roost--host-clocks 0)) event)

@@ -406,31 +406,38 @@ terminal's, on a pty.  Skips the test where it can't be made."
                   (setq now (+ now 3))
                   (funcall poll 0))))
      (cl-letf (((symbol-function 'float-time) (lambda (&optional time) (if time (funcall real time) now))))
-       ;; Its tests take ten minutes between events.  Of each gap, the
-       ;; three seconds since the list before, which saw it still at
-       ;; work, aren't known to be one.
+       ;; Its tests take ten minutes between events, and Roost keeps
+       ;; the longest.
        (funcall poll 0)
        (funcall work 600)
-       (funcall work 600)
-       (should (equal (cddr (gethash key roost--quiet-notes)) '(597.0 597.0)))
-       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1791.0))
+       (funcall work 300)
+       (should (equal (nth 3 (gethash key roost--quiet-notes)) 600.0))
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
        ;; This machine slept for two hours, or its host was out of reach,
        ;; and the agent's latest event came a minute and a half ago: what
        ;; Roost didn't see is no gap, which would stop it ever saying quiet.
        (setq now (+ now 7200))
        (funcall poll 90)
-       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1791.0))
-       ;; So it is quiet only past three times its gaps, almost half an hour.
-       (setq now (+ now 1600))
-       (should-not (roost--quiet-p (funcall poll 1690)))
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; Nor is it when the gap that holds it ends lists later.
+       (setq now (+ now 7200))
+       (funcall poll 7290)
+       (funcall work 30)
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; So it is quiet only past three times its longest gap, half an hour.
+       (setq now (+ now 1700))
+       (should-not (roost--quiet-p (funcall poll 1700)))
        (setq now (+ now 200))
-       (should (roost--quiet-p (funcall poll 1890)))
+       (should (roost--quiet-p (funcall poll 1900)))
+       ;; Pi and OpenCode say only when a turn starts and ends.
+       (should-not (roost--quiet-p (roost--cache-task nil (cons '(agent . "pi") (gethash key roost--tasks)))))
+       (should (roost--quiet-p (roost--cache-task nil (cons '(agent . "codex") (gethash key roost--tasks)))))
        ;; A gap after it stopped working isn't one of its own.
        (let ((other "2222222222222222"))
          (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 9000))) (roost-test--task other "ready")))
          (setq now (+ now 3))
          (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 60))) (roost-test--task other "running")))
-         (should-not (cddr (gethash (list nil other) roost--quiet-notes)))
+         (should-not (nth 3 (gethash (list nil other) roost--quiet-notes)))
          ;; A list without it drops what Roost noted of it, as one that
          ;; forgets its host.
          (roost--apply-snapshot nil (list (gethash key roost--tasks)))
@@ -441,7 +448,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
        ;; Retired, its gaps go with it.
        (funcall work 30)
        (funcall work 30)
-       (should (cddr (gethash key roost--quiet-notes)))
+       (should (nth 3 (gethash key roost--quiet-notes)))
        (funcall poll 0 "retired")
        (should-not (gethash key roost--quiet-notes))))))
 
