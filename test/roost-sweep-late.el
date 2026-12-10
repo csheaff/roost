@@ -1454,6 +1454,13 @@ elsewhere."
                                      roost--tasks))
                           (roost-retire (roost-sweep-late--mine)))
                   :keys "yy")
+    ;; Run in a buffer of its own, not on its host.
+    (check :ask ,(lambda ()
+                   (cl-letf (((symbol-function 'compilation-start)
+                              (lambda (_command &optional _mode name-function &rest _)
+                                (get-buffer-create (funcall name-function nil)))))
+                     (roost-check (roost-sweep-late--mine))))
+           :keys "make test\r")
     (switch :ask ,#'roost-switch-task :keys "\r")
     (other-question :ask ,(lambda () (read-string "Anything else? ")) :keys "x\r"))
   "Questions Roost asks in the minibuffer, each (NAME . PLIST).

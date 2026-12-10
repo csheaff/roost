@@ -175,13 +175,16 @@ ssh and python3 run the host helper, Git reads a task's worktree, and
 osascript and terminal-notifier notify; osascript also reads an image
 on the clipboard.")
 
-(defconst roost-test--delegates "\\`\\(vc-\\|magit-\\|with-editor-\\|tmux-control-\\|browse-url\\)"
+(defconst roost-test--delegates
+  "\\`\\(vc-\\|magit-\\|with-editor-\\|tmux-control-\\|browse-url\\|compilation-\\)"
   "Packages that start what you set them to when Roost calls them.
 VC, finding a checkout, loads the backends in `vc-handled-backends',
 which may run theirs; tmux-control starts tmux, Magit Git, and
 `browse-url' your browser.  Loading Magit loads with-editor, which
 runs each emacsclient it finds to learn its version: no function of
-Magit's is on the stack while a file loads.")
+Magit's is on the stack while a file loads.  `compilation-start' runs
+your shell, on purpose: `roost-check' gives it the command you confirm,
+in a task's worktree, as `compile' would.")
 
 (defconst roost-test--input-shell '("/bin/sh" "-c" "exec \"$@\" < \"$0\"")
   "How `roost--run' gives a host command its input from a file.
@@ -487,6 +490,37 @@ terminal's, on a pty.  Skips the test where it can't be made."
          ;; And it runs again.
          (kill-buffer (roost-check task))
          (should (eq (plist-get (gethash (roost--key task) roost--checks) :status) 'stopped)))))))
+
+(ert-deftest roost-a-check-runs-your-shell-and-again-from-its-buffer ()
+  ;; Compilation's own start, which `roost-test--delegates' allows.
+  (roost-test--isolated
+   (let* ((worktree (make-temp-file "roost-worktree" t))
+          (task (roost--cache-task nil (append `((worktree . ,worktree)) (roost-test--task))))
+          (status (lambda () (plist-get (gethash (roost--key task) roost--checks) :status)))
+          (wait (lambda (buffer)
+                  (while (process-live-p (get-buffer-process buffer))
+                    (accept-process-output (get-buffer-process buffer) 0.1))
+                  ;; The sentinel's own turn.
+                  (accept-process-output nil 0.05)))
+          (compilation-always-kill t)
+          buffer)
+     (unwind-protect
+         (cl-letf (((symbol-function 'read-shell-command) (lambda (&rest _) "exit 3")))
+           (setq buffer (roost-check task))
+           (funcall wait buffer)
+           (should (eq (funcall status) 'failed))
+           ;; As `C-u g' does, with the command changed.
+           (with-current-buffer buffer
+             (setq-local compilation-arguments (cons "true" (cdr compilation-arguments)))
+             (let ((compilation-save-buffers-predicate #'ignore))
+               (recompile)))
+           (should (eq (funcall status) 'running))
+           (funcall wait buffer)
+           (should (eq (funcall status) 'passed))
+           (should (equal (plist-get (gethash (roost--key task) roost--checks) :command) "true")))
+       (when (buffer-live-p buffer)
+         (let ((kill-buffer-query-functions nil)) (kill-buffer buffer)))
+       (delete-directory worktree t)))))
 
 (ert-deftest roost-a-check-is-not-changed-by-another-machines-clock ()
   ;; The host's clock runs ahead of this machine's.

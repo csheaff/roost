@@ -306,7 +306,10 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
     ("second attempt" (status . "ready") (live . t) (dirty . t) (ahead . 0)
      (attempt (group . "a77e3b7a77e3b7a7") (n . 2) (of . 3)) (diff . "2 files +4 −1 · uncommitted")
      (files . ,(roost-sweep--files '("ledger.py" . uncommitted) '("notes.md" . untracked))))
-    ("unreachable host" (host . "gone") (status . "running") (live . t)))
+    ("unreachable host" (host . "gone") (status . "running") (live . t))
+    ;; With a check you ran in its worktree, which failed: see `roost-sweep--populate'.
+    ("checked here" (status . "ready") (live . t) (ahead . 1) (diff . "1 file +12 −3")
+     (files . ,(roost-sweep--files '("report.py" . committed)))))
   "Task states the views are drawn for: (NAME . FIELDS).
 FIELDS go over those of `roost-test--task', on host \"dev\" unless they
 name another; parentState names the state whose task's agent offered
@@ -346,6 +349,12 @@ size of its changes, unless its state says otherwise."
                                            (size . ,(roost-sweep--size (alist-get 'files fields))))
                                          (roost-test--task (cadr key)))))
   (puthash "gone" "ssh: connect to host gone: Connection refused" roost--errors)
+  ;; Its task has moved on since, and its output is still there.
+  (puthash (roost-sweep--key "checked here")
+           (list :command "make test" :status 'failed :message "exited abnormally with code 2"
+                 :buffer (get-buffer-create "*roost check: checked here on dev (000000)*")
+                 :started (current-time) :finished (current-time) :state nil :updated nil)
+           roost--checks)
   ;; A project with no tasks, which the sidebar offers for a new one.
   (setq roost--remembered-projects (list (expand-file-name "~/code/budget/")))
   (setq roost--notes
