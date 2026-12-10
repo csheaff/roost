@@ -10992,7 +10992,9 @@ See `roost-large-change'."
   "The set in brackets at START in BODY, part of a pattern, as (REGEXP . END).
 As in .gitignore: `!' or `^' first makes it match a character not in
 the set, other than a slash; a `]' first is itself, as is a character
-after a backslash.  Nil when no `]' closes it: the `[' is then itself."
+after a backslash.  No set matches a slash, which ends a path's part,
+so a range or class leaves it out, and a class is of ASCII characters,
+as Git's are.  Nil when no `]' closes it: the `[' is then itself."
   (let ((i (1+ start)) (length (length body)) negated singles others)
     (when (and (< i length) (memq (aref body i) '(?! ?^)))
       (setq negated t i (1+ i)))
@@ -11018,7 +11020,7 @@ after a backslash.  Nil when no `]' closes it: the `[' is then itself."
              ((and (eq char ?\[) (< (1+ i) length) (eq (aref body (1+ i)) ?:)
                    (string-search ":]" body (+ i 2)))
               (let ((end (+ (string-search ":]" body (+ i 2)) 2)))
-                (push (substring body i end) others)
+                (push (roost--risky-class (substring body i end)) others)
                 (setq i end)))
              (t
               (let* ((escaped (and (eq char ?\\) (< (1+ i) length)))
@@ -11028,10 +11030,26 @@ after a backslash.  Nil when no `]' closes it: the `[' is then itself."
                          (not (eq (aref body (1+ next)) ?\])))
                     (let* ((escaped (and (eq (aref body (1+ next)) ?\\) (< (+ next 2) length)))
                            (to (aref body (+ next (if escaped 2 1)))))
-                      (push (string from ?- to) others)
+                      ;; Split around a slash it would span.
+                      (when (<= from (min to ?.))
+                        (push (string from ?- (min to ?.)) others))
+                      (when (<= (max from ?0) to)
+                        (push (string (max from ?0) ?- to) others))
                       (setq i (+ next (if escaped 3 2))))
-                  (push from singles)
+                  (unless (eq from ?/)
+                    (push from singles))
                   (setq i next)))))))))))
+
+(defun roost--risky-class (class)
+  "CLASS, as [:punct:], for a set in brackets: without a slash, as ranges.
+A class with a slash, all ASCII, is its ranges but that; any other is
+itself."
+  (pcase class
+    ("[:punct:]" "!-.:-@[-`{-~")
+    ("[:graph:]" "!-.0-~")
+    ("[:print:]" " -.0-~")
+    ("[:ascii:]" "\0-.0-\177")
+    (_ class)))
 
 (defun roost--risky-path-regexp (pattern)
   "A regexp for the paths PATTERN, one of `roost-risky-paths', matches.
@@ -11045,11 +11063,17 @@ PATTERN is without a `!' that leaves out what it matches."
          set)
     (while (< i (length body))
       (let ((char (aref body i)))
-        (cond ((string-prefix-p "**/" (substring body i))
-               (setq regexp (concat regexp "\\(?:.*/\\)?") i (+ i 3)))
-              ((string-prefix-p "**" (substring body i))
-               (setq regexp (concat regexp ".*") i (+ i 2)))
-              ((eq char ?*) (setq regexp (concat regexp "[^/]*") i (1+ i)))
+        (cond ((and (string-prefix-p "**" (substring body i))
+                    ;; Only a whole part of the path: elsewhere it is `*'.
+                    (or (= i 0) (eq (aref body (1- i)) ?/))
+                    (memq (and (< (+ i 2) (length body)) (aref body (+ i 2))) '(nil ?/)))
+               (if (< (+ i 2) (length body))
+                   (setq regexp (concat regexp "\\(?:.*/\\)?") i (+ i 3))
+                 (setq regexp (concat regexp ".*") i (+ i 2))))
+              ((eq char ?*)
+               (while (and (< i (length body)) (eq (aref body i) ?*))
+                 (setq i (1+ i)))
+               (setq regexp (concat regexp "[^/]*")))
               ((eq char ??) (setq regexp (concat regexp "[^/]") i (1+ i)))
               ((and (eq char ?\\) (< (1+ i) (length body)))
                (setq regexp (concat regexp (regexp-quote (string (aref body (1+ i))))) i (+ i 2)))

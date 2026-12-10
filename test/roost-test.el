@@ -9244,6 +9244,22 @@ the host records, and the host what each sends."
     (should (funcall matches "x[^]" "x[^]"))
     (should (funcall matches "x[[:digit:]]" "x7"))
     (should (funcall matches "x[a" "x[a"))
+    ;; Not a range or class that spans one, nor a slash named in it.
+    (should-not (funcall matches "auth[.-9]token.md" "auth/token.md"))
+    (should (funcall matches "auth[.-9]token.md" "auth.token.md"))
+    (should (funcall matches "auth[.-9]token.md" "auth5token.md"))
+    (should-not (funcall matches "a[[:punct:]]b" "a/b"))
+    (should (funcall matches "a[[:punct:]]b" "a-b"))
+    (should-not (funcall matches "a[[:graph:]]b" "a/b"))
+    (should-not (funcall matches "a[/x]b" "a/b"))
+    (should (funcall matches "a[/x]b" "axb"))
+    ;; Two stars cross directories only as a whole part of a path.
+    (should-not (funcall matches "auth/**.md" "auth/nested/token.md"))
+    (should (funcall matches "auth/**.md" "auth/token.md"))
+    (should-not (funcall matches "a**/x" "ab/c/x"))
+    (should (funcall matches "a/**" "a/b/c"))
+    (should (funcall matches "a/**/b" "a/b"))
+    (should (funcall matches "a/**/b" "a/x/y/b"))
     ;; A backslash makes the next character itself.
     (should (funcall matches "\\*.yml" "*.yml"))
     (should-not (funcall matches "\\*.yml" "ci.yml"))
