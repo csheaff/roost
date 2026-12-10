@@ -613,15 +613,20 @@ a task without a pull request leaves `Checks` out. Roost judges neither, and
 gives no score or verdict on whether to merge.
 
 `M-x roost-check` runs a command that checks the task's work, such as
-`make test`, in its worktree, in a compilation buffer, on another host
-over TRAMP. It offers the command you last ran for the task, or
-`roost-check-command` as the project sets it in its primary checkout's
-`.dir-locals.el` (not the worktree's, which the agent can change), for
-you to confirm or change. Under `Checks`, the panel then says how it went,
-as `✓ make test passed here at 14:02`, with a button for its output, and
-says when the task changed since it ran: its Git state moved, or its agent
-had an event. It is the check of someone other than the agent, run where
-you can see it. Roost merges nothing on it, and `m` doesn't wait for it.
+`make test`, in its worktree, in a compilation buffer named for the task
+and its host, on another host over TRAMP. It offers the command you last
+ran for the task, or `roost-check-command` as the project sets it in its
+primary checkout's `.dir-locals.el` (not the worktree's, which the agent
+can change) or as you set it, for you to confirm or change. Under
+`Checks`, the panel then says how it went, as `✓ make test passed here at
+14:02`, with a button for its output, whether or not the task has a pull
+request or changes, and says when the task changed since it ran: its
+worktree has commits or changes it didn't have, as its host last
+measured them, or its agent had an event. `g` in the compilation buffer
+runs the check again, and the panel follows it; killing the buffer as it
+runs says the check stopped. It is the check of someone other than the
+agent, run where you can see it. Roost merges nothing on it, and `m`
+doesn't wait for it.
 
 ### Since you last looked
 

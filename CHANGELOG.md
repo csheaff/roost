@@ -6,9 +6,11 @@ What each release changes, and what to do when upgrading. Newest first.
 
 - `M-x roost-check` runs a command that checks a task's work, such as
   `make test`, in its worktree, and the task panel says under `Checks`
-  how it went and whether the task changed since. `roost-check-command`,
-  in your configuration or a project's `.dir-locals.el`, is the command it
-  offers. Nothing to do when upgrading.
+  how it went, run again with `g` in its buffer or stopped, and whether
+  the task's worktree or agent changed since. `roost-check-command`, in
+  your configuration or a project's primary checkout's `.dir-locals.el`
+  (never a task's worktree's), is the command it offers. Nothing to do
+  when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.
