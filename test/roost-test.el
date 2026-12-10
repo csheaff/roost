@@ -493,6 +493,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
 
 (ert-deftest roost-a-check-runs-your-shell-and-again-from-its-buffer ()
   ;; Compilation's own start, which `roost-test--delegates' allows.
+  ;; Loaded first, so `compilation-always-kill' is bound as its own.
+  (require 'compile)
   (roost-test--isolated
    (let* ((worktree (make-temp-file "roost-worktree" t))
           (task (roost--cache-task nil (append `((worktree . ,worktree)) (roost-test--task))))
