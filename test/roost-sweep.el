@@ -1431,6 +1431,17 @@ Return them as (PROBLEM . PLACES), PLACES naming the view, state and width."
                             (if (length> places 4) (format "; and %d more" (- (length places) 4)) ""))))
                 problems "\n"))))
 
+;; The attempts you compare name the menu, which finishes the ones you
+;; didn't merge.
+(ert-deftest roost-sweep-attempts-name-the-menu ()
+  (roost-sweep--world
+    (save-window-excursion
+      (let ((buffer (roost-sweep--draw 'attempts "first attempt" 100)))
+        (unwind-protect
+            (with-current-buffer buffer
+              (should (string-search "? on an attempt shows the rest you can do with it" (buffer-string))))
+          (kill-buffer buffer))))))
+
 (ert-deftest roost-sweep-reaches-what-it-checks ()
   ;; A sweep that stopped finding buttons, or took every press for one
   ;; that reached outside, would pass without checking anything.

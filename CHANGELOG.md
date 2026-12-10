@@ -4,6 +4,11 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Search results (`/`) name their keys in a header line, as the
+  dashboard does: `RET`, `TAB`, `n`, `p`, `g` and `?`, two of which move
+  differently there than in the dashboard. The attempts you compare (`=`)
+  say that `?` on an attempt shows the rest you can do with it, such as
+  finishing the others. Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.

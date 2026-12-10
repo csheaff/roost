@@ -5878,6 +5878,17 @@ BODY gets the window and the last task's key."
        (roost--cache-task "dev" (append '((live . t) (merging)) (roost-test--task nil "ready")))
        (should-not (roost--field (gethash (roost--key task) roost--tasks) 'merging))))))
 
+;; A view whose keys differ from the dashboard's names them.
+(ert-deftest roost-search-results-name-their-keys ()
+  (roost-test--isolated
+   (with-temp-buffer
+     (roost-search-mode)
+     (should (stringp header-line-format))
+     ;; The menu's key early, where a narrow window still shows it.
+     (should (string-prefix-p " RET open · ? all commands" header-line-format))
+     (dolist (said '("TAB more of the message" "n next" "p previous" "g search again"))
+       (should (string-search said header-line-format))))))
+
 (ert-deftest roost-menus-offer-what-the-task-can-do-now ()
   ;; The right-click and menu-bar menus offered everything, as the panel did.
   (roost-test--isolated
