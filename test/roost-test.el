@@ -3686,7 +3686,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                                        (concat (overlay-get overlay 'display)
                                                                (overlay-get overlay 'after-string))))))))))
                (roost--render-sidebar)
-               ;; Only the current task's row has its button without hover.
+               ;; Only the current task's row has its button without hover,
+               ;; where it has room for it.
                (should (string-suffix-p "permission  ⋯" (funcall shown '("dev" "1111111111111111"))))
                (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222"))))
                (should-not (seq-find (lambda (o) (overlay-get o 'display)) (overlays-in (point-min) (point-max))))
@@ -3731,7 +3732,41 @@ terminal's, on a pty.  Skips the test where it can't be made."
                      (roost--row-hover-check (list nil 0) 0.25))
                    (should-not roost--row-hover)
                    (should-not roost--row-hover-timer)
-                   (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222")))))))
+                   (should (string-suffix-p "running" (funcall shown '("dev" "2222222222222222")))))
+                 ;; Collapsed, the sidebar keeps no button of a row it hides.
+                 (funcall help window (current-buffer) row)
+                 (should roost--row-hover)
+                 (let ((roost--sidebar-collapsed t))
+                   (roost--render-sidebar))
+                 (should-not roost--row-hover)
+                 (should-not roost--row-hover-timer)
+                 (should-not (seq-find (lambda (o) (overlay-get o 'after-string))
+                                       (overlays-in (point-min) (point-max))))
+                 (roost--render-sidebar))
+               ;; With no room for its button, or with a mark for its status,
+               ;; the current task's row shows it on hover, as the others do,
+               ;; on the current task's band.
+               (pcase-dolist (`(,width ,status ,branch)
+                              '((24 "permission" nil) (30 "idle" "a-branch-made-in-its-worktree")))
+                 (progn
+                   (roost--cache-task "dev" (append `((name . "budget-alerts") (repo . "/srv/ledger")
+                                                      (worktreeBranch . ,branch))
+                                                    (roost-test--task "1111111111111111" status)))
+                   (cl-letf (((symbol-function 'roost--narrowest-width) (lambda (&rest _) width)))
+                     (roost--render-sidebar)
+                     (let* ((row (roost--task-row '("dev" "1111111111111111")))
+                            (help (get-text-property row 'help-echo)))
+                       (should (get-text-property row 'roost-row-hover))
+                       (should-not (text-property-any row (save-excursion (goto-char row) (line-end-position))
+                                                      'keymap roost--row-menu-map))
+                       (funcall help window (current-buffer) row)
+                       (should (string-suffix-p "  ⋯" (funcall shown '("dev" "1111111111111111"))))
+                       (should (eq (get-text-property 0 'face (overlay-get roost--row-hover 'display))
+                                   'roost-current))
+                       (let ((button (overlay-get roost--row-hover 'after-string)))
+                         (should (memq 'roost-current
+                                       (ensure-list (get-text-property (1- (length button)) 'face button)))))
+                       (roost--row-hover-hide))))))
            (roost--row-hover-hide)
            (kill-buffer)))))))
 
@@ -5673,6 +5708,54 @@ BODY gets the window and the last task's key."
          (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
          (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
                                  (deleteBranch . :false))))))
+       ;; Nor one another task works on or merges into, which its host
+       ;; won't delete: you said yes, and it refused the discard.
+       (dolist (other '(((integrationBranch . "PROJ-1-fix") (repo . "/home/user/repo"))
+                        ((branch . "PROJ-1-fix") (repo . "/home/user/repo"))))
+         (let ((merged (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task))))
+           (roost--cache-task "dev" (append `((id . "fedcba9876543210") (name . "other")) other
+                                            (roost-test--task "fedcba9876543210")))
+           (setq asked nil acted nil)
+           (roost-retire merged)
+           (should-not (seq-some (lambda (prompt) (string-prefix-p "Delete" prompt)) asked))
+           (should (string-suffix-p "Discard the task, keeping PROJ-1-fix? " (car (last asked))))
+           (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
+                                   (deleteBranch . :false)))))
+           (should (string-suffix-p ", keeping PROJ-1-fix, which a task works on or merges into"
+                                    (roost--other-branch-ways merged #'identity)))
+           (remhash (roost--key (roost--cache-task "dev" (roost-test--task "fedcba9876543210"))) roost--tasks)))
+       ;; One in another repository doesn't count.
+       (roost--cache-task "dev" (append '((id . "fedcba9876543210") (name . "other")
+                                          (integrationBranch . "PROJ-1-fix") (repo . "/home/user/elsewhere"))
+                                        (roost-test--task "fedcba9876543210")))
+       (setq asked nil)
+       (roost-retire (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task)))
+       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
+       ;; Its host knows of such a task before Roost lists one: it refuses
+       ;; the whole discard, and you are asked again, keeping the branch.
+       (setq asked nil acted nil
+             reply (roost--cache-task "dev" (append '((status . "discarded")) (roost-test--task))))
+       (let ((refused nil))
+         (cl-letf (((symbol-function 'roost--act)
+                    (lambda (_task action parameters &optional callback failure &rest _)
+                      (push (cons action parameters) acted)
+                      (if refused
+                          (funcall callback reply)
+                        (setq refused t)
+                        (funcall failure "PROJ-1-fix is a branch a task works on or merges into, so Roost won't delete it; nothing was discarded"))))
+                   ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed function) (funcall function))))
+           (roost-retire task)))
+       (should (equal (nreverse asked)
+                      (list "Delete PROJ-1-fix too?  Its pull request #12 merged all of it "
+                            (concat "Discard fix auth, stopping its agent and deleting its worktree and branch, and PROJ-1-fix "
+                                    "(nothing in them would be lost)? ")
+                            (concat "PROJ-1-fix is a branch a task works on or merges into, so Roost won't delete it.  "
+                                    "Discard fix auth, keeping PROJ-1-fix? ")
+                            (concat "Discard fix auth, stopping its agent and deleting its worktree and branch "
+                                    "(nothing in them would be lost)? "))))
+       (should (equal (mapcar (lambda (act) (alist-get 'deleteBranch (cdr act))) (reverse acted))
+                      '("PROJ-1-fix" :false)))
+       (should (equal said "Discarded fix auth"))
        ;; Discarding it straight, which names no branch to delete, tells its
        ;; host so too, whatever yes it kept: only once its worktree went
        ;; does its host finish one.
@@ -10631,6 +10714,52 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
         (should (equal (roost--pr-commits task) '("task work"))))
       (let ((task `((worktree . ,dir) (baseCommit . ,base) (integrationBranch . "gone"))))
         (should (equal (roost--fork-point task) base))))))
+
+;; The diff, a file's diff and a pull request's commits measure the task's
+;; own work as the host does, so the panel and Magit agree on it.
+(ert-deftest roost-fork-point-is-the-upstream-a-lagging-branch-is-behind ()
+  (roost-test--isolated
+  (let* ((dir (make-temp-file "roost-fork" t))
+         ;; Whatever your own Git config says of signing or hooks.
+         (process-environment (append '("GIT_CONFIG_GLOBAL=/dev/null" "GIT_CONFIG_NOSYSTEM=1")
+                                      process-environment))
+         (up (expand-file-name "up" dir))
+         (repo (expand-file-name "repo" dir))
+         (wt (expand-file-name "wt" dir))
+         (git (lambda (where &rest args)
+                (let ((default-directory (file-name-as-directory where)))
+                  (with-temp-buffer
+                    (should (zerop (apply #'call-process "git" nil t nil "-c" "user.name=t"
+                                          "-c" "user.email=t@t" args)))
+                    (string-trim (buffer-string)))))))
+    (unwind-protect
+        (progn
+          (funcall git dir "init" "-q" "-b" "main" up)
+          (funcall git up "commit" "-q" "--allow-empty" "-m" "start")
+          (funcall git dir "clone" "-q" up repo)
+          (funcall git up "commit" "-q" "--allow-empty" "-m" "upstream")
+          (funcall git repo "fetch" "-q")
+          ;; Started at local main, which lags origin's; its agent rebased
+          ;; onto origin's and committed.
+          (let ((base (funcall git repo "rev-parse" "main"))
+                (upstream (funcall git repo "rev-parse" "origin/main")))
+            (funcall git repo "worktree" "add" "-q" "-b" "task" wt "main")
+            (funcall git wt "rebase" "-q" "origin/main")
+            (funcall git wt "commit" "-q" "--allow-empty" "-m" "task work")
+            (let ((task `((worktree . ,wt) (baseCommit . ,base) (integrationBranch . "main"))))
+              (should (equal (roost--fork-point task) upstream))
+              (should (equal (roost--pr-commits task) '("task work")))
+              ;; Local main with a commit of its own: diverged, compared as it is.
+              (funcall git repo "commit" "-q" "--allow-empty" "-m" "local")
+              (should (equal (roost--caught-up task "main") "refs/heads/main"))
+              (should (equal (roost--fork-point task) base))
+              ;; With no upstream, too.
+              (funcall git repo "reset" "-q" "--hard" "HEAD~1")
+              (should (equal (roost--caught-up task "main") "main@{upstream}"))
+              (funcall git repo "branch" "-q" "--unset-upstream" "main")
+              (should (equal (roost--caught-up task "main") "refs/heads/main"))
+              (should (equal (roost--fork-point task) base)))))
+      (delete-directory dir t)))))
 
 (ert-deftest roost-pr-draft-creates-the-pull-request-and-closes ()
   (roost-test--isolated
@@ -16969,6 +17098,31 @@ note after, for any task, so a restart lost them all."
       (with-current-buffer (magit-get-mode-buffer 'magit-status-mode)
         (magit-refresh-buffer)
         (should-not (string-match-p "^Unmerged into main" (buffer-string)))))))
+
+(ert-deftest roost-magit-status-leaves-out-upstream-work-you-havent-pulled ()
+  ;; Main lags origin's, and the task's branch came from origin's: its
+  ;; commits to review are its own, as the panel counts them.
+  (roost-test--with-magit-task
+    (call-process "git" nil nil nil "branch" "-M" "main")
+    (call-process "git" nil nil nil "commit" "-q" "--allow-empty" "-m" "Upstream work")
+    (dolist (setting '(("remote.origin.url" "/nowhere")
+                       ("remote.origin.fetch" "+refs/heads/*:refs/remotes/origin/*")
+                       ("branch.main.remote" "origin") ("branch.main.merge" "refs/heads/main")))
+      (apply #'call-process "git" nil nil nil "config" setting))
+    (call-process "git" nil nil nil "update-ref" "refs/remotes/origin/main" "HEAD")
+    (call-process "git" nil nil nil "reset" "-q" "--hard" "HEAD~1")
+    (call-process "git" nil nil nil "checkout" "-qb" "task" "origin/main")
+    (roost-test--write-lines "a.txt" (number-sequence 1 10) "new line\n")
+    (call-process "git" nil nil nil "commit" "-qam" "Add a line")
+    (magit-status-setup-buffer dir)
+    (with-current-buffer (magit-get-mode-buffer 'magit-status-mode)
+      (goto-char (point-min))
+      (re-search-forward "^Unmerged into main")
+      (let ((section (magit-current-section)))
+        (should (equal (eieio-oref section 'value) "main@{upstream}.."))
+        (should (= (length (eieio-oref section 'children)) 1))
+        (should-not (string-match-p "Upstream work"
+                                    (buffer-substring (eieio-oref section 'start) (eieio-oref section 'end))))))))
 
 (ert-deftest roost-magit-status-shows-what-changed-since-you-looked ()
   (roost-test--with-magit-task

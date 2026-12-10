@@ -25,6 +25,23 @@ What each release changes, and what to do when upgrading. Newest first.
   turn of its agent's you didn't type. Nothing to do when upgrading: tasks
   that finished before are not noted.
 
+- `x` no longer offers to delete the branch a task's worktree went to when
+  a task works on that branch or merges into it. Its host won't
+  delete such a branch, so a yes used to get the whole discard refused.
+  It discards the task keeping that branch, and the next step and the
+  task panel say so. Should its host know of such a task before Emacs
+  does, `x` asks again whether to discard the task, keeping the branch. Nothing to do when upgrading.
+- A task's diff, a file's diff from its panel, the commits Magit's status
+  lists as unmerged and the commits a pull request's text lists measure the task's own work from the upstream of
+  the branch it merges into when that branch lags it, as the panel's
+  counts already did. They used to show commits upstream you hadn't
+  pulled as the task's. Nothing to do when upgrading.
+- A task you start from an offer for another project, as every offer of
+  a conversation is, starts at the upstream of that project's branch when
+  the branch is behind it with no commits of its own, as one offered in
+  the same project already did. It used to start at the local branch, so
+  its agent worked without changes you hadn't pulled. Nothing to do when
+  upgrading.
 - `c`, or a project's `+` in the sidebar, starts a new task's draft
   after you opened an offer only to read it. It used to show that offer's
   draft again, so you could not start a task of your own without
@@ -42,8 +59,9 @@ What each release changes, and what to do when upgrading. Newest first.
   upgrading.
 
 - A task's row in the sidebar shows a small `⋯` button while the mouse
-  is over it, in place of its status, and the current task's row always
-  ends with one. A click on it shows the task's actions, as `mouse-3` on
+  is over it, in place of its status, and the current task's row ends
+  with one, or shows it on hover too where the sidebar is too narrow for
+  it or its status is a mark such as `!`. A click on it shows the task's actions, as `mouse-3` on
   the row does, so you can finish a task, or do anything else to it, with
   the mouse alone. Task menus put "Retire or discard…" second, under
   "Open agent terminal". The current task's name and status have three

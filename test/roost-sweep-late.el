@@ -897,6 +897,8 @@ dashboard the command starts from."
 
 (defconst roost-sweep-late--uncommitted-update "Commit the task's changes before updating it from main")
 
+(defconst roost-sweep-late--branch-in-use "feat is a branch a task works on or merges into, so Roost won't delete it; nothing was discarded")
+
 (defconst roost-sweep-late--worktree-gone "Task worktree is gone; forget the task to remove it from Roost")
 
 (defvar roost-sweep-late--commands
@@ -1156,6 +1158,11 @@ dashboard the command starts from."
      :action "discard" :refusals (("The task's branch has moved since you were asked; look at it again before discarding")
                                   ("The task holds more than you were told; look at it again before discarding")
                                   ("Its agent has offered a task since you were asked: Lint. Look at it again before discarding")))
+    ;; Yes to deleting the branch its worktree went to, which a task Roost
+    ;; hadn't listed works on: its host refuses, and it asks again.
+    (discard-deleting-a-branch
+     :start ,(lambda () (roost-discard (roost-sweep-late--mine) "feat"))
+     :action "discard" :refusals ((,roost-sweep-late--branch-in-use . asks)))
     (update
      :start ,(lambda () (roost-update (roost-sweep-late--mine)))
      :action "update" :refusals ((,roost-sweep-late--uncommitted-update . asks) ("Task worktree is gone")))
@@ -1448,6 +1455,9 @@ elsewhere."
      :keys "y\r")
     (forget :ask ,(lambda () (roost-forget (roost-sweep-late--mine))) :keys "yes\r")
     (discard :ask ,(lambda () (roost-discard (roost-sweep-late--mine))) :keys "y\r")
+    ;; Asked again once its host wouldn't delete the branch with it.
+    (discard-keeping :ask ,(lambda () (roost--discard-keeping (roost-sweep-late--mine) "feat" 'unasked))
+                     :keys "y\r")
     ;; Asked after retire's own, of a window you opened in its session.
     (close-others :ask ,(lambda ()
                           (let ((key (roost-sweep-late--key roost-sweep-late--mine)))

@@ -6658,8 +6658,9 @@ their changes together.  See `roost-magit-status-sections'."
               ((stringp integration))
               ;; Magit shows the commits itself then.
               ((not (equal (magit-get-upstream-branch) integration)))
-              ;; The branch, not a tag of its name.
-              (ref (concat "refs/heads/" integration))
+              ;; The branch, not a tag of its name, or its upstream when
+              ;; it lags that, as the panel counts (`roost--caught-up').
+              (ref (roost--caught-up task integration))
               ((magit-rev-verify ref)))
     (let ((range (concat ref "..")))
       (roost--magit-insert-section
@@ -8179,17 +8180,35 @@ Nil when Git fails."
         (when (zerop (apply #'process-file "git" nil t nil args))
           (buffer-string))))))
 
+(defun roost--caught-up (task branch)
+  "Local BRANCH by its full name, or its upstream, read in TASK's worktree.
+The upstream when BRANCH is behind it with no commit of its own, as a
+branch you haven't pulled lately is, by the remote-tracking branch as it
+stands; as the host helper's `caught_up' reckons it."
+  (let* ((ref (concat "refs/heads/" branch))
+         (upstream (concat branch "@{upstream}"))
+         (counts (split-string (or (roost--git-output task "rev-list" "--left-right" "--count"
+                                                      (concat ref "..." upstream) "--")
+                                   ""))))
+    (if (and (equal (car counts) "0")
+             (string-match-p "\\`[0-9]+\\'" (or (cadr counts) ""))
+             (> (string-to-number (cadr counts)) 0))
+        upstream
+      ref)))
+
 (defun roost--fork-point (task)
   "Commit where TASK's own work begins, as the host helper reckons it.
 Updating a task merges its integration branch in and moves the merge base
 forward; before that, or when that branch was rewritten, it is the commit
-the task started from."
+the task started from.  The integration branch is compared as it is, or
+as its upstream stands when it lags that (`roost--caught-up'), so work
+upstream you haven't pulled isn't counted as the task's."
   (let ((base (roost--field task 'baseCommit))
         (integration (roost--field task 'integrationBranch)))
     (or (when-let* ((base)
                     (integration)
                     (output (roost--git-output task "merge-base"
-                                               (concat "refs/heads/" integration) "HEAD"))
+                                               (roost--caught-up task integration) "HEAD"))
                     (merged (string-trim output))
                     ((roost--git-output task "merge-base" "--is-ancestor" base merged)))
           merged)
@@ -8445,6 +8464,24 @@ As GitHub was last asked, and the worktree last measured."
   (when-let* ((pr (roost--worktree-pr task)))
     (and (equal (alist-get 'state pr) "MERGED")
          (equal (alist-get 'head pr) (roost--field task 'worktreeHead)))))
+
+(defun roost--branch-in-use-p (task branch)
+  "Whether a task in TASK's repository works on or merges into BRANCH.
+TASK too: its host won't delete such a branch with it, and refuses the
+discard you said yes to (`require_branch_may_go')."
+  (seq-some (lambda (other)
+              (and (equal (roost--field other 'host) (roost--field task 'host))
+                   (equal (roost--field other 'repo) (roost--field task 'repo))
+                   (member branch (list (roost--field other 'branch)
+                                        (roost--field other 'integrationBranch)))))
+            (hash-table-values roost--tasks)))
+
+(defun roost--worktree-branch-may-go-p (task)
+  "Whether discarding TASK may offer to delete the branch its worktree is on.
+Once a pull request merged all of it, and no task works on it or merges
+into it."
+  (and (roost--worktree-merged-p task)
+       (not (roost--branch-in-use-p task (roost--other-branch task)))))
 
 (defun roost--pr-state (task)
   "TASK's pull request state: `open', `draft', `merged', `closed', or nil.
@@ -9287,6 +9324,10 @@ is headed so, and the task's own, if any, named below it."
         (roost--insert-indented
          (cond ((not (if branch (roost--worktree-merged-p task) (roost--landed task)))
                 (format "Merged on %s, but not the commits since." (roost--forge-name pr)))
+               ((and branch (roost--branch-in-use-p task branch))
+                (substitute-command-keys
+                 (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, keeping %s, which a task works on or merges into."
+                         (roost--forge-name pr) branch)))
                (branch
                 (substitute-command-keys
                  (format "Merged on %s. \\<roost-task-info-mode-map>\\[roost-retire] discards this task, and asks whether to delete %s too."
@@ -9426,7 +9467,9 @@ a pull request from there merged it all."
     (concat (funcall key "x") " discards the task"
             (cond ((equal branch "HEAD") nil)
                   ;; Which it asks about.
-                  ((roost--worktree-merged-p task) (format ", and asks whether to delete %s too" branch))
+                  ((roost--worktree-branch-may-go-p task) (format ", and asks whether to delete %s too" branch))
+                  ((roost--branch-in-use-p task branch)
+                   (format ", keeping %s, which a task works on or merges into" branch))
                   (t (format ", keeping %s" branch)))
             (when (and (numberp ahead) (> ahead 0) (roost--action-applies-p task 'roost-merge-retire)
                        (not (roost--worktree-merged-p task)))
@@ -9490,7 +9533,7 @@ in its tmux session stays, unless you say to close it too."
          (close 'unasked)
          (offer (lambda (&optional branch)
                   (if-let* ((pr (and branch (equal branch (roost--other-branch task))
-                                     (roost--worktree-merged-p task) (roost--worktree-pr task)))
+                                     (roost--worktree-branch-may-go-p task) (roost--worktree-pr task)))
                             ;; Never one of yours unless you say so.
                             ((y-or-n-p (format "Delete %s too?  Its pull request %s merged all of it "
                                                branch (roost--pr-number pr)))))
@@ -9734,32 +9777,51 @@ it too."
                                          label (if (roost--agent-running-p task) "stopping its agent and " "")
                                          (if branch (format ", and %s" branch) ""))))))
         (message "%s was not discarded" name)
-      (roost--act task "discard" (append
-                                  (list (cons 'expect (alist-get 'commit told))
-                                        ;; Its host counts again, as its agent may
-                                        ;; have gone on working while you read.
-                                        (cons 'told (assq-delete-all 'commit (copy-alist told)))
-                                        (roost--offers-named named))
-                                  ;; Where it was as you were asked: one moved since stays.
-                                  (cond (branch
-                                         (list (cons 'deleteBranch branch)
-                                               (cons 'deleteBranchAt (roost--field task 'worktreeHead))))
-                                        ;; Nor, from a yes you gave before, one you weren't
-                                        ;; asked about now: that goes on only once its
-                                        ;; worktree has.
-                                        ((or keep (not (roost--field task 'worktreeMissing)))
-                                         (list (cons 'deleteBranch :false))))
-                                  (roost--close-others task))
-                  (lambda (discarded)
-                    (roost--retired-workspace discarded)
-                    (roost--kill-worktree-buffers discarded)
-                    (message "Discarded %s%s" name
-                             (if (and branch
-                                      (not (seq-some (lambda (left) (string-prefix-p (concat "branch " branch ",") left))
-                                                     (append (roost--field discarded 'leftBehind) nil))))
-                                 (format ", and deleted %s" branch)
-                               "")))
-                  (lambda (err) (roost--finish-refused task err))))))
+      (let ((close (roost--close-others task)))
+        (roost--act task "discard" (append
+                                    (list (cons 'expect (alist-get 'commit told))
+                                          ;; Its host counts again, as its agent may
+                                          ;; have gone on working while you read.
+                                          (cons 'told (assq-delete-all 'commit (copy-alist told)))
+                                          (roost--offers-named named))
+                                    ;; Where it was as you were asked: one moved since stays.
+                                    (cond (branch
+                                           (list (cons 'deleteBranch branch)
+                                                 (cons 'deleteBranchAt (roost--field task 'worktreeHead))))
+                                          ;; Nor, from a yes you gave before, one you weren't
+                                          ;; asked about now: that goes on only once its
+                                          ;; worktree has.
+                                          ((or keep (not (roost--field task 'worktreeMissing)))
+                                           (list (cons 'deleteBranch :false))))
+                                    close)
+                    (lambda (discarded)
+                      (roost--retired-workspace discarded)
+                      (roost--kill-worktree-buffers discarded)
+                      (message "Discarded %s%s" name
+                               (if (and branch
+                                        (not (seq-some (lambda (left) (string-prefix-p (concat "branch " branch ",") left))
+                                                       (append (roost--field discarded 'leftBehind) nil))))
+                                   (format ", and deleted %s" branch)
+                                 "")))
+                    (lambda (err)
+                      (if (and branch (string-match-p "\\`.+ is a branch a task works on or merges into, so Roost won't delete it" err))
+                          ;; A task Roost hadn't listed when it asked: its host
+                          ;; refused it all, so ask again, keeping that branch.
+                          (roost--ask-after-reply
+                           (roost--key task) listed
+                           (lambda () (roost--discard-keeping task branch close)))
+                        (roost--finish-refused task err))))))))
+
+(defun roost--discard-keeping (task branch close)
+  "Offer to discard TASK keeping BRANCH, which its host wouldn't delete with it.
+A task works on BRANCH or merges into it, which Roost hadn't listed when
+you said to delete it.  CLOSE is what you said to closing what else is
+in its tmux session, which isn't asked again."
+  (when (y-or-n-p (format "%s is a branch a task works on or merges into, so Roost won't delete it.  \
+Discard %s, keeping %s? "
+                          branch (roost--field task 'name) branch))
+    (let ((roost--close-others-answer close))
+      (roost-discard task nil t))))
 
 (defun roost--typed-discard-p (answer)
   "Whether ANSWER, typed to lose a task's work, is the word discard.
@@ -13890,10 +13952,17 @@ Hide any other row's."
                            (apply #'propertize
                                   (make-string (- (string-width (buffer-substring start end)) 2) ?\s)
                                   ;; Not on the status's own background, which
-                                  ;; a string with no face would take.
-                                  'face 'default 'mouse-face 'highlight 'help-echo echo row))
+                                  ;; a string with no face would take, but the
+                                  ;; current task's band where it is that row.
+                                  'face (if (get-text-property pos 'roost-row-current)
+                                            'roost-current 'default)
+                                  'mouse-face 'highlight 'help-echo echo row))
               (overlay-put overlay 'after-string
-                           (roost--row-menu-button row (roost--row-menu-frame (current-buffer))))
+                           (let ((button (roost--row-menu-button row (roost--row-menu-frame (current-buffer)))))
+                             ;; On the current task's band, as its own button is.
+                             (when (get-text-property pos 'roost-row-current)
+                               (add-face-text-property 0 (length button) 'roost-current t button))
+                             button))
               (setq roost--row-hover overlay)
               (roost--row-hover-watch roost--note-mouse-interval))))))))
 
@@ -15920,6 +15989,8 @@ Collapsed, it is a strip with a button to expand it; see
       (let ((inhibit-read-only t))
         (roost--light-margins t)
         (roost--lights-forget 'sidebar nil)
+        ;; A row's button shown on hover goes with its row.
+        (roost--row-hover-hide)
         (erase-buffer)
         (setq header-line-format
               (let ((rule (when-let* ((colour (roost--hairline)))
@@ -16027,8 +16098,10 @@ Collapsed, it is a strip with a button to expand it; see
                    ;; and fits.  A narrower row keeps those, and mouse-3.
                    ;; On hover, any row but the current task's shows its
                    ;; button only while the mouse is over it, over its
-                   ;; status: see `roost--row-hover-show'.
-                   (hover (not (roost--current-task-p task)))
+                   ;; status: see `roost--row-hover-show'.  The current
+                   ;; task's does too where it can't end with it, below.
+                   (current (roost--current-task-p task))
+                   (hover (not current))
                    (text (roost--sidebar-row task (if hover width (- width 3))))
                    (button (and (not hover)
                                 (<= (+ (string-width text) 3) width)
@@ -16041,11 +16114,15 @@ Collapsed, it is a strip with a button to expand it; see
                                  (roost--host-label host)
                                  (or repo "?")
                                  (roost--large-change-echo task))))
+              ;; The current task's row with no room for its button, or
+              ;; whose status is a mark, shows it on hover as the others do,
+              ;; rather than not at all.
+              (unless (or hover button)
+                (setq hover t
+                      text (roost--sidebar-row task width)))
               (cond (hover
                      ;; Out to the window's edge, where the button goes.
                      (setq text (concat text (make-string (max 0 (- width (string-width text))) ?\s))))
-                    ((not button)
-                     (setq text (roost--sidebar-row task width)))
                     (t
                      ;; Out to the row's end, as a status word is, so that each
                      ;; button lines up at the window's edge, apart from the name.
@@ -16055,6 +16132,7 @@ Collapsed, it is a strip with a button to expand it; see
                              'help-echo #'roost--row-hover-echo
                              'roost-row-echo echo
                              'roost-row-hover hover
+                             'roost-row-current current
                              row)
                       (if (not button) ""
                         (let ((gap (apply #'propertize " " 'mouse-face 'highlight row))
