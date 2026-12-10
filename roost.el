@@ -9208,11 +9208,12 @@ Roost merges nothing on it, and `m' doesn't wait for it."
                         (default-value 'roost-check-command)))
            (command (read-shell-command (format "Check %s with: " (roost--field task 'name))
                                         default))
-           ;; Its host and ID too: tasks of one name, on other hosts or
-           ;; projects, keep checks of their own.
+           ;; Its host and whole ID too: tasks of one name, on other hosts
+           ;; or projects, keep checks of their own, even where their IDs
+           ;; start alike.
            (name (format "*roost check: %s on %s (%s)*" (roost--field task 'name)
                          (roost--host-label (roost--field task 'host))
-                         (substring (roost--field task 'id) 0 6))))
+                         (roost--field task 'id))))
       (when (string-blank-p command)
         (user-error "No command to check with"))
       ;; It may have gone, or lost its worktree, while you were asked.
@@ -9268,13 +9269,17 @@ remote's, which move as others merge or fetch."
 (put 'roost--check-finished 'permanent-local-hook t)
 
 (defun roost--check-killed ()
-  "Record the check this buffer runs as stopped, killed as it ran.
-Compilation says nothing of a run whose buffer has gone."
+  "Forget this buffer of its check, and record the check stopped if it ran.
+Compilation says nothing of a run whose buffer has gone.  The buffer
+still lives as its hook runs, so the panel would show its output."
   (when-let* ((key roost--check-key)
               (check (gethash key roost--checks))
-              ((eq (plist-get check :buffer) (current-buffer)))
-              ((eq (plist-get check :status) 'running)))
-    (puthash key (append (list :status 'stopped :finished (current-time)) check) roost--checks)
+              ((eq (plist-get check :buffer) (current-buffer))))
+    (puthash key (append (when (eq (plist-get check :status) 'running)
+                           (list :status 'stopped :finished (current-time)))
+                         (list :buffer nil)
+                         check)
+             roost--checks)
     (roost--redraw)))
 (put 'roost--check-killed 'permanent-local-hook t)
 
@@ -9309,7 +9314,10 @@ With HEADING, under a heading of its own.  See `roost-check'."
         (insert "  ")
         (insert-text-button "output" 'follow-link t 'face 'roost-dim
                             'help-echo (format "mouse-1: show %s" (buffer-name buffer))
-                            'action (lambda (_) (pop-to-buffer buffer))))
+                            'action (lambda (_)
+                                      (if (buffer-live-p buffer)
+                                          (pop-to-buffer buffer)
+                                        (user-error "The check's output is gone")))))
       (insert "\n")
       (when (and (memq status '(passed failed)) (roost--check-changed-since-p task check))
         (roost--insert-indented "The task changed since it ran: M-x roost-check runs it again" 'roost-dim)))))

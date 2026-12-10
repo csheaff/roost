@@ -352,7 +352,7 @@ size of its changes, unless its state says otherwise."
   ;; Its task has moved on since, and its output is still there.
   (puthash (roost-sweep--key "checked here")
            (list :command "make test" :status 'failed :message "exited abnormally with code 2"
-                 :buffer (get-buffer-create "*roost check: checked here on dev (000000)*")
+                 :buffer (get-buffer-create "*roost check: checked here on dev (0000000000000000)*")
                  :started (current-time) :finished (current-time) :state nil :updated nil)
            roost--checks)
   ;; A project with no tasks, which the sidebar offers for a new one.

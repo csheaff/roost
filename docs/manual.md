@@ -622,7 +622,9 @@ can change) or as you set it, for you to confirm or change. Under
 14:02`, with a button for its output, whether or not the task has a pull
 request or changes, and says when the task changed since it ran: its
 worktree has commits or changes it didn't have, as its host last
-measured them, or its agent had an event. `g` in the compilation buffer
+measured them, or its agent had an event. Roost compares the size of
+those changes, not their content, so an edit that keeps a file's line
+counts, made with the agent idle, goes unsaid. `g` in the compilation buffer
 runs the check again, and the panel follows it; killing the buffer as it
 runs says the check stopped. It is the check of someone other than the
 agent, run where you can see it. Roost merges nothing on it, and `m`

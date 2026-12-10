@@ -347,7 +347,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
                    (with-temp-buffer
                      (roost--insert-local-check (gethash (roost--key task) roost--tasks))
                      (buffer-string))))
-          (name "*roost check: fix auth on local (111111)*"))
+          (name "*roost check: fix auth on local (1111111111111111)*"))
      (unwind-protect
          (cl-letf (((symbol-function 'read-shell-command)
                     (lambda (prompt default &rest _) (setq asked (list prompt default)) default)))
@@ -384,8 +384,13 @@ terminal's, on a pty.  Skips the test where it can't be made."
                  (should (string-match-p "✗ make test failed here at [0-9:]+ (exit 2)" text))
                  (should (eq (get-text-property (string-search "✗" text) 'face text) 'roost-status-failed))
                  (should-not (string-match-p "changed since" text)))
-               ;; With its buffer gone, the line stays, without the button.
-               (kill-buffer buffer)
+               ;; With its buffer gone, the line stays, without the button,
+               ;; also as the panel is drawn while the buffer goes.
+               (let (drawn)
+                 (cl-letf (((symbol-function 'roost--redraw) (lambda (&rest _) (push (funcall panel) drawn))))
+                   (kill-buffer buffer))
+                 (should (string-match-p "failed" (car drawn)))
+                 (should-not (string-match-p "output" (car drawn))))
                (should (string-match-p "failed" (funcall panel)))
                (should-not (string-match-p "output" (funcall panel)))
                ;; A reply from a buffer since replaced changes nothing.
@@ -404,7 +409,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
   (roost-test--isolated
    (let ((here (roost--cache-task nil (roost-test--task "1111111111111111")))
          (there (roost--cache-task "dev" (roost-test--task "2222222222222222")))
-         (twin (roost--cache-task nil (roost-test--task "3333333333333333")))
+         ;; Its ID starts as here's does.
+         (twin (roost--cache-task nil (roost-test--task "1111113333333333")))
          (started nil) buffers)
      (unwind-protect
          (cl-letf (((symbol-function 'read-shell-command) (lambda (&rest _) "make test"))
@@ -412,9 +418,9 @@ terminal's, on a pty.  Skips the test where it can't be made."
            (roost-test--checking started
              (setq buffers (mapcar #'roost-check (list here there twin)))
              (should (equal (mapcar #'buffer-name buffers)
-                            '("*roost check: fix auth on local (111111)*"
-                              "*roost check: fix auth on dev (222222)*"
-                              "*roost check: fix auth on local (333333)*")))
+                            '("*roost check: fix auth on local (1111111111111111)*"
+                              "*roost check: fix auth on dev (2222222222222222)*"
+                              "*roost check: fix auth on local (1111113333333333)*")))
              ;; Each task's check is its own.
              (should (equal (mapcar (lambda (task) (plist-get (gethash (roost--key task) roost--checks) :buffer))
                                     (list here there twin))
