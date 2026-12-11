@@ -5297,7 +5297,12 @@ BODY gets the window and the last task's key."
                            (current-buffer)))
                   (released nil))
              (should (member "old-box" (roost--hosts)))
-             (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))
+             (cl-letf (((symbol-function 'yes-or-no-p)
+                        (lambda (prompt)
+                          ;; One task, one agent.
+                          (should (string-prefix-p "1 task on old-box will no longer show; its agent keeps running."
+                                                   prompt))
+                          t))
                        ((symbol-function 'roost--release-terminal)
                         (lambda (task) (push (roost--key task) released) nil)))
                (roost-forget-host "old-box"))
@@ -5520,18 +5525,45 @@ BODY gets the window and the last task's key."
                            (roost--next-step (roost--cache-task "dev" (append '((live) (worktreeMissing . t))
                                                                                (roost-test--task nil "stopped"))))))))
 
+;; Questions and messages say what they mean in words you would use.
+(ert-deftest roost-messages-say-what-happened-plainly ()
+  (roost-test--isolated
+   ;; An offer's title, a few words, reads as its own.
+   (should (equal (roost--offers-sentence '(((id . "1") (title . "Add tests for parser"))))
+                  "Its offer “Add tests for parser” goes with it.  "))
+   ;; A host that doesn't answer is named, not the request it was asked.
+   (cl-letf (((symbol-function 'roost--request) #'ignore))
+     (should (equal (cadr (should-error (roost--request-wait "dev" "discard" nil 0.1) :type 'user-error))
+                    "Roost: dev gave no answer within 0.1 seconds"))
+     ;; Each that didn't, and Jira, which answers through twg, as Jira.
+     (should (equal (cadr (should-error (roost--requests-wait '(("dev" "issues" nil) (nil "jira-issues" nil)) 0.1)
+                                        :type 'user-error))
+                    "Roost: dev and Jira, through twg, gave no answer within 0.1 seconds")))
+   ;; The way to turn the panel on is a key, where there is one.
+   (let ((roost-task-panel-mode nil))
+     (should (equal (cadr (should-error (roost-task-panel-collapse) :type 'user-error))
+                    "The task panel is off; I in the dashboard or sidebar turns it on"))
+     ;; With no key for it there, M-x, which works anywhere.
+     (let ((roost-dashboard-mode-map (make-sparse-keymap)))
+       (should (equal (cadr (should-error (roost-task-panel-collapse) :type 'user-error))
+                      "The task panel is off; M-x roost-task-panel-mode turns it on"))))))
+
 (ert-deftest roost-forgetting-a-task-in-error-stops-its-agent-first ()
   ;; Its agent waits after a failed turn; the host refuses to forget it running.
   (roost-test--isolated
-   (let ((task (roost--cache-task "dev" (append '((live . t)) (roost-test--task nil "failed")))) actions)
+   (let ((task (roost--cache-task "dev" (append '((live . t)) (roost-test--task nil "failed")))) actions said)
      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (string-prefix-p "Stop " prompt)))
+               ((symbol-function 'message)
+                (lambda (format &rest args) (when format (push (apply #'format format args) said))))
                ((symbol-function 'roost--request)
                 (lambda (_host action _params success &optional _failure)
                   (push action actions)
                   (funcall success (append `((status . ,(if (equal action "stop") "stopped" "forgotten")))
                                            (roost-test--task))))))
        (roost-forget task)
-       (should (equal (reverse actions) '("stop" "forget")))))))
+       (should (equal (reverse actions) '("stop" "forget")))
+       ;; It says so, with nothing left behind to name, as retiring does.
+       (should (member (format "Forgot %s" (roost--field task 'name)) said))))))
 
 (ert-deftest roost-retire-offers-to-discard-when-the-host-knows-better ()
   ;; Roost's Git statistics can lag: the host refuses, and x offers to discard.
@@ -5675,7 +5707,7 @@ BODY gets the window and the last task's key."
        (setq reply (roost--cache-task "dev" (append '((status . "discarded")) (roost-test--task))))
        (roost-retire task)
        (should (equal (nreverse asked)
-                      (list "Delete PROJ-1-fix too?  Its pull request #12 merged all of it "
+                      (list "Its pull request #12 merged all of PROJ-1-fix.  Delete PROJ-1-fix too? "
                             (concat "Discard fix auth, stopping its agent and deleting its worktree and branch, and PROJ-1-fix "
                                     "(nothing in them would be lost)? "))))
        (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
@@ -5693,7 +5725,7 @@ BODY gets the window and the last task's key."
        (let ((answers '(nil t t)))
          (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt &rest _) (push prompt asked) (pop answers))))
            (roost-retire task)))
-       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
+       (should (string-suffix-p "Delete PROJ-1-fix too? " (car (last asked))))
        (should (string-suffix-p "Discard the task, keeping PROJ-1-fix? " (cadr asked)))
        ;; Its host is told you kept it.
        (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
@@ -5730,7 +5762,7 @@ BODY gets the window and the last task's key."
                                         (roost-test--task "fedcba9876543210")))
        (setq asked nil)
        (roost-retire (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task)))
-       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
+       (should (string-suffix-p "Delete PROJ-1-fix too? " (car (last asked))))
        ;; Its host knows of such a task before Roost lists one: it refuses
        ;; the whole discard, and you are asked again, keeping the branch.
        (setq asked nil acted nil
@@ -5746,7 +5778,7 @@ BODY gets the window and the last task's key."
                    ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed function) (funcall function))))
            (roost-retire task)))
        (should (equal (nreverse asked)
-                      (list "Delete PROJ-1-fix too?  Its pull request #12 merged all of it "
+                      (list "Its pull request #12 merged all of PROJ-1-fix.  Delete PROJ-1-fix too? "
                             (concat "Discard fix auth, stopping its agent and deleting its worktree and branch, and PROJ-1-fix "
                                     "(nothing in them would be lost)? ")
                             (concat "PROJ-1-fix is a branch a task works on or merges into, so Roost won't delete it.  "
@@ -11252,7 +11284,7 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
                   (funcall success (cons '(pushed . 2) (roost-test--pr-task))))))
        (roost-pr task)
        (should (equal sent "pr"))
-       (should (member "Roost: Pushed 2 commits to #12" messages))
+       (should (member "Roost: pushed 2 commits to #12" messages))
        (should (equal opened "https://github.com/o/r/pull/12"))
        (should-not (alist-get 'pushed (gethash '("dev" "0123456789abcdef") roost--tasks)))))))
 
@@ -12092,7 +12124,7 @@ field (FIELD . :none) is left out."
                   (lambda (_host _action _params success &rest _)
                     (funcall success (cons '(pushed . 2) task)))))
          (roost-pr task)
-         (should (member "Roost: Pushed 2 commits to #12; 3 files changed since you looked" messages))
+         (should (member "Roost: pushed 2 commits to #12; 3 files changed since you looked" messages))
          ;; As the task is once pushed: looked at meanwhile, it says nothing.
          (setq messages nil)
          (cl-letf (((symbol-function 'roost--request)
@@ -12100,7 +12132,7 @@ field (FIELD . :none) is left out."
                       (funcall success (append '((pushed . 2) (sinceLooked (count . 0) (at . "2026-10-03T19:00:00+00:00")))
                                                task)))))
            (roost-pr task))
-         (should (member "Roost: Pushed 2 commits to #12" messages))))
+         (should (member "Roost: pushed 2 commits to #12" messages))))
      (should (string-match-p "^ Pull request for fix auth (3 files changed since you looked) · "
                              (roost--pr-header task))))))
 
@@ -18799,7 +18831,7 @@ it of the same ID's, or nil for the first."
                  (setq sent nil)
                  (with-current-buffer roost--compose-buffer (roost-compose-submit))
                  (should made)
-                 (should (string-match-p "Already creating Fix add"
+                 (should (string-match-p "Already creating “Fix add”"
                                          (cadr (should-error (roost-offer-here) :type 'user-error))))
                  (should-not sent)
                  ;; Nor once the draft is moved to another project meanwhile,
@@ -18807,12 +18839,12 @@ it of the same ID's, or nil for the first."
                  (with-current-buffer roost--compose-buffer
                    (roost--compose-move "/tmp/roost-elsewhere/")
                    (should-not (plist-get roost--compose-fields :offer)))
-                 (should (string-match-p "Already creating Fix add"
+                 (should (string-match-p "Already creating “Fix add”"
                                          (cadr (should-error (roost-offer-here) :type 'user-error))))
                  (should-not sent)
                  ;; Nor once the draft is cancelled, which stops no request.
                  (kill-buffer roost--compose-buffer)
-                 (should (string-match-p "Already creating Fix add"
+                 (should (string-match-p "Already creating “Fix add”"
                                          (cadr (should-error (roost-offer-here) :type 'user-error))))
                  (should-not sent)
                  ;; Opened and created again, a second request is out: the
@@ -18822,7 +18854,7 @@ it of the same ID's, or nil for the first."
                      (roost--compose-offer task offer)
                      (with-current-buffer roost--compose-buffer (roost-compose-submit)))
                    (funcall first "Could not create it")
-                   (should (string-match-p "Already creating Fix add"
+                   (should (string-match-p "Already creating “Fix add”"
                                            (cadr (should-error (roost-offer-here) :type 'user-error))))
                    ;; Moved to another project, then failed too: the offer
                    ;; can be done here again.
@@ -18891,11 +18923,11 @@ it of the same ID's, or nil for the first."
        (dolist (finish '(roost-retire roost-merge-retire roost-discard roost-forget))
          (setq asked nil)
          (funcall finish task)
-         (should (string-prefix-p "Its offer Fix add goes with it.  " asked)))
+         (should (string-prefix-p "Its offer “Fix add” goes with it.  " asked)))
        ;; Where you would type discard, too.
        (setq losses '((commits . 1) (changes . 0) (commit . "abc123")))
        (roost-discard task)
-       (should (string-prefix-p "Its offer Fix add goes with it.  Discarding" asked))
+       (should (string-prefix-p "Its offer “Fix add” goes with it.  Discarding" asked))
        (setq losses '((commits . 0) (changes . 0) (commit . "abc123")))
        (setq task (roost--cache-task "dev" (cons (cons 'offers offers) task)))
        (roost-retire task)
@@ -18940,7 +18972,7 @@ it of the same ID's, or nil for the first."
          (setq sent nil
                meanwhile (lambda () (funcall cache first second)))
          (funcall finish (funcall cache first))
-         (should (string-prefix-p "Its offer Fix add goes with it.  " asked))
+         (should (string-prefix-p "Its offer “Fix add” goes with it.  " asked))
          (should (equal sent `((,action . ["0a1b2c3d"]))))
          ;; Asked again, as its host refused, it names both.
          (setq sent nil meanwhile nil)

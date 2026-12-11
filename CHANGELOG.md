@@ -4,6 +4,16 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Questions and messages read more plainly. Deleting the branch a pull
+  request merged asks "Its pull request #12 merged all of feat. Delete
+  feat too?", the question last. Forgetting a task says "Forgot NAME"
+  even with nothing left behind, as retiring and discarding say what
+  they did. A host that doesn't answer in time is named, not the request
+  it was asked, which for `x` was "discard", and each of them when
+  several don't, with Jira named as Jira. An offer's title is quoted
+  where a question or "Already creating" names it; forgetting a host with one task says "its
+  agent", and the panel's collapse, with the panel off, names its key.
+  Nothing to do when upgrading.
 - A message that names one of Roost's keys names it as you press it where
   you are: in a task's terminal, where every other key goes to its agent,
   and in Magit on a task's worktree, after `C-c ?`, as "stop it (C-c ? K)

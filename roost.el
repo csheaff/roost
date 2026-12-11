@@ -1240,8 +1240,21 @@ answers before prompting.  Signal a `user-error' after TIMEOUT seconds
                                       (lambda (err) (aset outcomes index (cons nil err)))))
                     requests)
     (with-timeout ((or timeout 60)
-                   (pcase-let ((`(,host ,action) (nth (seq-position outcomes nil) requests)))
-                     (user-error "Roost: %s on %s timed out" action (roost--host-label host))))
+                   ;; Who didn't answer, each of them: the request's own
+                   ;; name, as "discard" for its dry run, would mean
+                   ;; something else to you.  Jira answers through twg.
+                   (let ((waiting (delete-dups
+                                   (seq-remove
+                                    #'null
+                                    (seq-map-indexed
+                                     (pcase-lambda (`(,host ,action . ,_) index)
+                                       (unless (aref outcomes index)
+                                         (if (string-prefix-p "jira-" action)
+                                             "Jira, through twg,"
+                                           (roost--host-label host))))
+                                     requests)))))
+                     (user-error "Roost: %s gave no answer within %s seconds"
+                                 (string-join waiting " and ") (or timeout 60))))
       (while (memq nil (append outcomes nil)) (accept-process-output nil 0.05)))
     (append outcomes nil)))
 
@@ -2365,9 +2378,11 @@ Hosts in `roost-hosts' are watched until you take them out of it."
   (roost--hosts)
   (let ((tasks (seq-filter (lambda (task) (equal (roost--field task 'host) host)) (roost-tasks))))
     (when (or (null tasks)
-              (yes-or-no-p (format "%d task%s on %s will no longer show; their agents keep running.  Forget %s? "
+              (yes-or-no-p (format "%d task%s on %s will no longer show; %s running.  Forget %s? "
                                    (length tasks) (if (cdr tasks) "s" "")
-                                   (roost--host-label host) (roost--host-label host))))
+                                   (roost--host-label host)
+                                   (if (cdr tasks) "their agents keep" "its agent keeps")
+                                   (roost--host-label host))))
       (roost--hosts-as-on-file)
       (setq roost--remembered-hosts (delete host roost--remembered-hosts))
       (roost--write-json-list roost-hosts-file roost--remembered-hosts)
@@ -8378,7 +8393,7 @@ no more of them: draft another, unless SKIP-PUSH says only to open it."
                  (since (if-let* ((text (roost--since-looked-text updated))) (concat "; " text) "")))
              (if (zerop pushed)
                  (message "Roost: %s is up to date%s" number since)
-               (message "Roost: Pushed %d commit%s to %s%s"
+               (message "Roost: pushed %d commit%s to %s%s"
                         pushed (if (= pushed 1) "" "s") number since)))
            (browse-url url))))
     (roost--pr-draft task)))
@@ -8423,7 +8438,7 @@ Create button, says which draft."
     (when (string-empty-p title)
       (user-error "Write a title on the first line"))
     (when roost--pr-sending
-      (user-error "Already creating"))
+      (user-error "Already creating this pull request"))
     ;; Or one of the draft's own, as whether to discard it, would outlive it.
     (roost--quit-questions-here (lambda () (roost-pr-submit draft)))
     (setq roost--pr-sending t
@@ -9536,8 +9551,9 @@ in its tmux session stays, unless you say to close it too."
                   (if-let* ((pr (and branch (equal branch (roost--other-branch task))
                                      (roost--worktree-branch-may-go-p task) (roost--worktree-pr task)))
                             ;; Never one of yours unless you say so.
-                            ((y-or-n-p (format "Delete %s too?  Its pull request %s merged all of it "
-                                               branch (roost--pr-number pr)))))
+                            ;; What the question rests on first, the question last.
+                            ((y-or-n-p (format "Its pull request %s merged all of %s.  Delete %s too? "
+                                               (roost--pr-number pr) branch branch))))
                       (let ((roost--close-others-answer close))
                         (roost-discard task branch))
                     (when (y-or-n-p
@@ -9698,9 +9714,11 @@ session stays, unless you say to close it too."
                    (roost--act task "forget" (cons (roost--offers-named named) close)
                                (lambda (forgotten)
                                  (roost--retired-workspace forgotten)
-                                 (when-let* ((left (roost--field forgotten 'leftBehind)))
-                                   (message "Forgot %s; left in place: %s"
-                                            name (string-join left ", "))))
+                                 ;; Said whether or not anything was left, as
+                                 ;; retiring and discarding say what they did.
+                                 (let ((left (roost--field forgotten 'leftBehind)))
+                                   (message "Forgot %s%s" name
+                                            (if left (concat "; left in place: " (string-join left ", ")) ""))))
                                (lambda (err) (roost--finish-refused task err))))))
     (when (yes-or-no-p (concat (roost--offers-sentence named)
                                (format (if running
@@ -14583,7 +14601,7 @@ title is all it needs.  Not while its draft is creating its task."
     ;; A draft's Create is on its way, and makes a task of it: though the
     ;; draft was moved to another project since, or cancelled.
     (when (member (list (roost--key task) (alist-get 'id offer)) roost--offers-being-created)
-      (user-error "Already creating %s as a task of its own" (alist-get 'title offer)))
+      (user-error "Already creating “%s” as a task of its own" (alist-get 'title offer)))
     (roost--send-text task (format "Do this task here: “%s”" (alist-get 'title offer))
                       (lambda (_task) (roost--take-offer task offer))
                       nil nil
@@ -14624,7 +14642,8 @@ that follows the question says which it named, with `roost--offers-named'
 of the same list."
   (pcase offers
     ('nil "")
-    (`(,offer) (format "Its offer %s goes with it.  " (alist-get 'title offer)))
+    ;; Quoted, as a title of a few words reads as part of the sentence.
+    (`(,offer) (format "Its offer “%s” goes with it.  " (alist-get 'title offer)))
     (_ (format "Its %d offers go with it.  " (length offers)))))
 
 (defun roost--offers-named (offers)
@@ -16783,7 +16802,10 @@ strip.  It expands to the width it had: the last you dragged it to, else
 sidebar and the mode line still say which tasks wait for you."
   (interactive)
   (unless roost-task-panel-mode
-    (user-error "The task panel is off; M-x roost-task-panel-mode turns it on"))
+    (user-error "%s" (if (where-is-internal #'roost-task-panel-mode roost-dashboard-mode-map t)
+                         (substitute-command-keys
+                          "The task panel is off; \\<roost-dashboard-mode-map>\\[roost-task-panel-mode] in the dashboard or sidebar turns it on")
+                       "The task panel is off; M-x roost-task-panel-mode turns it on")))
   ;; A width you just dragged it to is its width, though no sync saw it yet.
   (unless roost--panel-collapsed (roost--sync-all-frames))
   (setq roost--panel-collapsed (not roost--panel-collapsed))
