@@ -409,7 +409,9 @@ What each release changes, and what to do when upgrading. Newest first.
 - `M-x roost-check` runs a command that checks a task's work, such as
   `make test`, in its worktree, and the task panel says under `Checks`
   how it went, run again with `g` in its buffer or stopped, and whether
-  the task's worktree or agent changed since. `roost-check-command`, in
+  the task's worktree or agent changed since, comparing changes not yet
+  committed by content, so an edit that keeps their size counts too.
+  `roost-check-command`, in
   your configuration or a project's primary checkout's `.dir-locals.el`
   (never a task's worktree's), is the command it offers. Nothing to do
   when upgrading.
