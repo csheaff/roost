@@ -11,8 +11,16 @@ What each release changes, and what to do when upgrading. Newest first.
   uses counts as an event, with `roost-program-status` on too, and time is
   measured by its host's clock; time Roost couldn't see, as while this
   machine slept, counts in no gap. Claude Code and Codex only, as Pi and
-  OpenCode say only when a turn starts and ends. `roost-quiet-after` sets the 15 minutes, or nil or 0 to turn it off.
-  Nothing to do when upgrading.
+  OpenCode say only when a turn starts and ends. `roost-quiet-after`
+  sets the 15 minutes, or nil or 0 to turn it off. Nothing to do when
+  upgrading.
+- `roost-risky-paths` names paths whose changes call for a close read,
+  as `.gitignore` patterns (`!`, sets and escapes included, case
+  counting), in your configuration or a project's `.dir-locals.el`; a
+  project on another host is read when you start a task there. A task
+  that changes one gets a `⚑` after its name in the sidebar and
+  dashboard, and its panel names the paths, a moved file by where it
+  was too. Off until you set it. Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.
