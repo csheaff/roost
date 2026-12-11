@@ -491,6 +491,28 @@ find less and take longer; the numbers are rough."
   :type '(choice (const :tag "Mark none" nil)
                  (plist :tag "Mark at" :options ((:lines natnum) (:files natnum) (:directories natnum)))))
 
+(defcustom roost-risky-paths nil
+  "Paths whose changes call for a close read, marked ⚑ on a task's row.
+A list of patterns, as in .gitignore: one with no slash but a last one
+matches a file or directory of that name anywhere, as \"Makefile\"; one
+with a slash matches from the top of the repository, as
+\".github/workflows/\"; a last slash matches only a directory, and
+everything under it.  `*' matches within one name, `**' across
+directories, `?' one character, and `[a-z]' or `[!a-z]' one character
+of a set or not of it; a backslash makes the next character itself.
+Case counts.  A pattern starting with `!' leaves out what it matches of
+the paths the patterns before it name, and one starting with `#' is
+left out, as are spaces at its end.
+
+A project sets its own in .dir-locals.el, read once a session and
+without asking; a project on another host is read when you start a task
+there, with `enable-remote-dir-locals' on, and until then your own value
+applies.  Roost matches the files a host lists for a task, the first
+50, those not yet committed first: a risky path past them is not
+marked.  It only marks: it approves and merges nothing on its own."
+  :type '(repeat (string :tag "Pattern"))
+  :safe (lambda (value) (and (listp value) (seq-every-p #'stringp value))))
+
 (defcustom roost-program-status nil
   "Whether Roost reads the status an agent reports to its terminal.
 Claude Code 2.1.295, Codex 0.163.0 and Pi 1.1.0 and later report
@@ -3484,9 +3506,14 @@ says once the terminal shows."
                                  (cond (view (funcall view))
                                        (said (message "%s" said))
                                        ((and (assq 'live current) (not (roost--field current 'live)))
-                                        (message "%s's agent has %s; its last output is shown. Resume with `s'."
+                                        (message "%s's agent %s; its last output is shown.  %s resumes it"
                                                  (roost--field current 'name)
-                                                 (roost--field current 'status)))))))))))
+                                                 (let ((status (roost--field current 'status)))
+                                                   (if (member status '("stopped" "crashed" "failed" "exited"))
+                                                       (concat "has " status)
+                                                     "isn't running"))
+                                                 ;; Read in the terminal just shown.
+                                                 (roost--key-to-press "s" t)))))))))))
                     (lambda (err)
                       (cancel-timer timer)
                       ;; Stopped, or its tmux server gone, as after a crash:
@@ -3724,6 +3751,18 @@ a word, within 40 characters."
   (or (cdr (assoc agent roost-agent-commands))
       (list agent)))
 
+(defvar roost--risky-paths-read (make-hash-table :test 'equal)
+  "`roost-risky-paths' as each project sets it, by (HOST . REPOSITORY).
+\(VALUE) for one that sets it, t for one that doesn't, so your own value
+applies as it is now.  A project is read once a session: see
+`roost--risky-patterns'.")
+
+(defun roost--risky-paths-key (host repository)
+  "The key of the project in REPOSITORY, on HOST, in `roost--risky-paths-read'.
+As a task's host and repository name it, which are the same however
+you named the directory you started it in."
+  (cons host (file-name-as-directory repository)))
+
 (defvar roost--project-values nil
   "What `roost--project-value' has read, while a command binds this to (t).
 Then a list of t and each (DIRECTORY . LOCALS), LOCALS being the
@@ -3733,21 +3772,25 @@ that asks a host for several things of one project, as a new task, or a
 draft that makes several attempts, reads the project once, so that Emacs
 asks about its local variables once.")
 
+(defun roost--project-locals (directory)
+  "The variables the project in DIRECTORY sets locally, as (VARIABLE . VALUE).
+Read once while a command binds `roost--project-values'."
+  (if-let* ((read (assoc directory (cdr roost--project-values))))
+      (cdr read)
+    (let ((locals (with-temp-buffer
+                    (setq default-directory directory)
+                    (let ((before (buffer-local-variables)))
+                      (hack-dir-local-variables-non-file-buffer)
+                      (seq-difference (buffer-local-variables) before)))))
+      (when roost--project-values
+        (push (cons directory locals) (cdr roost--project-values)))
+      locals)))
+
 (defun roost--project-value (directory variable)
   "VARIABLE's value for the project in DIRECTORY, which may set it locally."
-  (let ((locals (if-let* ((read (assoc directory (cdr roost--project-values))))
-                    (cdr read)
-                  (let ((locals (with-temp-buffer
-                                  (setq default-directory directory)
-                                  (let ((before (buffer-local-variables)))
-                                    (hack-dir-local-variables-non-file-buffer)
-                                    (seq-difference (buffer-local-variables) before)))))
-                    (when roost--project-values
-                      (push (cons directory locals) (cdr roost--project-values)))
-                    locals))))
-    (if-let* ((set (assq variable locals)))
-        (cdr set)
-      (default-value variable))))
+  (if-let* ((set (assq variable (roost--project-locals directory))))
+      (cdr set)
+    (default-value variable)))
 
 (defun roost--create-task (directory name base prompt agent &optional on-success on-failure extra)
   "Create an AGENT task NAME in DIRECTORY from BASE with PROMPT.
@@ -3763,6 +3806,10 @@ EXTRA is an alist of further request fields, such as the issue."
          ;; A conversation is in no project of yours, so none's setup runs.
          (setup (unless (alist-get 'conversation extra)
                   (roost--project-value directory 'roost-setup-command)))
+         ;; And the paths to read closely, kept by the repository the
+         ;; host names, since a row can't wait on a host to read them.
+         (risky (unless (alist-get 'conversation extra)
+                  (list (assq 'roost-risky-paths (roost--project-locals directory)))))
          (stayed (roost--you-stay)))
     (roost--request
      host "create"
@@ -3797,6 +3844,10 @@ EXTRA is an alist of further request fields, such as the issue."
            . ,extra)
      (lambda (task)
        (cl-incf (gethash host roost--revisions 0))
+       (when-let* ((risky)
+                   (repository (roost--field task 'repo)))
+         (puthash (roost--risky-paths-key host repository) (if (car risky) (list (cdar risky)) t)
+                  roost--risky-paths-read))
        (roost--task-made host task name on-success stayed))
      (lambda (err)
        (message "Roost could not create %s: %s" name err)
@@ -7760,12 +7811,22 @@ sent once at a time."
        (signal (car err) (cdr err))))))
 
 ;;;###autoload
-(defun roost-goto-note (&optional task)
+(defun roost-goto-note (&optional task quit-questions)
   "Go to one of TASK's review notes, chosen in the minibuffer.
 The note shows in Magit, under its line, with point on the line:
-\\<roost-magit-mode-map>\\[roost-note] there edits it."
-  (interactive)
-  (setq task (or task (roost--task-in-directory default-directory) (roost--choose)))
+\\<roost-magit-mode-map>\\[roost-note] there edits it.  With
+QUIT-QUESTIONS, as when you give a command, first quit the questions you
+left open in the minibuffer, as `roost-review' does."
+  (interactive (list nil t))
+  (when (and quit-questions (roost--questions-left-open))
+    (let ((task (or task (roost--task-at-point))))
+      (roost--quit-questions-left-open
+       (lambda () (roost-goto-note (or task (roost--read-task "Task: ")))))))
+  ;; The task at point: a row's or a panel's, as the menu's heading names
+  ;; it, before the one whose worktree `default-directory' happens to be.
+  (setq task (roost--choose task))
+  (when (roost--field task 'worktreeMissing)
+    (user-error "%s's worktree is gone" (roost--field task 'name)))
   (roost--require-worktree task)
   (let* ((notes (or (roost--task-notes task)
                     (user-error "%s has no review notes" (roost--field task 'name))))
@@ -8117,8 +8178,8 @@ agent do it."
                                                (format " It resolved those in %s as they were resolved before (rerere); check them too."
                                                        (string-join resolved ", "))
                                              "")))
-                     (message "The merge is in progress in %s's worktree; resolve it in Magit (r) and commit"
-                              name)))))
+                     (message "The merge is in progress in %s's worktree; resolve it in Magit (%s) and commit"
+                              name (roost--key-to-press "r" nil 'roost-review))))))
                ;; Git resolved them as you did before (rerere), and left the
                ;; merge to commit.
                (resolved
@@ -8130,8 +8191,8 @@ agent do it."
                        (roost-send updated
                                    (format "I merged %s into this branch. Git reports conflicts in: %s, and resolved them as they were resolved before (rerere), so the merge is staged but not committed. Check that those resolutions keep the changes from both sides working, run the tests, and commit the merge."
                                            branch (string-join resolved ", ")))
-                     (message "The merge is in progress in %s's worktree; check it in Magit (r) and commit"
-                              name)))))
+                     (message "The merge is in progress in %s's worktree; check it in Magit (%s) and commit"
+                              name (roost--key-to-press "r" nil 'roost-review))))))
                ((alist-get 'changed result)
                 (message "%s now includes the latest %s" name branch))
                (t (message "%s is already up to date with %s" name branch)))))
@@ -8148,9 +8209,8 @@ agent do it."
                   (roost-send task
                               (format "Commit your changes, then merge %s into this branch. If that conflicts, resolve the conflicts so the changes from both sides keep working. Run the tests, and commit the merge."
                                       branch))
-                (message "%s" (substitute-command-keys
-                               (format "Commit %s's changes in Magit (\\<roost-task-info-mode-map>\\[roost-review]), then update it again"
-                                       name))))))))))))
+                (message "Commit %s's changes in Magit (%s), then update it again"
+                         name (roost--key-to-press "r" nil 'roost-review)))))))))))
 
 ;;;; Pull requests
 
@@ -9544,8 +9604,12 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
                                    (roost--ask-after-reply key listed cut-short))
                                   (t (roost--finish-refused task err))))))))
     (cond
-     ((member (roost--field task 'status) '("starting" "running" "permission"))
-      (user-error "%s's agent is at work; stop it (K) first, or wait" name))
+     ;; Waiting won't end a question, which is yours to answer.
+     ((equal (roost--field task 'status) "permission")
+      (user-error "%s's agent is asking you something; answer it in its terminal, or stop it (%s) first"
+                  name (roost--key-to-press "K")))
+     ((member (roost--field task 'status) '("starting" "running"))
+      (user-error "%s's agent is at work; stop it (%s) first, or wait" name (roost--key-to-press "K")))
      ((roost--worktree-cut-short-p task)
       (funcall cut-short))
      ;; The discard these two offer says itself that it stops the agent,
@@ -9949,7 +10013,7 @@ the workspace you were in; without, the frame's windows as they were."
      (t
       (setq roost--next-run (plist-put run :offered t))
       (message "No tasks are waiting for you; %s again goes back to %s"
-               (propertize "n" 'face 'roost-key) (roost--place-name run))))))
+               (roost--key-to-press "n") (roost--place-name run))))))
 
 (defun roost--task-here ()
   "The task where you are, for `roost-next-waiting', or nil.
@@ -10047,7 +10111,8 @@ rest from its end: its status and name come first, and are read first."
                        " · " (roost--field task 'name)))
          (why (roost--waiting-reason task))
          (tail (concat (when (roost--action-applies-p task #'roost-resume)
-                         (concat "; " (propertize "s" 'face 'roost-key) " resumes it"))
+                         ;; Said once its terminal is open, where you are then.
+                         (concat "; " (roost--key-to-press "s" t) " resumes it"))
                        (if (> more 0) (format "; %d more waiting" more) "; no more waiting")))
          (width (window-max-chars-per-line (minibuffer-window))))
     ;; Measured as the echo area shows it, in no buffer's faces.
@@ -10960,6 +11025,213 @@ See `roost-large-change'."
   "A line saying what TASK's ± stands for, for a row's help, or \"\"."
   (if (roost--large-change-p task) (format "± %s\n" (roost--size-summary task)) ""))
 
+(defun roost--risky-bracket (body start)
+  "The set in brackets at START in BODY, part of a pattern, as (REGEXP . END).
+As in .gitignore: `!' or `^' first makes it match a character not in
+the set, other than a slash; a `]' first is itself, as is a character
+after a backslash.  No set matches a slash, which ends a path's part,
+so a range or class leaves it out, and a class is of ASCII characters,
+as Git's are.  Nil when no `]' closes it: the `[' is then itself."
+  (let ((i (1+ start)) (length (length body)) negated singles others)
+    (when (and (< i length) (memq (aref body i) '(?! ?^)))
+      (setq negated t i (1+ i)))
+    (let ((first i))
+      (catch 'closed
+        (while (< i length)
+          (let ((char (aref body i)))
+            (cond
+             ((and (eq char ?\]) (> i first))
+              ;; Where a regexp reads `]', `^' and `-' as themselves.
+              (let ((head (if (memq ?\] singles) "]" ""))
+                    (middle (concat (apply #'concat (nreverse others))
+                                    (apply #'string (nreverse (seq-difference singles '(?\] ?^ ?-))))
+                                    (if (memq ?^ singles) "^" "")))
+                    (tail (if (memq ?- singles) "-" "")))
+                (throw 'closed
+                       (cons (cond (negated (concat "[^" head middle "/" tail "]"))
+                                   ((and (string-empty-p head) (equal middle "^"))
+                                    (if (string-empty-p tail) "\\^" "[-^]"))
+                                   (t (concat "[" head middle tail "]")))
+                             (1+ i)))))
+             ;; A class, as [:digit:].
+             ((and (eq char ?\[) (< (1+ i) length) (eq (aref body (1+ i)) ?:)
+                   (string-search ":]" body (+ i 2)))
+              (let ((end (+ (string-search ":]" body (+ i 2)) 2)))
+                (push (roost--risky-class (substring body i end)) others)
+                (setq i end)))
+             (t
+              (let* ((escaped (and (eq char ?\\) (< (1+ i) length)))
+                     (from (aref body (if escaped (1+ i) i)))
+                     (next (+ i (if escaped 2 1))))
+                (if (and (< (1+ next) length) (eq (aref body next) ?-)
+                         (not (eq (aref body (1+ next)) ?\])))
+                    (let* ((escaped (and (eq (aref body (1+ next)) ?\\) (< (+ next 2) length)))
+                           (to (aref body (+ next (if escaped 2 1)))))
+                      ;; Split around a slash it would span.
+                      (when (<= from (min to ?.))
+                        (push (string from ?- (min to ?.)) others))
+                      (when (<= (max from ?0) to)
+                        (push (string (max from ?0) ?- to) others))
+                      (setq i (+ next (if escaped 3 2))))
+                  (unless (eq from ?/)
+                    (push from singles))
+                  (setq i next)))))))))))
+
+(defun roost--risky-class (class)
+  "CLASS, as [:punct:], for a set in brackets: without a slash, as ranges.
+A class with a slash, all ASCII, is its ranges but that; any other is
+itself."
+  (pcase class
+    ("[:punct:]" "!-.:-@[-`{-~")
+    ("[:graph:]" "!-.0-~")
+    ("[:print:]" " -.0-~")
+    ("[:ascii:]" "\0-.0-\177")
+    (_ class)))
+
+(defun roost--risky-path-regexp (pattern)
+  "A regexp for the paths PATTERN, one of `roost-risky-paths', matches.
+PATTERN is without a `!' that leaves out what it matches."
+  (let* ((directory (string-suffix-p "/" pattern))
+         (body (string-trim pattern "/" "/"))
+         ;; As in .gitignore: a slash before the end ties it to the top.
+         (anchored (or (string-prefix-p "/" pattern) (string-search "/" body)))
+         (regexp "")
+         (i 0)
+         set)
+    (while (< i (length body))
+      (let ((char (aref body i)))
+        (cond ((and (string-prefix-p "**" (substring body i))
+                    ;; Only a whole part of the path: elsewhere it is `*'.
+                    (or (= i 0) (eq (aref body (1- i)) ?/))
+                    (memq (and (< (+ i 2) (length body)) (aref body (+ i 2))) '(nil ?/)))
+               (if (< (+ i 2) (length body))
+                   (setq regexp (concat regexp "\\(?:.*/\\)?") i (+ i 3))
+                 (setq regexp (concat regexp ".*") i (+ i 2))))
+              ((eq char ?*)
+               (while (and (< i (length body)) (eq (aref body i) ?*))
+                 (setq i (1+ i)))
+               (setq regexp (concat regexp "[^/]*")))
+              ((eq char ??) (setq regexp (concat regexp "[^/]") i (1+ i)))
+              ((and (eq char ?\\) (< (1+ i) (length body)))
+               (setq regexp (concat regexp (regexp-quote (string (aref body (1+ i))))) i (+ i 2)))
+              ((and (eq char ?\[) (setq set (roost--risky-bracket body i)))
+               (setq regexp (concat regexp (car set)) i (cdr set)))
+              (t (setq regexp (concat regexp (regexp-quote (string char))) i (1+ i))))))
+    (concat (if anchored "\\`" "\\(?:\\`\\|/\\)")
+            regexp
+            (if directory "/" "\\(?:/\\|\\'\\)"))))
+
+(defvar roost--risky-matchers (make-hash-table :test 'equal)
+  "What `roost--risky-matchers' made of each list of patterns it read.")
+
+(defun roost--risky-matchers (patterns)
+  "PATTERNS, of `roost-risky-paths', as (LEAVE-OUT . REGEXP), in their order.
+As in .gitignore, a `!' first leaves out what the rest matches, a `#'
+first makes it a comment, and spaces at its end don't count unless a
+backslash comes before them.  A pattern Emacs can't read as a regexp
+is left out.  Made once for each list."
+  (when (consp patterns)
+    (or (gethash patterns roost--risky-matchers)
+        (puthash
+         (copy-tree patterns)
+         (seq-keep (lambda (pattern)
+                     (when (and (stringp pattern) (not (string-prefix-p "#" pattern)))
+                       (let* ((out (string-prefix-p "!" pattern))
+                              (pattern (replace-regexp-in-string
+                                        "\\([^\\]\\) +\\'" "\\1" (if out (substring pattern 1) pattern) t)))
+                         (unless (string-blank-p (string-trim pattern "/" "/"))
+                           (when-let* ((regexp (ignore-error invalid-regexp
+                                                 (let ((regexp (roost--risky-path-regexp pattern)))
+                                                   (string-match-p regexp "")
+                                                   regexp))))
+                             (cons out regexp))))))
+                   patterns)
+         roost--risky-matchers))))
+
+(defun roost--read-risky-paths (directory)
+  "`roost-risky-paths' as the project in DIRECTORY sets it: (VALUE), or t.
+T when it sets none, so your own value applies, as it is then.  Only
+values Emacs counts safe are read, so nothing is asked."
+  (condition-case nil
+      (with-temp-buffer
+        (setq default-directory directory)
+        (let ((enable-local-variables :safe))
+          (hack-dir-local-variables-non-file-buffer))
+        (if (local-variable-p 'roost-risky-paths) (list roost-risky-paths) t))
+    (error t)))
+
+(defun roost--risky-patterns (task)
+  "The patterns of `roost-risky-paths' for TASK's project.
+A project on this machine is read the first time; one on another host
+when you start a task there, since a row is drawn without waiting on the
+network.  Until then, and for a project that sets none, your own value
+applies."
+  (let ((read (when-let* ((repository (roost--field task 'repo)))
+                (let ((key (roost--risky-paths-key (roost--field task 'host) repository)))
+                  (or (gethash key roost--risky-paths-read)
+                      (unless (roost--field task 'host)
+                        (puthash key (roost--read-risky-paths (roost--project-directory task))
+                                 roost--risky-paths-read)))))))
+    (if (consp read) (car read) (default-value 'roost-risky-paths))))
+
+(defun roost--risky-match-p (matchers path)
+  "Whether PATH is one that MATCHERS name and none after them leaves out."
+  (let ((case-fold-search nil)
+        risky)
+    (pcase-dolist (`(,out . ,regexp) matchers)
+      ;; The last that matches decides.
+      (when (and (eq out risky) (string-match-p regexp path))
+        (setq risky (not out))))
+    risky))
+
+(defvar roost--risky-files-found (make-hash-table :test 'eq :weakness 'key)
+  "What `roost--risky-files' found, by a task's `files': (MATCHERS . PATHS).
+A view asks for each row's several times, and draws them all again often.")
+
+(defun roost--risky-files (task)
+  "The paths of TASK's changed files that `roost-risky-paths' matches.
+A moved file matches by where it was too, and is then \"FROM → PATH\"."
+  (when-let* ((files (roost--field task 'files))
+              (matchers (roost--risky-matchers (roost--risky-patterns task))))
+    (let ((found (gethash files roost--risky-files-found)))
+      (if (eq (car found) matchers)
+          (cdr found)
+        (cdr (puthash files
+                      (cons matchers
+                            (seq-keep (lambda (file)
+                                        (let ((path (alist-get 'path file))
+                                              (from (alist-get 'from file)))
+                                          (cond ((and (stringp path) (roost--risky-match-p matchers path))
+                                                 path)
+                                                ((and (stringp from) (roost--risky-match-p matchers from))
+                                                 (format "%s → %s" from path)))))
+                                      files))
+                      roost--risky-files-found))))))
+
+(defun roost--risky-summary (files)
+  "FILES, risky paths of a task, as \"a, b and 3 more\"."
+  (let ((shown (seq-take files 2)))
+    (concat (string-join shown ", ")
+            (when (length> files 2) (format " and %d more" (- (length files) 2))))))
+
+(defun roost--risky-mark (task)
+  "The ⚑ of TASK's row and panel when it changes a risky path, or nil.
+See `roost-risky-paths'."
+  (when-let* ((files (roost--risky-files task)))
+    (propertize "⚑" 'face 'roost-status-permission
+                'help-echo (concat "roost-risky-paths marks changes to "
+                                   (roost--risky-summary files)))))
+
+(defun roost--risky-echo (task)
+  "A line saying what TASK's ⚑ stands for, for a row's help, or \"\"."
+  (if-let* ((files (roost--risky-files task)))
+      (format "⚑ Changes %s\n" (roost--risky-summary files))
+    ""))
+
+(defun roost--marks-echo (task)
+  "Lines saying what TASK's ± and ⚑ stand for, for a row's help, or \"\"."
+  (concat (roost--large-change-echo task) (roost--risky-echo task)))
+
 (defun roost--spread (task)
   "Where TASK's changed files are, as \"In docs/, test/ and the top level\".
 Nil when none are in a directory.  The top level holds those that are
@@ -11333,11 +11605,13 @@ there are no tasks at all."
     ["Shell beside agent" roost-shell :active (roost--menu-applies-p 'roost-shell)]
     ["Browse files" roost-files :active (roost--menu-applies-p 'roost-files)]
     ["Send prompt…" roost-send :active (roost--menu-applies-p 'roost-send)]
+    ["Read conversation" roost-read-conversation :active (roost--menu-applies-p 'roost-read-conversation)]
     "---"
     ["Review in Magit" roost-review :active (roost--menu-applies-p 'roost-review)]
     ["Diff the task's changes" roost-diff :active (roost--menu-applies-p 'roost-diff)]
     ["Mark as looked at" roost-mark-looked :active (roost--menu-applies-p 'roost-mark-looked)]
     ["Bring up to date" roost-update :active (roost--menu-applies-p 'roost-update)]
+    ["Go to note…" roost-goto-note :active (roost--menu-applies-p 'roost-goto-note)]
     ["Compare attempts" roost-compare-attempts :active (roost--menu-applies-p 'roost-compare-attempts)]
     "---"
     ["Pull request…" roost-pr :active (roost--menu-applies-p 'roost-pr)]
@@ -11617,6 +11891,7 @@ terminal or worktree, or ask which task."
   "B" #'roost-retarget
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
+  "'" #'roost-goto-note
   "I" #'roost-task-panel-mode
   ;; Commands beyond this task, as in the dashboard and sidebar.
   "n" #'roost-next-waiting
@@ -13464,6 +13739,11 @@ NEXT is the panel's next step, which may already say some of it."
   (when-let* (((not (roost--field task 'worktreeMissing)))
               (spread (roost--spread task)))
     (roost--insert-indented spread))
+  (when-let* (((not (roost--field task 'worktreeMissing)))
+              (risky (roost--risky-files task)))
+    (roost--insert-indented
+     (concat (propertize "⚑" 'face 'roost-status-permission)
+             (format " Changes %s, on `roost-risky-paths'" (roost--risky-summary risky)))))
   ;; Those of its last full refresh, which no diff can show now.
   (unless (roost--field task 'worktreeMissing)
     (roost--insert-changed-files task width))
@@ -13774,6 +14054,7 @@ are told apart."
   "B" #'roost-retarget
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
+  "'" #'roost-goto-note
   "n" #'roost-next-waiting
   "/" #'roost-search
   "w" #'roost-workload
@@ -14488,9 +14769,10 @@ See `roost--count-names'.  Counted once for the list, not for each row.")
 (defun roost--row-name (task &optional width face)
   "TASK's name in FACE for its row under its project, cut to WIDTH columns.
 When another task in the project has the same name, the start of its ID
-follows, dim, as in `roost-open-task' and tab names, and then a dim ±
-when its changes are large (`roost-large-change').  Cutting the name to
-fit keeps the ID, and the ± while a column of the name is left beside
+follows, dim, as in `roost-open-task' and tab names, then a dim ±
+when its changes are large (`roost-large-change'), and a ⚑ when they
+touch a risky path (`roost-risky-paths').  Cutting the name to fit
+keeps the ID, and the marks while a column of the name is left beside
 them: a row that narrow keeps its room for its status."
   (let* ((name (roost--field task 'name))
          (id (roost--field task 'id))
@@ -14500,13 +14782,23 @@ them: a row that narrow keeps its room for its status."
          (mark (roost--large-change-mark task))
          (suffix (if (and mark (or (not width) (> width (+ (length suffix) 2))))
                      (concat suffix " " mark)
+                   suffix))
+         ;; In the colour of a word to read: a path to read closely.
+         (risky (roost--risky-mark task))
+         (suffix (if (and risky (or (not width) (> width (+ (length suffix) 2))))
+                     (concat suffix " " risky)
                    suffix)))
     (concat (propertize (if width
                             (truncate-string-to-width name (max 1 (- width (length suffix)))
                                                       nil nil "…")
                           name)
                         'face face)
-            (propertize suffix 'face 'roost-dim))))
+            ;; Dim, but for a mark's own colour.
+            (let ((suffix (copy-sequence suffix)))
+              (dotimes (i (length suffix))
+                (unless (get-text-property i 'face suffix)
+                  (put-text-property i (1+ i) 'face 'roost-dim suffix)))
+              suffix))))
 
 (defun roost--dashboard-layout (tasks width)
   "Column widths for TASKS in a window WIDTH columns wide.
@@ -14685,7 +14977,7 @@ The mark stays where it was."
               (let ((row (list 'roost-task (roost--key task) 'keymap roost--dashboard-row-map)))
                 (insert (apply #'propertize (roost--dashboard-row task layout width)
                                'mouse-face 'highlight
-                               'help-echo (concat (roost--large-change-echo task)
+                               'help-echo (concat (roost--marks-echo task)
                                                   "mouse-1: open · mouse-3: actions")
                                row)
                         ;; Without `mouse-face', so each row lights up alone,
@@ -15104,8 +15396,8 @@ Windows showing them keep their place."
                (substitute-command-keys
                 (concat "\\<roost-attempts-mode-map>\\[roost-attempts-visit] on a file compares it between two attempts in Ediff,"
                         " or opens it in the one that changed it.\n"
-                        "\\[roost-attempts-merge] merges an attempt and retires it; the others stay until you finish them."
-                        "  \\[roost-attempts-refresh] refreshes.")))
+                        "\\[roost-attempts-merge] merges an attempt and retires it; the others stay until you finish them.\n"
+                        "\\[roost-dispatch] on an attempt shows the rest you can do with it.  \\[roost-attempts-refresh] refreshes.")))
               "\n"))
     (goto-char (point-min))
     (forward-line (1- line))
@@ -15252,6 +15544,11 @@ On a live task's message, task commands such as those in
 \\{roost-search-mode-map}"
   (setq-local truncate-lines t
               revert-buffer-function (lambda (&rest _) (roost-search-again)))
+  ;; Its keys, as the dashboard names its own: TAB and n move otherwise
+  ;; there.  The menu's comes early, where a narrow window still shows it.
+  (setq header-line-format
+        (substitute-command-keys
+         " \\<roost-search-mode-map>\\[roost-search-open] open · \\[roost-dispatch] all commands · \\[roost-search-toggle] more of the message · \\[roost-search-next] next · \\[roost-search-previous] previous · \\[roost-search-again] search again"))
   (add-hook 'window-size-change-functions #'roost--search-resized nil t)
   (add-hook 'after-change-major-mode-hook #'roost--quiet-display 90 t)
   (roost--evil-state 'roost-search-mode roost-evil-state)
@@ -15942,7 +16239,7 @@ Collapsed, it is a strip with a button to expand it; see
                                  (roost--with-since-looked task (roost--row-word task))
                                  (roost--host-label host)
                                  (or repo "?")
-                                 (roost--large-change-echo task))))
+                                 (roost--marks-echo task))))
               ;; The current task's row with no room for its button, or
               ;; whose status is a mark, shows it on hover as the others do,
               ;; rather than not at all.
@@ -17206,6 +17503,29 @@ the terminals of other tmux sessions included."
                           (equal (roost--field task 'socket) socket)))
                    (roost-tasks)))
        command))
+
+(defun roost--key-to-press (key &optional terminal command)
+  "KEY, a key of Roost's menu, as you would press it where you are.
+In a task's terminal, where every other key goes to its agent, and in
+Magit on a task's worktree, where the keys are Magit's, that is after
+\\`C-c ?', which opens the menu; elsewhere KEY alone, as the panel,
+dashboard and sidebar bind it, or with COMMAND, the key the panel binds
+to it, in case you moved it.  TERMINAL non-nil means you will be in a
+task's terminal by the time you read it.  For a message naming the key,
+worked out as the message shows, from the window you are in, or came
+to the minibuffer from."
+  (let ((window (if (window-minibuffer-p) (minibuffer-selected-window) (selected-window))))
+    (propertize (cond ((if terminal
+                           ;; Not where you are now, which you will leave.
+                           roost-watch-mode
+                         (with-current-buffer (window-buffer (or window (selected-window)))
+                           (or roost-magit-mode
+                               (and roost-watch-mode (roost--in-terminal t)))))
+                       (concat "C-c ? " key))
+                      (command
+                       (substitute-command-keys (format "\\<roost-task-info-mode-map>\\[%s]" command)))
+                      (t key))
+                'face 'roost-key)))
 
 (defvar-keymap roost-watch-mode-map
   :doc "Roost's keys while it watches.
