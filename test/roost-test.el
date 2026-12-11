@@ -557,6 +557,35 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                                    (gethash (roost--key task) roost--checks)))))
        (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
+;; An edit that keeps a file's line counts, made with the agent idle.
+(ert-deftest roost-a-check-is-changed-by-content-of-the-same-size ()
+  (roost-test--isolated
+   (let* ((sized '((updatedAt . "2026-10-03T19:00:00+00:00") (dirty . t) (diff . "1 file changed, 1 insertion(+)")
+                   (files ((path . "hello") (added . 1) (deleted . 0) (uncommitted . t)))))
+          (task (roost--cache-task nil (append '((uncommittedDigest . "one")) sized (roost-test--task))))
+          (changed (lambda ()
+                     (roost--check-changed-since-p (gethash (roost--key task) roost--tasks)
+                                                   (gethash (roost--key task) roost--checks))))
+          (started nil) buffer)
+     (unwind-protect
+         (cl-letf (((symbol-function 'read-shell-command) (lambda (&rest _) "make test")))
+           (roost-test--checking started
+             (setq buffer (roost-check task))
+             (roost--check-finished buffer "finished\n")
+             (should-not (funcall changed))
+             ;; A quiet poll, which measures no Git, keeps what the last
+             ;; full one measured.
+             (roost--cache-task nil (append sized (roost-test--task)))
+             (should (equal (roost--field (gethash (roost--key task) roost--tasks) 'uncommittedDigest) "one"))
+             (should-not (funcall changed))
+             ;; The same size, other content.
+             (roost--cache-task nil (append '((uncommittedDigest . "two")) sized (roost-test--task)))
+             (should (funcall changed))
+             (with-temp-buffer
+               (roost--insert-local-check (gethash (roost--key task) roost--tasks))
+               (should (string-match-p "The task changed since it ran" (buffer-string))))))
+       (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 (ert-deftest roost-a-check-shows-in-the-panel-without-other-checks ()
   ;; No changed files, no pull request, or merged: the panel has no
   ;; results of its own to show, but says how a check you ran went.
@@ -18942,6 +18971,54 @@ it of the same ID's, or nil for the first."
                    (should-not (roost--compose-looked-p))
                    (should-error (roost-compose-cancel))
                    (should-error (roost-compose-dismiss-offer))))))
+         (when (get-buffer roost--compose-buffer)
+           (kill-buffer roost--compose-buffer)))))))
+
+;; You opened an offer to read it, and its agent withdrew it meanwhile, as
+;; it did the work itself: the draft says so, and is yours to create or
+;; discard, as one you wrote in.
+(ert-deftest roost-a-draft-of-an-offer-withdrawn-says-so-and-stays-yours ()
+  (roost-test--isolated
+   (let ((default-directory "/tmp/") (xterm-mouse-mode t) created asked
+         (offer '((id . "0a1b2c3d") (title . "Fix add in calc.py") (brief . "add() subtracts."))))
+     (save-window-excursion
+       (delete-other-windows)
+       (unwind-protect
+           (cl-letf (((symbol-function 'roost--create-task)
+                      (lambda (_directory name _base _prompt _agent &optional _made _failed extra)
+                        (setq created (list name (alist-get 'parent extra) (alist-get 'offer extra)))))
+                     ((symbol-function 'roost--refresh-host) #'ignore)
+                     ((symbol-function 'yes-or-no-p) (lambda (question) (push question asked) nil)))
+             (let ((task (roost--cache-task "dev" (append `((name . "budget") (repo . "/srv/ledger")
+                                                            (live . t) (offers ,offer)
+                                                            (offersAt . "2026-11-03T10:00:00+00:00"))
+                                                          (roost-test--task "1111111111111111" "ready")))))
+               (roost--compose-offer task offer)
+               (with-current-buffer roost--compose-buffer
+                 (should-not (string-search "no longer waits ·" (roost--compose-header)))
+                 (should (roost--compose-looked-p)))
+               ;; Withdrawn: the task is listed without it.
+               (roost--cache-task "dev" (append '((name . "budget") (repo . "/srv/ledger") (live . t)
+                                                  (offersAt . "2026-11-03T10:00:05+00:00"))
+                                                (roost-test--task "1111111111111111" "ready")))
+               (with-current-buffer roost--compose-buffer
+                 (let ((header (roost--compose-header)))
+                   (should (string-prefix-p " The offer no longer waits · C-c C-c create" header))
+                   (should-not (string-search "Dismiss offer" header))
+                   (should (string-search "Create" header))
+                   ;; Not of a task gone with its host, whose offers went too.
+                   (let ((roost--tasks (make-hash-table :test #'equal)))
+                     (should-not (string-search "no longer waits" (roost--compose-header)))))
+                 ;; Its brief is in this draft alone now, so closing it asks.
+                 (should-not (roost--compose-looked-p))
+                 (roost-compose-cancel)
+                 (should (equal asked '("Discard this task draft? ")))
+                 (should (equal (roost--compose-prompt) "add() subtracts."))
+                 (should-error (roost-compose-dismiss-offer) :type 'user-error)
+                 ;; Created, it shows under the task that offered it.
+                 (roost-compose-submit)
+                 (should (equal created '("Fix add in calc.py" "1111111111111111" "0a1b2c3d")))
+                 (should-not (string-search "no longer waits" (roost--compose-header))))))
          (when (get-buffer roost--compose-buffer)
            (kill-buffer roost--compose-buffer)))))))
 
