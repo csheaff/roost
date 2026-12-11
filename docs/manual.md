@@ -291,7 +291,7 @@ own status is as it would be without it.
 - An offer that no longer stands, as when its agent did the work itself
   since, or found it wrong, the agent withdraws, and says so in its reply:
   the offer's row goes. It can withdraw only its own task's offers, and only
-  while they wait: not one you started as a task, or are starting. A draft
+  while they wait; a task you are starting from one goes on. A draft
   you opened from it stays yours, and its header says *The offer no longer
   waits*: create it, and the task shows under the one that offered it, or
   cancel it, which asks first, as its brief is in the draft alone. How
@@ -1651,7 +1651,7 @@ What runs where:
   and no more: every refusal reads the same. Its tool `propose_task` writes an offer
   into the record of the task whose agent called it, and nothing else;
   `withdraw_offer` takes one of that task's own offers out of it, while it
-  waits and no task is made from it, and nothing else; and
+  waits, and nothing else; and
   `list_projects` names the projects that host has run tasks in: none of
   the four runs a program or reaches another task. The task's own Claude
   settings allow them without asking. An offer may name another project,

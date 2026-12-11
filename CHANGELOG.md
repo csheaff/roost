@@ -7,8 +7,8 @@ What each release changes, and what to do when upgrading. Newest first.
 - An agent withdraws an offer of its own that no longer stands, as when it
   did the work itself or found it wrong, with Roost's new tool
   `withdraw_offer`, and says so in its reply: the offer's row goes. It can
-  withdraw only its own task's offers, and only while they wait, not one
-  you started or are starting as a task. A draft you opened from one it
+  withdraw only its own task's offers, and only while they wait; a task you
+  are starting from one goes on. A draft you opened from one it
   withdrew stays yours: its header says "The offer no longer waits", Create
   still makes its task under the one that offered it, and Cancel asks
   first. Tasks started before get the tool once their agent starts again;

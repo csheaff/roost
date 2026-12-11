@@ -12849,30 +12849,40 @@ console.log(JSON.stringify(seen));
         self.assertIn("This task is stopped", said["content"][0]["text"])
         self.assertEqual(self.offers_listed(parent), [again])
 
-    def test_an_offer_being_started_is_yours_not_its_agents(self):
+    def test_an_offer_being_started_goes_on_and_its_agent_is_told(self):
+        # You pressed Create as its agent withdrew it: your task goes on,
+        # and the agent says in its reply that the offer no longer stands.
         parent = self.create(name="parent")
-        offer = self.offered(parent)
         store = roost.Store(str(self.state))
         folder = self.state / "creating"
         folder.mkdir(exist_ok=True)
-        # A creation under way from it holds its note's lock.
         note = folder / ("feed" * 4 + ".json")
-        note.write_text(json.dumps(dict(id="feed" * 4, parent=parent["id"], offer=offer["id"])) + "\n")
+
+        def noted(offer):
+            note.write_text(json.dumps(dict(id="feed" * 4, parent=parent["id"], offer=offer["id"])) + "\n")
+
+        # A creation under way from it holds its note's lock.
+        offer = self.offered(parent)
+        noted(offer)
         with note.open() as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             said = self.withdraw(parent, offer["title"])
-            self.assertTrue(said["isError"])
-            self.assertIn("The user is starting “Document calc”", said["content"][0]["text"])
-            self.assertEqual(store.read(parent["id"])["offers"], [offer])
-        # One cut short made no task, and counts for nothing; one cut short
-        # once its task was saved did, as its record says.
+        self.assertNotIn("isError", said, said)
+        self.assertIn("the user is starting it as a task of its own, which goes on", said["content"][0]["text"])
+        self.assertNotIn("offers", store.read(parent["id"]))
+        # One cut short before its task was saved made none, and counts
+        # for nothing.
+        offer = self.offered(parent)
+        noted(offer)
+        said = self.withdraw(parent, offer["title"])
+        self.assertTrue(said["content"][0]["text"].startswith("Withdrawn. It no longer waits"), said)
+        note.unlink()
+        # One cut short once its task was saved made it, as its record says.
+        offer = self.offered(parent)
         child = self.create(name="child")
         store.save(dict(store.read(child["id"]), parent=parent["id"], offer=offer["id"]))
         said = self.withdraw(parent, offer["title"])
-        self.assertTrue(said["isError"])
-        self.assertEqual(store.read(parent["id"])["offers"], [offer])
-        store.save(dict(store.read(child["id"]), offer="ffffffff"))
-        self.assertNotIn("isError", self.withdraw(parent, offer["title"]))
+        self.assertIn("the user has started it", said["content"][0]["text"])
         self.assertNotIn("offers", store.read(parent["id"]))
 
     def test_a_draft_of_a_withdrawn_offer_still_makes_its_task(self):

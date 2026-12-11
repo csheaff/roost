@@ -5741,8 +5741,8 @@ MCP_SHOWS = (
     "with show_image rather than only naming its file.")
 # What either is told of an offer that no longer stands.
 MCP_WITHDRAWS = (
-    " When an offer of yours that waits no longer stands, as when you did that work here after all, it "
-    "turned out wrong, or another offer covers it, withdraw it with withdraw_offer, and say so in your reply.")
+    " When an offer of yours that waits no longer stands, as when that work is done already, it turned out "
+    "wrong, or another offer covers it, withdraw it with withdraw_offer, and say so in your reply.")
 # And of showing a page, where the task may (`mayShowPages`).
 MCP_PAGES = (
     " For something to click or drag, or a diagram you would draw yourself, such as one of what you "
@@ -5858,10 +5858,11 @@ MCP_TOOLS = {
     "withdraw_offer": dict(
         description=(
             "Withdraw an offer you made with propose_task that waits for the user, when it no longer "
-            "stands: you did that work here after all, it turned out wrong, or another offer covers it. "
-            "It returns at once, and the offer no longer waits in Roost. Only this task's own offers, "
-            "and only while they wait: one the user has started, had you do, or dismissed is theirs. A "
-            "draft the user opened from it stays theirs to create or close."),
+            "stands: that work is done already, it turned out wrong, or another offer covers it. It "
+            "returns at once, and the offer no longer waits in Roost. Only this task's own offers, and "
+            "only while they wait: one the user has had you do or dismissed is gone already. A task the "
+            "user has started from it, or is starting, goes on, and a draft they opened from it stays "
+            "theirs to create or close."),
         inputSchema=dict(type="object", required=["title"], properties=dict(
             title=dict(type="string", description="The offer's title, as you offered it"))),
         # It only takes back an offer of its own, which you may never have
@@ -6148,10 +6149,10 @@ def propose_task(store, task_id, title, brief, project=None):
 
 def withdraw_offer(store, task_id, title):
     """Take back the offer TITLE that TASK_ID's agent made, as it asks: it
-    no longer waits under that task. Only one that waits: one you started
-    as a task, or that a task is being made from now, is yours, and so is
-    a draft you opened from it, which keeps its brief and still makes its
-    task (`make_task` takes no offer that has gone)."""
+    no longer waits under that task. Only one that waits, and only its own.
+    What you do with it stays yours: a draft you opened from it keeps its
+    brief and still makes its task, under that one, as a task being made
+    from it goes on (`make_task` takes no offer that has gone)."""
     title = (text(title) or "").strip()
     if not title:
         raise RoostError("Give the title of the offer to withdraw")
@@ -6168,34 +6169,38 @@ def withdraw_offer(store, task_id, title):
             raise RoostError("No offer of this task titled “%s” waits: the user may have started, taken or "
                              "dismissed it. %s" % (title, "These wait: " + waiting if waiting
                                                    else "None of this task's offers waits"))
-        if offer_started(store, task_id, offer["id"]):
-            raise RoostError("The user is starting “%s” as a task of its own, so it is theirs now: say in your "
-                             "reply that it no longer stands" % title)
+        started = offer_started(store, task_id, offer["id"])
         set_offers(task, [other for other in offers if other["id"] != offer["id"]])
         store.save(task)
+    if started:
+        # Theirs to finish or not: say so, rather than only that it went.
+        return ("Withdrawn, but the user %s it as a task of its own, which goes on. Tell them in your reply "
+                "that it no longer stands, and why." % started)
     return ("Withdrawn. It no longer waits in Roost under this task; a draft the user opened from it stays "
             "theirs. Say in your reply what you withdrew and why.")
 
 
 def offer_started(store, task_id, offer):
-    """Whether a task is made, or being made, from OFFER, an ID, that
-    TASK_ID's agent made: the note of a creation under way names it, or a
-    record does, as one cut short once it was saved, which a listing would
-    take (`taken_offers`). A creation cut short before that made no task,
-    and its note, which `settle_creation` clears, counts for nothing.
-    Under the registry lock."""
+    """How the user has started OFFER, an ID, that TASK_ID's agent made, as
+    words, or None: "has started" where a record names it, as one whose
+    creation was cut short once it was saved, which a listing would take
+    (`taken_offers`), and "is starting" where the note of a creation under
+    way does, held by its request. Or by `settle_creation` undoing one cut
+    short, which is no task, and rare enough to say the same of. Under the
+    registry lock."""
     def names(record):
         return (isinstance(record, dict) and record.get("parent") == task_id
                 and text(record.get("offer")) == offer)
+    if any(names(record) for record in store.all()):
+        return "has started"
     for path in creation_notes(store):
         with contextlib.suppress(OSError, ValueError), path.open() as note:
             if names(json.loads(note.read())):
-                # Under way while its request holds its lock.
                 try:
                     fcntl.flock(note, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    return True
-    return any(names(record) for record in store.all())
+                    return "is starting"
+    return None
 
 
 def take_offer(store, task, offer):

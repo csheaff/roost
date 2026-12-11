@@ -18931,7 +18931,10 @@ it of the same ID's, or nil for the first."
                  (let ((header (roost--compose-header)))
                    (should (string-prefix-p " The offer no longer waits · C-c C-c create" header))
                    (should-not (string-search "Dismiss offer" header))
-                   (should (string-search "Create" header)))
+                   (should (string-search "Create" header))
+                   ;; Not of a task gone with its host, whose offers went too.
+                   (let ((roost--tasks (make-hash-table :test #'equal)))
+                     (should-not (string-search "no longer waits" (roost--compose-header)))))
                  ;; Its brief is in this draft alone now, so closing it asks.
                  (should-not (roost--compose-looked-p))
                  (roost-compose-cancel)

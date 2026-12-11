@@ -4211,7 +4211,11 @@ another Emacs dismissed it, says so first: the draft is yours now, to
 create or discard."
   (roost--draft-header
    (substitute-command-keys
-    (concat (when (and (plist-get roost--compose-fields :offer) (not roost--compose-submitting)
+    (concat (when (and (plist-get roost--compose-fields :offer)
+                       (not roost--compose-submitting) (not roost--compose-asked)
+                       ;; Its task listed without it: not one gone with its
+                       ;; host, nor a draft whose own request may have taken it.
+                       (gethash (plist-get roost--compose-fields :parent) roost--tasks)
                        (not (roost--compose-offer-waiting)))
               " The offer no longer waits ·")
             "\\<roost-compose-mode-map> \\[roost-compose-submit] create · \\[roost-compose-cancel] cancel"
