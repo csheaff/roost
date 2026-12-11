@@ -4,6 +4,11 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- The Roost menu in the menu bar offers every command of the `?` menu's
+  Roost group, over the dashboard, the sidebar and a task's panel: New
+  conversation, Search conversations, Workload and Setup check are new
+  there, the sidebar's has Dashboard, and a panel's has them all. Nothing
+  to do when upgrading.
 - A task's conversation set to read (`V`) shows Roost's menu for its task
   on `?` or `C-c ?`, as its panel and its terminal do; with Evil, `?`
   keeps its meaning there and `C-c ?` shows the menu. It had only `q`,

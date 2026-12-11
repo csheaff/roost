@@ -12193,9 +12193,25 @@ terminal or worktree, or ask which task."
   "q" #'roost-task-info-quit
   "g" #'roost-task-info-refresh)
 
+(defconst roost--roost-menu-items
+  '(["Dashboard" roost-dashboard :visible (not (eq major-mode 'roost-dashboard-mode))]
+    ["New task…" roost-new-task]
+    ["New conversation…" roost-new-conversation]
+    ["Next task needing attention" roost-next-waiting]
+    ["Switch task…" roost-switch-task]
+    ["Search conversations…" roost-search]
+    ["Workload" roost-workload]
+    ["Refresh" roost-refresh]
+    ["Setup check" roost-doctor]
+    ["Sidebar" roost-sidebar-mode :style toggle :selected roost-sidebar-mode]
+    ["Task panel beside terminal" roost-task-panel-mode
+     :style toggle :selected roost-task-panel-mode])
+  "The menu bar's items for the commands of the menu's Roost group.
+Over the dashboard, the sidebar and a task's panel, as their keys are.")
+
 (easy-menu-define roost-task-info-menu roost-task-info-mode-map
   "Menu for a Roost task panel."
-  (cons "Roost" roost--task-menu-items))
+  `("Roost" ,@roost--roost-menu-items "---" ,@roost--task-menu-items))
 
 (defun roost--plain-header-line ()
   "Have this buffer's header line look as its text does.
@@ -14389,13 +14405,7 @@ are told apart."
 (easy-menu-define roost-dashboard-menu roost-dashboard-mode-map
   "Menu for the Roost dashboard."
   `("Roost"
-    ["New task…" roost-new-task]
-    ["Next task needing attention" roost-next-waiting]
-    ["Switch task…" roost-switch-task]
-    ["Refresh" roost-refresh]
-    ["Sidebar" roost-sidebar-mode :style toggle :selected roost-sidebar-mode]
-    ["Task panel beside terminal" roost-task-panel-mode
-     :style toggle :selected roost-task-panel-mode]
+    ,@roost--roost-menu-items
     "---"
     ,@roost--task-menu-items))
 
