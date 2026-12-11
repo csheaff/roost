@@ -1910,8 +1910,9 @@ Notes:
 Kind: implicit. Lives in: `roost--tasks`, and what is keyed alongside:
 `roost--statuses`, `roost--pr-verdicts`, `roost--agent-news`, `roost--seen`,
 `roost--turns-sent`, `roost--merges-reported`, what Roost told its agent
-(`roost--telling`, `roost--told-here`, `roost--sent-at`, `roost--untold`) and what it
-shows (`roost--shown-at`, `roost--shown-waiting`, its buffer).
+(`roost--telling`, `roost--told-here`, `roost--sent-at`, `roost--untold`), what it
+shows (`roost--shown-at`, `roost--shown-waiting`, its buffer) and what it noted of
+its agent's events (`roost--quiet-notes`).
 What Emacs believes of each task, and how a reply merges into it.
 
 | State | Meaning | How you can tell |
@@ -1922,7 +1923,7 @@ What Emacs believes of each task, and how a reply merges into it.
 
 Invariants:
 - I1. A reply read before a task went doesn't bring it back (`roost--cache-reply`, `roost--went-p`; lists by I3 of Host refresh). Checked for `inspect`, `roost--act`, the turn reply, `roost--compose-listed`, and create's reply, of a task a list showed and that went before it came (`roost--went`).
-- I2. No reply rolls a task back: older `updatedAt` keeps the old record with the reply's measurements (`roost--newer-events`). What changes with no event of the agent's has a clock of its own, and a reply with an older one keeps what Emacs has of it: the name (`renamedAt`, `roost--newer-name`), the look (`roost--newer-look`), the offers (`offersAt`, `roost--newer-offers`), the branch it starts from and merges into (`retargetedAt`, `roost--newer-branch`), a pull request left to its agent (`prLeftAt`, `roost--newer-left`) and the image or page it shows (`shown.at`, `roost--newer-shown`: only the next one shown takes `shown` out of a record, so a reply with none is the older).
+- I2. No reply rolls a task back: older `updatedAt` keeps the old record with the reply's measurements (`roost--newer-events`). What changes with no event of the agent's has a clock of its own, and a reply with an older one keeps what Emacs has of it: the name (`renamedAt`, `roost--newer-name`), the look (`roost--newer-look`), the offers (`offersAt`, `roost--newer-offers`), the branch it starts from and merges into (`retargetedAt`, `roost--newer-branch`), a pull request left to its agent (`prLeftAt`, `roost--newer-left`) and the image or page it shows (`shown.at`, `roost--newer-shown`: only the next one shown takes `shown` out of a record, so a reply with none is the older). Not `eventAt`, which the agent's events move, once a minute at most, where `updatedAt` stays, as with its reports relayed: a reply may take the record's back, but only `roost--quiet-p` reads it, through `roost--quiet-notes`, which keeps the latest.
 - I3. A reply saying the task went always counts. It would not if its `updatedAt` were older, but `retire`, `discard` and `forget` all stamp `now()` last.
 - I4. String order of `updatedAt` is time order, and of the other clocks. `now()` is UTC isoformat; `+` sorts before `.`, so a whole second sorts first. True while the host's clock doesn't step back.
 

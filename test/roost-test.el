@@ -135,6 +135,11 @@ ghostel-tmux, the default, choose it themselves."
          (roost--held-notices nil) (roost--notice-timer nil) (roost--resuming nil)
          (roost--side-widths nil)
          (roost--checks (make-hash-table :test 'equal))
+         (roost--quiet-notes (make-hash-table :test 'equal))
+         (roost--host-clocks (make-hash-table :test 'equal))
+         ;; Tests' events are fixed in time, long past: a test of quiet
+         ;; agents says so.
+         (roost-quiet-after nil)
          (roost--risky-paths-read (make-hash-table :test 'equal))
          (roost--risky-files-found (make-hash-table :test 'eq :weakness 'key))
          (roost--perspectives (make-hash-table :test 'equal)))
@@ -574,6 +579,132 @@ terminal's, on a pty.  Skips the test where it can't be made."
   (roost-test--isolated
    (let ((task (roost--cache-task nil (append '((worktreeMissing . t)) (roost-test--task)))))
      (should-error (roost-check task) :type 'user-error))))
+
+(defun roost-test--ago (seconds)
+  "The time SECONDS ago, as hosts write it."
+  (format-time-string "%FT%T+00:00" (time-subtract nil seconds) t))
+
+(ert-deftest roost-a-working-agent-long-without-an-event-is-quiet ()
+  (roost-test--isolated
+   (let* ((roost-quiet-after 900)
+          (task (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200)))
+                                               (roost-test--task "1111111111111111" "running"))))
+          (busy (roost--cache-task nil (append `((name . "busy") (updatedAt . ,(roost-test--ago 60)))
+                                               (roost-test--task "2222222222222222" "running")))))
+     ;; Twenty minutes without an event: quiet, dim, and not waiting.
+     (should (roost--quiet-p task))
+     (should-not (roost--quiet-p busy))
+     (should (equal (roost--row-word task) "quiet"))
+     (should (equal (roost--row-word busy) "running"))
+     (should-not (roost--waiting-p task))
+     (let ((row (roost--sidebar-row task 40)))
+       (should (string-match-p "\\` fix auth +quiet\\'" row))
+       (should (eq (get-text-property (string-search "quiet" row) 'face row) 'roost-dim)))
+     (should (string-match-p " running\\'" (roost--sidebar-row busy 40)))
+     (should (string-match-p "  quiet  " (roost--dashboard-row task (roost--dashboard-layout (list task busy) 120)
+                                                              120)))
+     (should (string-match-p "1 quiet" (substring-no-properties (roost--summary (list task busy)))))
+     ;; Only a working agent is.
+     (should-not (roost--quiet-p (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200)))
+                                                                (roost-test--task "3333333333333333" "ready")))))
+     (let ((roost-quiet-after nil))
+       (should-not (roost--quiet-p task)))
+     ;; Nor 0, which would call every working agent quiet at once.
+     (let ((roost-quiet-after 0))
+       (should-not (roost--quiet-p busy))))))
+
+(ert-deftest roost-a-working-agent-is-quiet-by-its-events-and-its-hosts-clock ()
+  (roost-test--isolated
+   (let ((roost-quiet-after 900))
+     ;; With its status from its reports, a turn's events move `eventAt'
+     ;; alone: one a minute ago, in a turn twenty minutes old, isn't quiet.
+     (let ((task (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200))
+                                                  (eventAt . ,(roost-test--ago 60)))
+                                                (roost-test--task "1111111111111111" "running")))))
+       (should-not (roost--quiet-p task))
+       (should (equal (roost--row-word task) "running"))
+       ;; A reply read before that event takes it back no more.
+       (roost--cache-task nil (append `((updatedAt . ,(roost--field task 'updatedAt))
+                                        (eventAt . ,(roost-test--ago 1000)))
+                                      (roost-test--task "1111111111111111" "running")))
+       (should-not (roost--quiet-p (gethash '(nil "1111111111111111") roost--tasks))))
+     ;; A host whose clock is twenty minutes behind: an event a minute ago
+     ;; by its clock isn't quiet, and one 16 minutes ago is.
+     (let ((behind (lambda (id seconds-ago)
+                     (roost--cache-task "slow" (append `((repliedAt . ,(roost-test--ago 1200))
+                                                         (updatedAt . ,(roost-test--ago (+ 1200 seconds-ago))))
+                                                       (roost-test--task id "running"))))))
+       (should-not (roost--quiet-p (funcall behind "2222222222222222" 60)))
+       (should (roost--quiet-p (funcall behind "3333333333333333" 1000)))
+       ;; Its stamp says nothing more of the task, and isn't kept.
+       (should-not (roost--field (gethash '("slow" "3333333333333333") roost--tasks) 'repliedAt))))))
+
+(ert-deftest roost-a-task-whose-events-come-far-apart-is-quiet-later ()
+  (roost-test--isolated
+   (let* ((roost-quiet-after 600)
+          (real (symbol-function 'float-time))
+          (now (float (floor (float-time))))
+          (id "1111111111111111")
+          (key (list nil id))
+          ;; Listed now, its agent's last event SECONDS-AGO.
+          (poll (lambda (seconds-ago &optional status)
+                  (roost--cache-task nil (append `((updatedAt . ,(format-time-string "%FT%T+00:00"
+                                                                                     (- now seconds-ago) t)))
+                                                 (roost-test--task id (or status "running"))))))
+          ;; Listed every three seconds while its agent works for SECONDS,
+          ;; then with its next event.
+          (work (lambda (seconds)
+                  (dotimes (poll-number (1- (/ seconds 3)))
+                    (setq now (+ now 3))
+                    (funcall poll (* 3 (1+ poll-number))))
+                  (setq now (+ now 3))
+                  (funcall poll 0))))
+     (cl-letf (((symbol-function 'float-time) (lambda (&optional time) (if time (funcall real time) now))))
+       ;; Its tests take ten minutes between events, and Roost keeps
+       ;; the longest.
+       (funcall poll 0)
+       (funcall work 600)
+       (funcall work 300)
+       (should (equal (nth 3 (gethash key roost--quiet-notes)) 600.0))
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; This machine slept for two hours, or its host was out of reach,
+       ;; and the agent's latest event came a minute and a half ago: what
+       ;; Roost didn't see is no gap, which would stop it ever saying quiet.
+       (setq now (+ now 7200))
+       (funcall poll 90)
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; Nor is it when the gap that holds it ends lists later.
+       (setq now (+ now 7200))
+       (funcall poll 7290)
+       (funcall work 30)
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; So it is quiet only past three times its longest gap, half an hour.
+       (setq now (+ now 1700))
+       (should-not (roost--quiet-p (funcall poll 1700)))
+       (setq now (+ now 200))
+       (should (roost--quiet-p (funcall poll 1900)))
+       ;; Pi and OpenCode say only when a turn starts and ends.
+       (should-not (roost--quiet-p (roost--cache-task nil (cons '(agent . "pi") (gethash key roost--tasks)))))
+       (should (roost--quiet-p (roost--cache-task nil (cons '(agent . "codex") (gethash key roost--tasks)))))
+       ;; A gap after it stopped working isn't one of its own.
+       (let ((other "2222222222222222"))
+         (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 9000))) (roost-test--task other "ready")))
+         (setq now (+ now 3))
+         (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 60))) (roost-test--task other "running")))
+         (should-not (nth 3 (gethash (list nil other) roost--quiet-notes)))
+         ;; A list without it drops what Roost noted of it, as one that
+         ;; forgets its host.
+         (roost--apply-snapshot nil (list (gethash key roost--tasks)))
+         (should-not (gethash (list nil other) roost--quiet-notes))
+         (should (gethash key roost--quiet-notes)))
+       (roost--stop-watching nil)
+       (should-not (gethash key roost--quiet-notes))
+       ;; Retired, its gaps go with it.
+       (funcall work 30)
+       (funcall work 30)
+       (should (nth 3 (gethash key roost--quiet-notes)))
+       (funcall poll 0 "retired")
+       (should-not (gethash key roost--quiet-notes))))))
 
 (ert-deftest roost-qualified-task-identity ()
   (roost-test--isolated
@@ -5549,7 +5680,12 @@ BODY gets the window and the last task's key."
                            (current-buffer)))
                   (released nil))
              (should (member "old-box" (roost--hosts)))
-             (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))
+             (cl-letf (((symbol-function 'yes-or-no-p)
+                        (lambda (prompt)
+                          ;; One task, one agent.
+                          (should (string-prefix-p "1 task on old-box will no longer show; its agent keeps running."
+                                                   prompt))
+                          t))
                        ((symbol-function 'roost--release-terminal)
                         (lambda (task) (push (roost--key task) released) nil)))
                (roost-forget-host "old-box"))
@@ -5772,18 +5908,45 @@ BODY gets the window and the last task's key."
                            (roost--next-step (roost--cache-task "dev" (append '((live) (worktreeMissing . t))
                                                                                (roost-test--task nil "stopped"))))))))
 
+;; Questions and messages say what they mean in words you would use.
+(ert-deftest roost-messages-say-what-happened-plainly ()
+  (roost-test--isolated
+   ;; An offer's title, a few words, reads as its own.
+   (should (equal (roost--offers-sentence '(((id . "1") (title . "Add tests for parser"))))
+                  "Its offer “Add tests for parser” goes with it.  "))
+   ;; A host that doesn't answer is named, not the request it was asked.
+   (cl-letf (((symbol-function 'roost--request) #'ignore))
+     (should (equal (cadr (should-error (roost--request-wait "dev" "discard" nil 0.1) :type 'user-error))
+                    "Roost: dev gave no answer within 0.1 seconds"))
+     ;; Each that didn't, and Jira, which answers through twg, as Jira.
+     (should (equal (cadr (should-error (roost--requests-wait '(("dev" "issues" nil) (nil "jira-issues" nil)) 0.1)
+                                        :type 'user-error))
+                    "Roost: dev and Jira, through twg, gave no answer within 0.1 seconds")))
+   ;; The way to turn the panel on is a key, where there is one.
+   (let ((roost-task-panel-mode nil))
+     (should (equal (cadr (should-error (roost-task-panel-collapse) :type 'user-error))
+                    "The task panel is off; I in the dashboard or sidebar turns it on"))
+     ;; With no key for it there, M-x, which works anywhere.
+     (let ((roost-dashboard-mode-map (make-sparse-keymap)))
+       (should (equal (cadr (should-error (roost-task-panel-collapse) :type 'user-error))
+                      "The task panel is off; M-x roost-task-panel-mode turns it on"))))))
+
 (ert-deftest roost-forgetting-a-task-in-error-stops-its-agent-first ()
   ;; Its agent waits after a failed turn; the host refuses to forget it running.
   (roost-test--isolated
-   (let ((task (roost--cache-task "dev" (append '((live . t)) (roost-test--task nil "failed")))) actions)
+   (let ((task (roost--cache-task "dev" (append '((live . t)) (roost-test--task nil "failed")))) actions said)
      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (string-prefix-p "Stop " prompt)))
+               ((symbol-function 'message)
+                (lambda (format &rest args) (when format (push (apply #'format format args) said))))
                ((symbol-function 'roost--request)
                 (lambda (_host action _params success &optional _failure)
                   (push action actions)
                   (funcall success (append `((status . ,(if (equal action "stop") "stopped" "forgotten")))
                                            (roost-test--task))))))
        (roost-forget task)
-       (should (equal (reverse actions) '("stop" "forget")))))))
+       (should (equal (reverse actions) '("stop" "forget")))
+       ;; It says so, with nothing left behind to name, as retiring does.
+       (should (member (format "Forgot %s" (roost--field task 'name)) said))))))
 
 (ert-deftest roost-retire-offers-to-discard-when-the-host-knows-better ()
   ;; Roost's Git statistics can lag: the host refuses, and x offers to discard.
@@ -5927,7 +6090,7 @@ BODY gets the window and the last task's key."
        (setq reply (roost--cache-task "dev" (append '((status . "discarded")) (roost-test--task))))
        (roost-retire task)
        (should (equal (nreverse asked)
-                      (list "Delete PROJ-1-fix too?  Its pull request #12 merged all of it "
+                      (list "Its pull request #12 merged all of PROJ-1-fix.  Delete PROJ-1-fix too? "
                             (concat "Discard fix auth, stopping its agent and deleting its worktree and branch, and PROJ-1-fix "
                                     "(nothing in them would be lost)? "))))
        (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
@@ -5945,7 +6108,7 @@ BODY gets the window and the last task's key."
        (let ((answers '(nil t t)))
          (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt &rest _) (push prompt asked) (pop answers))))
            (roost-retire task)))
-       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
+       (should (string-suffix-p "Delete PROJ-1-fix too? " (car (last asked))))
        (should (string-suffix-p "Discard the task, keeping PROJ-1-fix? " (cadr asked)))
        ;; Its host is told you kept it.
        (should (equal acted '(("discard" (expect . "a1") (told (commits . 0) (changes . 0)) (offers . [])
@@ -5982,7 +6145,7 @@ BODY gets the window and the last task's key."
                                         (roost-test--task "fedcba9876543210")))
        (setq asked nil)
        (roost-retire (roost--cache-task "dev" (append '((repo . "/home/user/repo")) task)))
-       (should (string-prefix-p "Delete PROJ-1-fix too?" (car (last asked))))
+       (should (string-suffix-p "Delete PROJ-1-fix too? " (car (last asked))))
        ;; Its host knows of such a task before Roost lists one: it refuses
        ;; the whole discard, and you are asked again, keeping the branch.
        (setq asked nil acted nil
@@ -5998,7 +6161,7 @@ BODY gets the window and the last task's key."
                    ((symbol-function 'roost--ask-after-reply) (lambda (_key _listed function) (funcall function))))
            (roost-retire task)))
        (should (equal (nreverse asked)
-                      (list "Delete PROJ-1-fix too?  Its pull request #12 merged all of it "
+                      (list "Its pull request #12 merged all of PROJ-1-fix.  Delete PROJ-1-fix too? "
                             (concat "Discard fix auth, stopping its agent and deleting its worktree and branch, and PROJ-1-fix "
                                     "(nothing in them would be lost)? ")
                             (concat "PROJ-1-fix is a branch a task works on or merges into, so Roost won't delete it.  "
@@ -6132,6 +6295,84 @@ BODY gets the window and the last task's key."
        (roost--cache-task "dev" (append '((live . t) (merging)) (roost-test--task nil "ready")))
        (should-not (roost--field (gethash (roost--key task) roost--tasks) 'merging))))))
 
+;; A view whose keys differ from the dashboard's names them.
+(ert-deftest roost-search-results-name-their-keys ()
+  (roost-test--isolated
+   (with-temp-buffer
+     (roost-search-mode)
+     (should (stringp header-line-format))
+     ;; The menu's key early, where a narrow window still shows it.
+     (should (string-prefix-p " RET open · ? all commands" header-line-format))
+     (dolist (said '("TAB more of the message" "n next" "p previous" "g search again"))
+       (should (string-search said header-line-format))))))
+
+;; The menu names a task key once, and the views that act on a task keep
+;; it: a key the menu teaches works in each of them, on the same command.
+(ert-deftest roost-the-menus-task-keys-work-in-every-task-view ()
+  (roost-test--isolated
+   (let (keys)
+     (cl-labels ((walk (node in-task)
+                   (when-let* ((items (cond ((vectorp node) (append node nil))
+                                            ((proper-list-p node) node))))
+                     (if (and in-task (memq :command items) (memq :key items))
+                         (push (cons (cadr (memq :key items)) (cadr (memq :command items))) keys)
+                       (let ((task (or in-task
+                                       (seq-some (lambda (item)
+                                                   (and (proper-list-p item) (keywordp (car item))
+                                                        (eq (plist-get item :description)
+                                                            'roost--dispatch-task-description)))
+                                                 items))))
+                         (dolist (item items) (walk item task)))))))
+       (walk (get 'roost-dispatch 'transient--layout) nil))
+     (should (assoc "'" keys))
+     ;; The sidebar has the dashboard's keys.
+     (should (eq (keymap-parent roost-sidebar-list-mode-map) roost-dashboard-mode-map))
+     (pcase-dolist (`(,key . ,command) keys)
+       (dolist (map (list roost-dashboard-mode-map roost-task-info-mode-map))
+         ;; The panel is the task's details, so it has no key to show them.
+         (unless (and (eq map roost-task-info-mode-map) (eq command 'roost-task-info))
+           (should (equal (list key (keymap-lookup map (key-description (kbd key))))
+                          (list key command))))))
+     ;; And the right-click menu offers each of them.
+     (pcase-dolist (`(,_ . ,command) keys)
+       (unless (memq command '(roost-task-info))
+         (should (seq-find (lambda (item) (and (vectorp item) (eq (aref item 1) command)))
+                           roost--task-menu-items)))))))
+
+(ert-deftest roost-go-to-note-takes-the-task-at-point-over-the-buffers-directory ()
+  ;; The dashboard keeps the directory of the buffer it was opened from,
+  ;; as a file in another task's worktree: the notes are still the row's.
+  (roost-test--isolated
+   (let* ((dir (make-temp-file "roost-note" t))
+          (here (roost--cache-task nil (append `((name . "here") (worktree . ,dir))
+                                               (roost-test--task "1111111111111111"))))
+          (row (roost--cache-task nil (append `((name . "row") (worktree . ,dir))
+                                              (roost-test--task "2222222222222222"))))
+          shown)
+     (unwind-protect
+         (with-temp-buffer
+           (setq default-directory (file-name-as-directory dir))
+           (setq roost--notes
+                 (list `((id . "1") (host) (task . ,(roost--field here 'id)) (file . "a.txt") (line . 1) (end . 1)
+                         (text . "Here's"))
+                       `((id . "2") (host) (task . ,(roost--field row 'id)) (file . "a.txt") (line . 1) (end . 1)
+                         (text . "The row's"))))
+           (cl-letf (((symbol-function 'roost--task-in-directory) (lambda (&rest _) here))
+                     ((symbol-function 'roost--task-at-point) (lambda () row))
+                     ((symbol-function 'completing-read)
+                      (lambda (_prompt table &rest _) (car (all-completions "" table))))
+                     ((symbol-function 'roost--goto-note)
+                      (lambda (task note) (setq shown (list (roost--field task 'name) (alist-get 'text note))))))
+             (roost-goto-note)
+             (should (equal shown '("row" "The row's")))
+             ;; A worktree that is gone has no line to show a note on.
+             (setf (alist-get 'worktreeMissing row) t)
+             (setq shown nil)
+             (should (equal (cadr (should-error (roost-goto-note) :type 'user-error))
+                            (format-message "row's worktree is gone")))
+             (should-not shown)))
+       (delete-directory dir t)))))
+
 (ert-deftest roost-menus-offer-what-the-task-can-do-now ()
   ;; The right-click and menu-bar menus offered everything, as the panel did.
   (roost-test--isolated
@@ -6154,6 +6395,54 @@ BODY gets the window and the last task's key."
     (cl-letf (((symbol-function 'executable-find) (lambda (name &rest _) (equal name "terminal-notifier")))
               ((symbol-function 'roost--emacsclient-command) (lambda (&rest _) "emacsclient")))
       (should (eq (nth 1 (roost--doctor-notifications)) t)))))
+
+;; In an agent's terminal, every key but C-c ? goes to the agent, so a
+;; message that names one of Roost's keys names it after C-c ? there.
+(ert-deftest roost-a-message-names-a-key-as-you-press-it-in-a-terminal ()
+  (roost-test--isolated
+   (let ((running (roost--cache-task "dev" (append '((name . "ledger")) (roost-test--task nil "running"))))
+         (asking (roost--cache-task "dev" (append '((name . "notes"))
+                                                  (roost-test--task "1111111111111111" "permission"))))
+         (stopped (roost--cache-task "dev" (append '((name . "report") (live))
+                                                   (roost-test--task "2222222222222222" "stopped")))))
+     (roost-test--with-tmux-buffers
+      (let ((roost-watch-mode t))
+        (save-window-excursion
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (setq major-mode 'tmux-control-mode)
+            (setq-local roost-test--tmux '(:host "dev" :socket "main" :session "roost-123456" :pane "%3"))
+            (should (equal (roost--key-to-press "K") "C-c ? K"))
+            (should (equal (cadr (should-error (roost-retire running) :type 'user-error))
+                           (format-message "ledger's agent is at work; stop it (C-c ? K) first, or wait")))
+            ;; Waiting won't end a question.
+            (should (equal (cadr (should-error (roost-retire asking) :type 'user-error))
+                           (format-message "notes's agent is asking you something; answer it in its terminal, or stop it (C-c ? K) first")))
+            ;; Not in the terminal of a tmux session of your own.
+            (setq-local roost-test--tmux '(:host "dev" :socket "main" :session "work" :pane "%3"))
+            (should (equal (roost--key-to-press "K") "K"))))
+        ;; In Magit on a task's worktree, the keys are Magit's.
+        (save-window-excursion
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (setq-local roost-magit-mode t)
+            (should (equal (roost--key-to-press "r") "C-c ? r"))
+            ;; Not for a key you will press in a terminal, which only
+            ;; Roost watching gives the menu.
+            (let ((roost-watch-mode nil))
+              (should (equal (roost--key-to-press "s" t) "s")))))
+        ;; Elsewhere, as the panel, dashboard and sidebar bind it, or
+        ;; as you bound it there.
+        (with-temp-buffer
+          (should (equal (roost--key-to-press "K") "K"))
+          (let ((roost-task-info-mode-map (define-keymap "M" #'roost-review)))
+            (should (equal (roost--key-to-press "r" nil 'roost-review) "M")))
+          (should (eq (get-text-property 0 'face (roost--key-to-press "K")) 'roost-key)))
+        ;; What n says once it opens a task, which it does in its terminal.
+        (should (string-search "C-c ? s resumes it" (roost--next-message stopped)))))
+     ;; With Roost not watching, C-c ? opens nothing in a terminal.
+     (let ((roost-watch-mode nil))
+       (should (equal (roost--key-to-press "K" t) "K"))))))
 
 (ert-deftest roost-doctor-says-whether-roost-watches-from-startup ()
   (let ((roost-watch-mode nil) (roost--watching-on-demand nil))
@@ -11378,7 +11667,7 @@ Each is (NAME . BYTES); the host puts it in /host/a/, numbering nothing."
                   (funcall success (cons '(pushed . 2) (roost-test--pr-task))))))
        (roost-pr task)
        (should (equal sent "pr"))
-       (should (member "Roost: Pushed 2 commits to #12" messages))
+       (should (member "Roost: pushed 2 commits to #12" messages))
        (should (equal opened "https://github.com/o/r/pull/12"))
        (should-not (alist-get 'pushed (gethash '("dev" "0123456789abcdef") roost--tasks)))))))
 
@@ -12218,7 +12507,7 @@ field (FIELD . :none) is left out."
                   (lambda (_host _action _params success &rest _)
                     (funcall success (cons '(pushed . 2) task)))))
          (roost-pr task)
-         (should (member "Roost: Pushed 2 commits to #12; 3 files changed since you looked" messages))
+         (should (member "Roost: pushed 2 commits to #12; 3 files changed since you looked" messages))
          ;; As the task is once pushed: looked at meanwhile, it says nothing.
          (setq messages nil)
          (cl-letf (((symbol-function 'roost--request)
@@ -12226,7 +12515,7 @@ field (FIELD . :none) is left out."
                       (funcall success (append '((pushed . 2) (sinceLooked (count . 0) (at . "2026-10-03T19:00:00+00:00")))
                                                task)))))
            (roost-pr task))
-         (should (member "Roost: Pushed 2 commits to #12" messages))))
+         (should (member "Roost: pushed 2 commits to #12" messages))))
      (should (string-match-p "^ Pull request for fix auth (3 files changed since you looked) · "
                              (roost--pr-header task))))))
 
@@ -18925,7 +19214,7 @@ it of the same ID's, or nil for the first."
                  (setq sent nil)
                  (with-current-buffer roost--compose-buffer (roost-compose-submit))
                  (should made)
-                 (should (string-match-p "Already creating Fix add"
+                 (should (string-match-p "Already creating “Fix add”"
                                          (cadr (should-error (roost-offer-here) :type 'user-error))))
                  (should-not sent)
                  ;; Nor once the draft is moved to another project meanwhile,
@@ -18933,12 +19222,12 @@ it of the same ID's, or nil for the first."
                  (with-current-buffer roost--compose-buffer
                    (roost--compose-move "/tmp/roost-elsewhere/")
                    (should-not (plist-get roost--compose-fields :offer)))
-                 (should (string-match-p "Already creating Fix add"
+                 (should (string-match-p "Already creating “Fix add”"
                                          (cadr (should-error (roost-offer-here) :type 'user-error))))
                  (should-not sent)
                  ;; Nor once the draft is cancelled, which stops no request.
                  (kill-buffer roost--compose-buffer)
-                 (should (string-match-p "Already creating Fix add"
+                 (should (string-match-p "Already creating “Fix add”"
                                          (cadr (should-error (roost-offer-here) :type 'user-error))))
                  (should-not sent)
                  ;; Opened and created again, a second request is out: the
@@ -18948,7 +19237,7 @@ it of the same ID's, or nil for the first."
                      (roost--compose-offer task offer)
                      (with-current-buffer roost--compose-buffer (roost-compose-submit)))
                    (funcall first "Could not create it")
-                   (should (string-match-p "Already creating Fix add"
+                   (should (string-match-p "Already creating “Fix add”"
                                            (cadr (should-error (roost-offer-here) :type 'user-error))))
                    ;; Moved to another project, then failed too: the offer
                    ;; can be done here again.
@@ -19017,11 +19306,11 @@ it of the same ID's, or nil for the first."
        (dolist (finish '(roost-retire roost-merge-retire roost-discard roost-forget))
          (setq asked nil)
          (funcall finish task)
-         (should (string-prefix-p "Its offer Fix add goes with it.  " asked)))
+         (should (string-prefix-p "Its offer “Fix add” goes with it.  " asked)))
        ;; Where you would type discard, too.
        (setq losses '((commits . 1) (changes . 0) (commit . "abc123")))
        (roost-discard task)
-       (should (string-prefix-p "Its offer Fix add goes with it.  Discarding" asked))
+       (should (string-prefix-p "Its offer “Fix add” goes with it.  Discarding" asked))
        (setq losses '((commits . 0) (changes . 0) (commit . "abc123")))
        (setq task (roost--cache-task "dev" (cons (cons 'offers offers) task)))
        (roost-retire task)
@@ -19066,7 +19355,7 @@ it of the same ID's, or nil for the first."
          (setq sent nil
                meanwhile (lambda () (funcall cache first second)))
          (funcall finish (funcall cache first))
-         (should (string-prefix-p "Its offer Fix add goes with it.  " asked))
+         (should (string-prefix-p "Its offer “Fix add” goes with it.  " asked))
          (should (equal sent `((,action . ["0a1b2c3d"]))))
          ;; Asked again, as its host refused, it names both.
          (setq sent nil meanwhile nil)

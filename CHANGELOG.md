@@ -4,13 +4,35 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
-- `M-x roost-check` runs a command that checks a task's work, such as
-  `make test`, in its worktree, and the task panel says under `Checks`
-  how it went, run again with `g` in its buffer or stopped, and whether
-  the task's worktree or agent changed since. `roost-check-command`, in
-  your configuration or a project's primary checkout's `.dir-locals.el`
-  (never a task's worktree's), is the command it offers. Nothing to do
-  when upgrading.
+- Questions and messages read more plainly. Deleting the branch a pull
+  request merged asks "Its pull request #12 merged all of feat. Delete
+  feat too?", the question last. Forgetting a task says "Forgot NAME"
+  even with nothing left behind, as retiring and discarding say what
+  they did. A host that doesn't answer in time is named, not the request
+  it was asked, which for `x` was "discard", and each of them when
+  several don't, with Jira named as Jira. An offer's title is quoted
+  where a question or "Already creating" names it; forgetting a host with one task says "its
+  agent", and the panel's collapse, with the panel off, names its key.
+  Nothing to do when upgrading.
+- A message that names one of Roost's keys names it as you press it where
+  you are: in a task's terminal, where every other key goes to its agent,
+  and in Magit on a task's worktree, after `C-c ?`, as "stop it (C-c ? K)
+  first". That holds for resuming a
+  stopped agent you opened, what `n` says of a task it opens, finishing
+  a merge in Magit after `u`, and `x` on an agent at work. `x` on an agent
+  that asks you something says to answer it in its terminal, where it
+  used to say to wait. Nothing to do when upgrading.
+- Search results (`/`) name their keys in a header line, as the
+  dashboard does: `RET`, `TAB`, `n`, `p`, `g` and `?`, two of which move
+  differently there than in the dashboard. The attempts you compare (`=`)
+  say that `?` on an attempt shows the rest you can do with it, such as
+  finishing the others. Nothing to do when upgrading.
+- `'`, Go to note, works in the dashboard, the sidebar and a task's
+  panel, as every other task key of the menu does; it worked only in
+  Magit. From one of those, the menu's Go to note goes to the notes of
+  the task its heading names, not of the task whose worktree the buffer
+  was opened from. The right-click menu offers Read conversation and Go
+  to note. Nothing to do when upgrading.
 - `roost-risky-paths` names paths whose changes call for a close read,
   as `.gitignore` patterns (`!`, sets and escapes included, case
   counting), in your configuration or a project's `.dir-locals.el`; a
@@ -357,6 +379,23 @@ What each release changes, and what to do when upgrading. Newest first.
   could read `ready` through its whole first turn, so a prompt sent to it
   went through unasked. It reads `running` now. Nothing to do when
   upgrading.
+- A working agent that has sent no event for 15 minutes, and for three
+  times the longest gap between its events this session, says `quiet`,
+  dim, in place of `running` in the sidebar, dashboard and task panel: it
+  may hang or loop. It doesn't count as waiting. Each tool the agent
+  uses counts as an event, with `roost-program-status` on too, and time is
+  measured by its host's clock; time Roost couldn't see, as while this
+  machine slept, counts in no gap. Claude Code and Codex only, as Pi and
+  OpenCode say only when a turn starts and ends. `roost-quiet-after`
+  sets the 15 minutes, or nil or 0 to turn it off. Nothing to do when
+  upgrading.
+- `M-x roost-check` runs a command that checks a task's work, such as
+  `make test`, in its worktree, and the task panel says under `Checks`
+  how it went, run again with `g` in its buffer or stopped, and whether
+  the task's worktree or agent changed since. `roost-check-command`, in
+  your configuration or a project's primary checkout's `.dir-locals.el`
+  (never a task's worktree's), is the command it offers. Nothing to do
+  when upgrading.
 
 ## 0.13.0
 

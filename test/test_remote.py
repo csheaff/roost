@@ -15217,6 +15217,49 @@ class ProgramStatus(unittest.TestCase):
                 roost.apply_program_status(task, dict(state="working", receivedAt=time.time() + 1), "run")
                 self.assertEqual(task["status"], "running")
 
+    def test_each_hook_event_moves_event_at_beside_reports(self):
+        """A relayed agent's tool events leave its status, and `updatedAt`,
+        to its reports, but say when it last did something: Emacs calls
+        an agent quiet by how long it has gone without one."""
+        for relayed in (False, True):
+            with self.subTest(relayed=relayed), tempfile.TemporaryDirectory() as root:
+                store = roost.Store(root)
+                store.save(dict(id="0" * 16, agent="claude", worktree="/w", status="running", runId="run",
+                                updatedAt="2026-01-01T00:00:00+00:00",
+                                programStatusRun="run" if relayed else None))
+                roost.update_hook(store, "0" * 16, dict(hook_event_name="PreToolUse", tool_name="Bash",
+                                                        tool_input=dict(command="make test")), "run")
+                task = store.read("0" * 16)
+                self.assertEqual(task["status"], "running")
+                self.assertEqual(task["updatedAt"] == "2026-01-01T00:00:00+00:00", relayed)
+                self.assertGreater(task["eventAt"], "2026-12")
+                # Another within the minute changes nothing: Emacs needs no finer.
+                roost.update_hook(store, "0" * 16, dict(hook_event_name="PostToolUse", tool_name="Bash"), "run")
+                self.assertEqual(store.read("0" * 16)["eventAt"], task["eventAt"])
+                # Another's event, which isn't the task's own run, moves nothing.
+                roost.update_hook(store, "0" * 16, dict(hook_event_name="PostToolUse", tool_name="Bash"), "old")
+                self.assertEqual(store.read("0" * 16)["eventAt"], task["eventAt"])
+
+    def test_an_event_that_changes_nothing_is_one_while_the_agent_works(self):
+        """A tool that failed, or a subagent's end, records nothing of the
+        task, but the agent is no less busy for it."""
+        for event in ("PostToolUseFailure", "SubagentStop"):
+            for status, moves in (("running", True), ("ready", False)):
+                with self.subTest(event=event, status=status), tempfile.TemporaryDirectory() as root:
+                    store = roost.Store(root)
+                    store.save(dict(id="0" * 16, agent="claude", worktree="/w", status=status, runId="run",
+                                    updatedAt="2026-01-01T00:00:00+00:00"))
+                    roost.update_hook(store, "0" * 16, dict(hook_event_name=event, tool_name="Bash"), "run")
+                    task = store.read("0" * 16)
+                    self.assertEqual((task["status"], task["updatedAt"]), (status, "2026-01-01T00:00:00+00:00"))
+                    self.assertEqual("eventAt" in task, moves)
+
+    def test_each_task_replied_with_says_when_by_its_hosts_clock(self):
+        task, other = roost.outgoing([dict(id="0" * 16, status="ready"), dict(id="1" * 16, status="running")])
+        self.assertEqual(task["repliedAt"], other["repliedAt"])
+        self.assertGreater(task["repliedAt"], "2026-12")
+        self.assertNotIn("repliedAt", roost.outgoing(dict(created=True)))
+
     def test_a_codex_report_older_than_its_last_hook_is_left_out(self):
         # The relay reads reports at once but records them once the registry
         # is free; Codex's hooks record theirs before it goes on.

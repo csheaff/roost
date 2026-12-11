@@ -503,6 +503,16 @@ before it runs, as for `compile-command'."
   :type '(choice (const :tag "None" nil) (string :tag "Command"))
   :safe #'stringp)
 
+(defcustom roost-quiet-after 900
+  "Seconds a working agent may go without an event before its row says quiet.
+A task whose agent works says \"quiet\", dim, in place of \"running\",
+once its last event is older than this and than three times the longest
+gap between its events that Roost has seen this session, so a task
+whose tests always take a while isn't called quiet for them.  An agent
+that hangs or loops shows so, without counting as waiting.  Nil, or 0,
+says it never."
+  :type '(choice (const :tag "Never" nil) (natnum :tag "Seconds")))
+
 (defcustom roost-risky-paths nil
   "Paths whose changes call for a close read, marked ⚑ on a task's row.
 A list of patterns, as in .gitignore: one with no slash but a last one
@@ -758,6 +768,29 @@ A plist: `:command', `:buffer', `:started' and `:finished' times,
 was killed as it ran), `:message', Compilation's word on how it ended,
 and `:state' and `:updated', its worktree as `roost--check-state' has
 it and the task's `updatedAt', as it started.  See `roost-check'.")
+
+(defvar roost--quiet-notes (make-hash-table :test 'equal)
+  "What Roost noted of each task's events, by task key.
+As (NOTED EVENT UNSEEN LONGEST): NOTED when this machine last cached the
+task, by its clock; EVENT when its agent's latest event came, by its
+host's; UNSEEN how long since then Roost couldn't see it, as while this
+machine slept; LONGEST the longest gap between its events while it
+worked this session, or nil.  All in seconds.  See `roost-quiet-after'.")
+
+(defconst roost--quiet-agents '("claude" "codex")
+  "Agents whose hosts hear of each tool they use, which `quiet' needs.
+Pi's and OpenCode's report a turn's start and end, so a long turn of
+theirs would read as quiet however busy.")
+
+(defconst roost--quiet-unseen-after 60
+  "Seconds between two lists of a task past which Roost missed the time between.
+Lists come every `roost-watch-interval' seconds, or
+`roost-watch-unfocused-interval', so a longer wait was a machine asleep
+or a host out of reach.")
+
+(defvar roost--host-clocks (make-hash-table :test 'equal)
+  "Seconds each host's clock is ahead of this machine's, by its latest reply.
+See `roost--note-host-clock'.")
 
 (defvar roost--tasks (make-hash-table :test 'equal)
   "Cached task records keyed by (HOST ID).")
@@ -1260,8 +1293,21 @@ answers before prompting.  Signal a `user-error' after TIMEOUT seconds
                                       (lambda (err) (aset outcomes index (cons nil err)))))
                     requests)
     (with-timeout ((or timeout 60)
-                   (pcase-let ((`(,host ,action) (nth (seq-position outcomes nil) requests)))
-                     (user-error "Roost: %s on %s timed out" action (roost--host-label host))))
+                   ;; Who didn't answer, each of them: the request's own
+                   ;; name, as "discard" for its dry run, would mean
+                   ;; something else to you.  Jira answers through twg.
+                   (let ((waiting (delete-dups
+                                   (seq-remove
+                                    #'null
+                                    (seq-map-indexed
+                                     (pcase-lambda (`(,host ,action . ,_) index)
+                                       (unless (aref outcomes index)
+                                         (if (string-prefix-p "jira-" action)
+                                             "Jira, through twg,"
+                                           (roost--host-label host))))
+                                     requests)))))
+                     (user-error "Roost: %s gave no answer within %s seconds"
+                                 (string-join waiting " and ") (or timeout 60))))
       (while (memq nil (append outcomes nil)) (accept-process-output nil 0.05)))
     (append outcomes nil)))
 
@@ -1588,7 +1634,8 @@ A reply to create read before then can come after.")
 (defun roost--cache-task (host task)
   "Cache TASK from HOST and notify only on attention transitions."
   (setf (alist-get 'host task) host)
-  (dolist (field '(pushed alreadySent alreadyMade alreadyTold stale note))
+  (roost--note-host-clock host task)
+  (dolist (field '(pushed alreadySent alreadyMade alreadyTold stale note repliedAt))
     (setq task (assq-delete-all field task)))
   (when-let* ((old (gethash (roost--key task) roost--tasks)))
     ;; Looks and the agent's events move apart: the newer of each counts.
@@ -1604,6 +1651,7 @@ A reply to create read before then can come after.")
                                       old)
                                      looked)
                   old))))
+  (roost--note-events task (gethash (roost--key task) roost--tasks))
   (let* ((key (roost--key task))
          (old (gethash key roost--tasks))
          (had-merged (and old (roost--pr-merges old)))
@@ -1660,7 +1708,8 @@ A reply to create read before then can come after.")
              (remhash key roost--told-here)
              (remhash key roost--sent-at)
              (remhash key roost--untold)
-             (remhash key roost--checks))
+             (remhash key roost--checks)
+             (remhash key roost--quiet-notes))
             ((or (roost--judged-p task) (not (eq had 'unknown))) (puthash key turn roost--pr-verdicts)))
       ;; One held about it that is so no longer goes no more, though the
       ;; task may come to be so again before it would go.
@@ -2183,6 +2232,7 @@ in `roost--list-requests'; without one, TASKS count as asked for now."
                  (remhash key roost--seen)
                  (remhash key roost--turns-sent)
                  (remhash key roost--merges-reported)
+                 (remhash key roost--quiet-notes)
                  (roost--forget-shown key)
                  (roost--remove-notes (lambda (note) (equal (roost--note-key note) key)))))
              roost--tasks)
@@ -2386,9 +2436,11 @@ Hosts in `roost-hosts' are watched until you take them out of it."
   (roost--hosts)
   (let ((tasks (seq-filter (lambda (task) (equal (roost--field task 'host) host)) (roost-tasks))))
     (when (or (null tasks)
-              (yes-or-no-p (format "%d task%s on %s will no longer show; their agents keep running.  Forget %s? "
+              (yes-or-no-p (format "%d task%s on %s will no longer show; %s running.  Forget %s? "
                                    (length tasks) (if (cdr tasks) "s" "")
-                                   (roost--host-label host) (roost--host-label host))))
+                                   (roost--host-label host)
+                                   (if (cdr tasks) "their agents keep" "its agent keeps")
+                                   (roost--host-label host))))
       (roost--hosts-as-on-file)
       (setq roost--remembered-hosts (delete host roost--remembered-hosts))
       (roost--write-json-list roost-hosts-file roost--remembered-hosts)
@@ -2407,8 +2459,10 @@ Hosts in `roost-hosts' are watched until you take them out of it."
       (remhash (roost--key task) roost--statuses)
       (remhash (roost--key task) roost--pr-verdicts)
       (remhash (roost--key task) roost--agent-news)
-      (remhash (roost--key task) roost--turns-sent))
+      (remhash (roost--key task) roost--turns-sent)
+      (remhash (roost--key task) roost--quiet-notes))
     (remhash host roost--errors)
+    (remhash host roost--host-clocks)
     (remhash host roost--failures)
     (remhash host roost--measures-owed)
     (remhash host roost--measures-due)
@@ -3512,9 +3566,14 @@ says once the terminal shows."
                                  (cond (view (funcall view))
                                        (said (message "%s" said))
                                        ((and (assq 'live current) (not (roost--field current 'live)))
-                                        (message "%s's agent has %s; its last output is shown. Resume with `s'."
+                                        (message "%s's agent %s; its last output is shown.  %s resumes it"
                                                  (roost--field current 'name)
-                                                 (roost--field current 'status)))))))))))
+                                                 (let ((status (roost--field current 'status)))
+                                                   (if (member status '("stopped" "crashed" "failed" "exited"))
+                                                       (concat "has " status)
+                                                     "isn't running"))
+                                                 ;; Read in the terminal just shown.
+                                                 (roost--key-to-press "s" t)))))))))))
                     (lambda (err)
                       (cancel-timer timer)
                       ;; Stopped, or its tmux server gone, as after a crash:
@@ -7812,12 +7871,22 @@ sent once at a time."
        (signal (car err) (cdr err))))))
 
 ;;;###autoload
-(defun roost-goto-note (&optional task)
+(defun roost-goto-note (&optional task quit-questions)
   "Go to one of TASK's review notes, chosen in the minibuffer.
 The note shows in Magit, under its line, with point on the line:
-\\<roost-magit-mode-map>\\[roost-note] there edits it."
-  (interactive)
-  (setq task (or task (roost--task-in-directory default-directory) (roost--choose)))
+\\<roost-magit-mode-map>\\[roost-note] there edits it.  With
+QUIT-QUESTIONS, as when you give a command, first quit the questions you
+left open in the minibuffer, as `roost-review' does."
+  (interactive (list nil t))
+  (when (and quit-questions (roost--questions-left-open))
+    (let ((task (or task (roost--task-at-point))))
+      (roost--quit-questions-left-open
+       (lambda () (roost-goto-note (or task (roost--read-task "Task: ")))))))
+  ;; The task at point: a row's or a panel's, as the menu's heading names
+  ;; it, before the one whose worktree `default-directory' happens to be.
+  (setq task (roost--choose task))
+  (when (roost--field task 'worktreeMissing)
+    (user-error "%s's worktree is gone" (roost--field task 'name)))
   (roost--require-worktree task)
   (let* ((notes (or (roost--task-notes task)
                     (user-error "%s has no review notes" (roost--field task 'name))))
@@ -8169,8 +8238,8 @@ agent do it."
                                                (format " It resolved those in %s as they were resolved before (rerere); check them too."
                                                        (string-join resolved ", "))
                                              "")))
-                     (message "The merge is in progress in %s's worktree; resolve it in Magit (r) and commit"
-                              name)))))
+                     (message "The merge is in progress in %s's worktree; resolve it in Magit (%s) and commit"
+                              name (roost--key-to-press "r" nil 'roost-review))))))
                ;; Git resolved them as you did before (rerere), and left the
                ;; merge to commit.
                (resolved
@@ -8182,8 +8251,8 @@ agent do it."
                        (roost-send updated
                                    (format "I merged %s into this branch. Git reports conflicts in: %s, and resolved them as they were resolved before (rerere), so the merge is staged but not committed. Check that those resolutions keep the changes from both sides working, run the tests, and commit the merge."
                                            branch (string-join resolved ", ")))
-                     (message "The merge is in progress in %s's worktree; check it in Magit (r) and commit"
-                              name)))))
+                     (message "The merge is in progress in %s's worktree; check it in Magit (%s) and commit"
+                              name (roost--key-to-press "r" nil 'roost-review))))))
                ((alist-get 'changed result)
                 (message "%s now includes the latest %s" name branch))
                (t (message "%s is already up to date with %s" name branch)))))
@@ -8200,9 +8269,8 @@ agent do it."
                   (roost-send task
                               (format "Commit your changes, then merge %s into this branch. If that conflicts, resolve the conflicts so the changes from both sides keep working. Run the tests, and commit the merge."
                                       branch))
-                (message "%s" (substitute-command-keys
-                               (format "Commit %s's changes in Magit (\\<roost-task-info-mode-map>\\[roost-review]), then update it again"
-                                       name))))))))))))
+                (message "Commit %s's changes in Magit (%s), then update it again"
+                         name (roost--key-to-press "r" nil 'roost-review)))))))))))
 
 ;;;; Pull requests
 
@@ -8385,7 +8453,7 @@ no more of them: draft another, unless SKIP-PUSH says only to open it."
                  (since (if-let* ((text (roost--since-looked-text updated))) (concat "; " text) "")))
              (if (zerop pushed)
                  (message "Roost: %s is up to date%s" number since)
-               (message "Roost: Pushed %d commit%s to %s%s"
+               (message "Roost: pushed %d commit%s to %s%s"
                         pushed (if (= pushed 1) "" "s") number since)))
            (browse-url url))))
     (roost--pr-draft task)))
@@ -8430,7 +8498,7 @@ Create button, says which draft."
     (when (string-empty-p title)
       (user-error "Write a title on the first line"))
     (when roost--pr-sending
-      (user-error "Already creating"))
+      (user-error "Already creating this pull request"))
     ;; Or one of the draft's own, as whether to discard it, would outlive it.
     (roost--quit-questions-here (lambda () (roost-pr-submit draft)))
     (setq roost--pr-sending t
@@ -9699,8 +9767,9 @@ in its tmux session stays, unless you say to close it too."
                   (if-let* ((pr (and branch (equal branch (roost--other-branch task))
                                      (roost--worktree-branch-may-go-p task) (roost--worktree-pr task)))
                             ;; Never one of yours unless you say so.
-                            ((y-or-n-p (format "Delete %s too?  Its pull request %s merged all of it "
-                                               branch (roost--pr-number pr)))))
+                            ;; What the question rests on first, the question last.
+                            ((y-or-n-p (format "Its pull request %s merged all of %s.  Delete %s too? "
+                                               (roost--pr-number pr) branch branch))))
                       (let ((roost--close-others-answer close))
                         (roost-discard task branch))
                     (when (y-or-n-p
@@ -9751,8 +9820,12 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
                                    (roost--ask-after-reply key listed cut-short))
                                   (t (roost--finish-refused task err))))))))
     (cond
-     ((member (roost--field task 'status) '("starting" "running" "permission"))
-      (user-error "%s's agent is at work; stop it (K) first, or wait" name))
+     ;; Waiting won't end a question, which is yours to answer.
+     ((equal (roost--field task 'status) "permission")
+      (user-error "%s's agent is asking you something; answer it in its terminal, or stop it (%s) first"
+                  name (roost--key-to-press "K")))
+     ((member (roost--field task 'status) '("starting" "running"))
+      (user-error "%s's agent is at work; stop it (%s) first, or wait" name (roost--key-to-press "K")))
      ((roost--worktree-cut-short-p task)
       (funcall cut-short))
      ;; The discard these two offer says itself that it stops the agent,
@@ -9857,9 +9930,11 @@ session stays, unless you say to close it too."
                    (roost--act task "forget" (cons (roost--offers-named named) close)
                                (lambda (forgotten)
                                  (roost--retired-workspace forgotten)
-                                 (when-let* ((left (roost--field forgotten 'leftBehind)))
-                                   (message "Forgot %s; left in place: %s"
-                                            name (string-join left ", "))))
+                                 ;; Said whether or not anything was left, as
+                                 ;; retiring and discarding say what they did.
+                                 (let ((left (roost--field forgotten 'leftBehind)))
+                                   (message "Forgot %s%s" name
+                                            (if left (concat "; left in place: " (string-join left ", ")) ""))))
                                (lambda (err) (roost--finish-refused task err))))))
     (when (yes-or-no-p (concat (roost--offers-sentence named)
                                (format (if running
@@ -10154,7 +10229,7 @@ the workspace you were in; without, the frame's windows as they were."
      (t
       (setq roost--next-run (plist-put run :offered t))
       (message "No tasks are waiting for you; %s again goes back to %s"
-               (propertize "n" 'face 'roost-key) (roost--place-name run))))))
+               (roost--key-to-press "n") (roost--place-name run))))))
 
 (defun roost--task-here ()
   "The task where you are, for `roost-next-waiting', or nil.
@@ -10252,7 +10327,8 @@ rest from its end: its status and name come first, and are read first."
                        " · " (roost--field task 'name)))
          (why (roost--waiting-reason task))
          (tail (concat (when (roost--action-applies-p task #'roost-resume)
-                         (concat "; " (propertize "s" 'face 'roost-key) " resumes it"))
+                         ;; Said once its terminal is open, where you are then.
+                         (concat "; " (roost--key-to-press "s" t) " resumes it"))
                        (if (> more 0) (format "; %d more waiting" more) "; no more waiting")))
          (width (window-max-chars-per-line (minibuffer-window))))
     ;; Measured as the echo area shows it, in no buffer's faces.
@@ -11080,6 +11156,69 @@ shows starts it again."
     (ignore-errors
       (floor (max 0 (- (float-time) (float-time (date-to-time timestamp))))))))
 
+(defun roost--event-at (task)
+  "When TASK's agent last sent an event, by its host's clock, in seconds; or nil.
+Hosts move `eventAt' with each event and `updatedAt' with each change of
+status, which is all a record from an older helper has."
+  (when-let* ((times (delq nil (mapcar (lambda (field) (roost--time (roost--field task field)))
+                                       '(updatedAt eventAt)))))
+    (apply #'max (mapcar #'float-time times))))
+
+(defun roost--note-host-clock (host task)
+  "Note how far HOST's clock is ahead of this machine's, as TASK says.
+TASK is as HOST replied with it, stamped `repliedAt' by its clock.  A
+reply that took a while makes the host's clock seem the further behind,
+which only makes `roost--quiet-p' the slower to say quiet."
+  (when-let* ((replied (roost--time (roost--field task 'repliedAt))))
+    (puthash host (- (float-time replied) (float-time)) roost--host-clocks)))
+
+(defun roost--note-events (task old)
+  "Note TASK's latest event, and the gap since the one before while it worked.
+OLD is what Roost held of the same task before TASK.  Polls see only the
+latest event, so a gap may hold several, and the longer for it.  Of a
+gap, the time Roost couldn't see, as this machine asleep or its host out
+of reach, doesn't count: each wait between lists past
+`roost--quiet-unseen-after' adds to it until the next event."
+  (pcase-let* ((key (roost--key task))
+               (`(,noted-before ,then ,unseen ,longest) (gethash key roost--quiet-notes))
+               (noted (float-time))
+               (event (roost--event-at task))
+               (unseen (if noted-before
+                           (+ (or unseen 0) (max 0 (- noted noted-before roost--quiet-unseen-after)))
+                         0)))
+    (when (and event then (> event then))
+      (let ((gap (- event then unseen)))
+        (when (and (equal (roost--field old 'status) "running") (> gap 0))
+          (setq longest (max gap (or longest 0)))))
+      (setq unseen 0))
+    ;; A reply read before the latest takes no event back.
+    (puthash key (list noted (if (and event then) (max event then) (or event then)) unseen longest)
+             roost--quiet-notes)))
+
+(defun roost--quiet-threshold (task)
+  "Seconds without an event after which TASK's working agent is quiet.
+`roost-quiet-after', or three times the longest gap between its events
+Roost has seen, whichever is longer; nil if `roost-quiet-after' is nil
+or 0."
+  (when (and (numberp roost-quiet-after) (> roost-quiet-after 0))
+    (max roost-quiet-after
+         (* 3 (or (nth 3 (gethash (roost--key task) roost--quiet-notes)) 0)))))
+
+(defun roost--quiet-p (task)
+  "Whether TASK's agent works but has sent no event for unusually long.
+Measured by its host's clock, which may differ from this machine's.
+See `roost-quiet-after'."
+  (when-let* (((equal (roost--field task 'status) "running"))
+              ((member (or (roost--field task 'agent) "claude") roost--quiet-agents))
+              (threshold (roost--quiet-threshold task))
+              (event (or (cadr (gethash (roost--key task) roost--quiet-notes)) (roost--event-at task))))
+    (> (- (+ (float-time) (gethash (roost--field task 'host) roost--host-clocks 0)) event)
+       threshold)))
+
+(defun roost--quieted (task status)
+  "STATUS, TASK's, or \"quiet\" in place of \"running\" when `roost--quiet-p'."
+  (if (and (equal status "running") (roost--quiet-p task)) "quiet" status))
+
 (defun roost--elapsed (timestamp)
   "Format time since TIMESTAMP."
   (let ((seconds (roost--seconds-since timestamp)))
@@ -11745,11 +11884,13 @@ there are no tasks at all."
     ["Shell beside agent" roost-shell :active (roost--menu-applies-p 'roost-shell)]
     ["Browse files" roost-files :active (roost--menu-applies-p 'roost-files)]
     ["Send prompt…" roost-send :active (roost--menu-applies-p 'roost-send)]
+    ["Read conversation" roost-read-conversation :active (roost--menu-applies-p 'roost-read-conversation)]
     "---"
     ["Review in Magit" roost-review :active (roost--menu-applies-p 'roost-review)]
     ["Diff the task's changes" roost-diff :active (roost--menu-applies-p 'roost-diff)]
     ["Mark as looked at" roost-mark-looked :active (roost--menu-applies-p 'roost-mark-looked)]
     ["Bring up to date" roost-update :active (roost--menu-applies-p 'roost-update)]
+    ["Go to note…" roost-goto-note :active (roost--menu-applies-p 'roost-goto-note)]
     ["Compare attempts" roost-compare-attempts :active (roost--menu-applies-p 'roost-compare-attempts)]
     "---"
     ["Pull request…" roost-pr :active (roost--menu-applies-p 'roost-pr)]
@@ -12029,6 +12170,7 @@ terminal or worktree, or ask which task."
   "B" #'roost-retarget
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
+  "'" #'roost-goto-note
   "I" #'roost-task-panel-mode
   ;; Commands beyond this task, as in the dashboard and sidebar.
   "n" #'roost-next-waiting
@@ -14193,6 +14335,7 @@ are told apart."
   "B" #'roost-retarget
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
+  "'" #'roost-goto-note
   "n" #'roost-next-waiting
   "/" #'roost-search
   "w" #'roost-workload
@@ -14739,7 +14882,7 @@ title is all it needs.  Not while its draft is creating its task."
     ;; A draft's Create is on its way, and makes a task of it: though the
     ;; draft was moved to another project since, or cancelled.
     (when (member (list (roost--key task) (alist-get 'id offer)) roost--offers-being-created)
-      (user-error "Already creating %s as a task of its own" (alist-get 'title offer)))
+      (user-error "Already creating “%s” as a task of its own" (alist-get 'title offer)))
     (roost--send-text task (format "Do this task here: “%s”" (alist-get 'title offer))
                       (lambda (_task) (roost--take-offer task offer))
                       nil nil
@@ -14780,7 +14923,8 @@ that follows the question says which it named, with `roost--offers-named'
 of the same list."
   (pcase offers
     ('nil "")
-    (`(,offer) (format "Its offer %s goes with it.  " (alist-get 'title offer)))
+    ;; Quoted, as a title of a few words reads as part of the sentence.
+    (`(,offer) (format "Its offer “%s” goes with it.  " (alist-get 'title offer)))
     (_ (format "Its %d offers go with it.  " (length offers)))))
 
 (defun roost--offers-named (offers)
@@ -14831,7 +14975,7 @@ would be refused the same way until a poll listed it."
 
 (defconst roost--row-words
   '("permission" "starting" "error" "failed" "crashed" "ci failed" "conflicts" "comments"
-    "ready" "interrupted" "to merge" "exited" "merged" "running" "background" "stopped"
+    "ready" "interrupted" "to merge" "exited" "merged" "quiet" "running" "background" "stopped"
     "seen" "offline")
   "Each word a dashboard row can say, in the order its summary counts them.
 What can't go on without you comes first, then what failed, what else
@@ -14841,8 +14985,10 @@ waits on you, and last what waits for nothing.")
   "TASK's word, on its dashboard row and wherever else Roost names its state.
 As `roost--display-status' has it, but \"seen\" for an agent you have
 seen that waits for nothing, which the sidebar leaves without a word.
+It says \"quiet\" for a working agent `roost--quiet-p' finds quiet.
 The task panel, the menu, `roost-switch-task' and search say it too."
-  (if (equal (roost--attention-status task) "idle") "seen" (roost--display-status task)))
+  (if (equal (roost--attention-status task) "idle") "seen"
+    (roost--quieted task (roost--display-status task))))
 
 (defun roost--summary (tasks)
   "One-line count of TASKS by the word on their rows.
@@ -15533,8 +15679,8 @@ Windows showing them keep their place."
                (substitute-command-keys
                 (concat "\\<roost-attempts-mode-map>\\[roost-attempts-visit] on a file compares it between two attempts in Ediff,"
                         " or opens it in the one that changed it.\n"
-                        "\\[roost-attempts-merge] merges an attempt and retires it; the others stay until you finish them."
-                        "  \\[roost-attempts-refresh] refreshes.")))
+                        "\\[roost-attempts-merge] merges an attempt and retires it; the others stay until you finish them.\n"
+                        "\\[roost-dispatch] on an attempt shows the rest you can do with it.  \\[roost-attempts-refresh] refreshes.")))
               "\n"))
     (goto-char (point-min))
     (forward-line (1- line))
@@ -15681,6 +15827,11 @@ On a live task's message, task commands such as those in
 \\{roost-search-mode-map}"
   (setq-local truncate-lines t
               revert-buffer-function (lambda (&rest _) (roost-search-again)))
+  ;; Its keys, as the dashboard names its own: TAB and n move otherwise
+  ;; there.  The menu's comes early, where a narrow window still shows it.
+  (setq header-line-format
+        (substitute-command-keys
+         " \\<roost-search-mode-map>\\[roost-search-open] open · \\[roost-dispatch] all commands · \\[roost-search-toggle] more of the message · \\[roost-search-next] next · \\[roost-search-previous] previous · \\[roost-search-again] search again"))
   (add-hook 'window-size-change-functions #'roost--search-resized nil t)
   (add-hook 'after-change-major-mode-hook #'roost--quiet-display 90 t)
   (roost--evil-state 'roost-search-mode roost-evil-state)
@@ -16145,7 +16296,7 @@ under a dozen columns, `roost--status-mark' stands for it."
          ;; since you last looked, if anything.
          (status (if idle
                      (and (roost--since-looked-shown-p task) (roost--since-looked-text task))
-                   (roost--display-status task)))
+                   (roost--quieted task (roost--display-status task))))
          ;; A status shows as its word where the name keeps a dozen columns,
          ;; and as its mark where it would not: the name tells tasks apart.
          ;; What changed since you looked shows only beside the whole name.
@@ -16934,7 +17085,10 @@ strip.  It expands to the width it had: the last you dragged it to, else
 sidebar and the mode line still say which tasks wait for you."
   (interactive)
   (unless roost-task-panel-mode
-    (user-error "The task panel is off; M-x roost-task-panel-mode turns it on"))
+    (user-error "%s" (if (where-is-internal #'roost-task-panel-mode roost-dashboard-mode-map t)
+                         (substitute-command-keys
+                          "The task panel is off; \\<roost-dashboard-mode-map>\\[roost-task-panel-mode] in the dashboard or sidebar turns it on")
+                       "The task panel is off; M-x roost-task-panel-mode turns it on")))
   ;; A width you just dragged it to is its width, though no sync saw it yet.
   (unless roost--panel-collapsed (roost--sync-all-frames))
   (setq roost--panel-collapsed (not roost--panel-collapsed))
@@ -17632,6 +17786,29 @@ the terminals of other tmux sessions included."
                           (equal (roost--field task 'socket) socket)))
                    (roost-tasks)))
        command))
+
+(defun roost--key-to-press (key &optional terminal command)
+  "KEY, a key of Roost's menu, as you would press it where you are.
+In a task's terminal, where every other key goes to its agent, and in
+Magit on a task's worktree, where the keys are Magit's, that is after
+\\`C-c ?', which opens the menu; elsewhere KEY alone, as the panel,
+dashboard and sidebar bind it, or with COMMAND, the key the panel binds
+to it, in case you moved it.  TERMINAL non-nil means you will be in a
+task's terminal by the time you read it.  For a message naming the key,
+worked out as the message shows, from the window you are in, or came
+to the minibuffer from."
+  (let ((window (if (window-minibuffer-p) (minibuffer-selected-window) (selected-window))))
+    (propertize (cond ((if terminal
+                           ;; Not where you are now, which you will leave.
+                           roost-watch-mode
+                         (with-current-buffer (window-buffer (or window (selected-window)))
+                           (or roost-magit-mode
+                               (and roost-watch-mode (roost--in-terminal t)))))
+                       (concat "C-c ? " key))
+                      (command
+                       (substitute-command-keys (format "\\<roost-task-info-mode-map>\\[%s]" command)))
+                      (t key))
+                'face 'roost-key)))
 
 (defvar-keymap roost-watch-mode-map
   :doc "Roost's keys while it watches.

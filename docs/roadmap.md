@@ -93,12 +93,13 @@ account, with no badge or verdict.
   "3 files changed" only beside a task's whole name, so at 30 columns a
   name over 13 characters says nothing. A dim mark at the row's end, as a
   status has in a narrow sidebar, would say there is something.
-- **A quiet word for a stalled task.** The task panel and dashboard say how
-  long since an agent's last event ("for 14m"); the sidebar doesn't. A dim
-  `quiet` there, for a working task far past its own usual gap between
-  events, would point at an agent that hangs or loops, without counting it
-  as waiting. Going by the task's own gaps rather than one fixed time
-  spares a task whose tests always take a while. An unexpected delay was
+- **A quiet word for a stalled task**, on branch `next/quiet-tasks`: a
+  dim `quiet` in place of `running`, for a working task past 15 minutes
+  and three times its own longest gap between events this session
+  (`roost-quiet-after`), points at an agent that hangs or loops, without
+  counting it as waiting. Going by the task's own gaps rather than one
+  fixed time spares a task whose tests always take a while. Still to try:
+  keeping the gaps across sessions, in the helper's timings. An unexpected delay was
   one of the four signs ParallelPilot's developers watched their agents
   for, and its dashboard marks one
   ([ParallelPilot](https://arxiv.org/html/2609.33113v1)); slow, hung or

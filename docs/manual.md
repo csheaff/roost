@@ -560,6 +560,7 @@ an error, which keeps its colour once you've seen it.
 | `ci failed` | Once you've seen its reply | A check of its pull request failed |
 | `comments` | Once you've seen its reply | A review thread on its pull request is unresolved, Copilot's too |
 | `running` | No | The agent works on a prompt |
+| `quiet` | No | The agent works but has sent no event, such as using a tool, for 15 minutes by its host's clock, and for three times the longest gap between its events Roost saw this session (`roost-quiet-after`): it may hang or loop. Claude Code and Codex only Dim, as `running` is |
 | `background` | No | Claude's background work, or Pi's queued messages, remain. Claude counts a teammate, a named agent it can send to, even once it idles, so a task reads this after every turn once its session has started one; `x` offers to stop it and finish with the task |
 | `stopped` | No | Stopped with `K`; `s` resumes its conversation |
 | `merged` | No | Its work is merged, on GitHub or GitLab or into its branch; `x` retires it |
@@ -824,8 +825,8 @@ record it, so the task's own pull request, `m`, retiring and
 `roost-task-merged-functions` stay the task branch's. Once it merged all of
 `feat`, the next step says so, and that `x` discards the task, which loses
 no commits; the task doesn't say `merged`, which means its own branch is.
-`x` then asks first: "Delete feat too? Its pull request #12 merged all of
-it", unless a task works on `feat` or merges into it, which its host won't
+`x` then asks first: "Its pull request #12 merged all of feat. Delete
+feat too?", unless a task works on `feat` or merges into it, which its host won't
 delete: then the next step says `x` keeps `feat`, and `x` doesn't ask.
 Answer `y`, and its host asks GitHub again and deletes `feat`, though Git,
 after a squash merge, would call it unmerged, but only while that pull
@@ -875,19 +876,20 @@ redraws the panel and `q` closes it:
 | `r` | `roost-review` | Magit in the worktree, showing what changed since you last looked |
 | `D` | `roost-diff` | Diff the task's own changes, including uncommitted ones; with no new file left out, that counts as looking at it |
 | `v` | `roost-mark-looked` | Record that you've looked at the task as it stands now, opening nothing, so what changed since you looked starts from here |
+| `'` | `roost-goto-note` | Go to one of the task's review notes, chosen in the minibuffer, in Magit |
 | `e` | `roost-send` | Paste a prompt into the agent and press Enter |
 | `i` | `roost-task-info` | The task's next step, prompt, your latest prompt, changes, checks, open review threads, the agent's latest reply and details |
 | `R` | `roost-rename` | Rename the task, in Roost, its tab or perspective, and its agent's tmux window; its branch and worktree keep the name it started with |
 | `B` | `roost-retarget` | Change the branch the task starts from and merges into, as after you rebased its branch onto another: `m`, `u` and its counts follow; no commit moves, and a pull request already open keeps its base |
 | `L` | `roost-leave-pull-request` | Leave the task's pull request to its agent, or take it back: left, Roost tells the agent itself when a check fails, a review thread waits or it conflicts, once for each ([below](#a-pull-request-left-to-its-agent)) |
 | `l` | `roost-switch-task` | Choose a task by name, waiting tasks first |
-| `/` | `roost-search` | Find messages in your tasks' conversations, retired tasks' too; `RET` opens a live task, `TAB` shows more of a message (its first 1,500 characters), `n` and `p` move between messages, and `g` searches again. Each host reads the conversations Claude Code, Codex and Pi keep there, and each message names its agent; OpenCode's are not searched, and a host with an OpenCode task says so |
+| `/` | `roost-search` | Find messages in your tasks' conversations, retired tasks' too; `RET` opens a live task, `TAB` shows more of a message (its first 1,500 characters), `n` and `p` move between messages, and `g` searches again, as its header line says. Each host reads the conversations Claude Code, Codex and Pi keep there, and each message names its agent; OpenCode's are not searched, and a host with an OpenCode task says so |
 | `b` | `roost-sidebar-mode` | Keep the task list at the left of the frame |
 | `I` | `roost-task-panel-mode` | Dock the open task's panel beside its terminal, or stop |
 | `u` | `roost-update` | Bring the task up to date: merge the branch it merges into, such as `main`, into it; for uncommitted changes or conflicts, offers to have its agent do it |
 | `P` | `roost-pr` | Draft a pull request for the task; if it has one, push new commits and open it (`C-u`: open only); after one closed, or merged with commits since, draft another |
 | `m` | `roost-merge-retire` | Merge committed work as one commit, then retire the task (a merge commit with `roost-merge-style` set to `merge`) |
-| `x` | `roost-retire` | Finish with a task: retire it when its work is merged or it has none, otherwise offer to discard it (`roost-discard`), first saying what would be lost; to lose commits or files you type `discard`. An agent with work left in the background is stopped first, once you say so; one in the middle of a turn is refused, and `K` stops it |
+| `x` | `roost-retire` | Finish with a task: retire it when its work is merged or it has none, otherwise offer to discard it (`roost-discard`), first saying what would be lost; to lose commits or files you type `discard`. An agent with work left in the background is stopped first, once you say so; one in the middle of a turn is refused, and `K` stops it; one asking you something is refused too, to answer in its terminal or stop. In a task's terminal or Magit, these messages name the key after `C-c ?`, as `C-c ? K` |
 | `X` | `roost-forget` | Drop the task from Roost, leaving its worktree and branch as they are |
 | `K` | `roost-stop` | Stop the agent's window, and what it left running; keep all work |
 | `s` | `roost-resume` | Restart a stopped, exited or crashed task in its recorded conversation; when other agents crashed on its host too, as after it restarted, ask whether to resume those as well. Refuses while the agent runs in the task's shell or another window of its tmux session, which Roost didn't start |
@@ -1188,6 +1190,12 @@ header line. A failed creation keeps the draft.
 - `roost-check-command` (nil): what `M-x roost-check` offers to run in a
   task's worktree; a project can set its own in `.dir-locals.el`
   ([What a merge rests on](#what-a-merge-rests-on)).
+- `roost-quiet-after` (900): seconds a working agent goes without an event
+  before its row says `quiet`, if that is also three times the longest gap
+  between its events Roost has seen; nil or 0 never says it. Time Roost
+  couldn't see, as while this machine slept or its host was out of reach,
+  counts in no gap. Claude Code and Codex only: Pi and OpenCode say only
+  when a turn starts and ends.
 - `roost-large-change` (`(:lines 400 :files 10 :directories 3)`): when a
   task's row gets its `±`. Leave one out to mark by the others, as
   `(:lines 400)`; nil marks none
