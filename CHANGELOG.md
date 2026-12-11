@@ -14,6 +14,11 @@ What each release changes, and what to do when upgrading. Newest first.
   OpenCode say only when a turn starts and ends. `roost-quiet-after`
   sets the 15 minutes, or nil or 0 to turn it off. Nothing to do when
   upgrading.
+- Search results (`/`) name their keys in a header line, as the
+  dashboard does: `RET`, `TAB`, `n`, `p`, `g` and `?`, two of which move
+  differently there than in the dashboard. The attempts you compare (`=`)
+  say that `?` on an attempt shows the rest you can do with it, such as
+  finishing the others. Nothing to do when upgrading.
 - `'`, Go to note, works in the dashboard, the sidebar and a task's
   panel, as every other task key of the menu does; it worked only in
   Magit. From one of those, the menu's Go to note goes to the notes of

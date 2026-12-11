@@ -15472,8 +15472,8 @@ Windows showing them keep their place."
                (substitute-command-keys
                 (concat "\\<roost-attempts-mode-map>\\[roost-attempts-visit] on a file compares it between two attempts in Ediff,"
                         " or opens it in the one that changed it.\n"
-                        "\\[roost-attempts-merge] merges an attempt and retires it; the others stay until you finish them."
-                        "  \\[roost-attempts-refresh] refreshes.")))
+                        "\\[roost-attempts-merge] merges an attempt and retires it; the others stay until you finish them.\n"
+                        "\\[roost-dispatch] on an attempt shows the rest you can do with it.  \\[roost-attempts-refresh] refreshes.")))
               "\n"))
     (goto-char (point-min))
     (forward-line (1- line))
@@ -15620,6 +15620,11 @@ On a live task's message, task commands such as those in
 \\{roost-search-mode-map}"
   (setq-local truncate-lines t
               revert-buffer-function (lambda (&rest _) (roost-search-again)))
+  ;; Its keys, as the dashboard names its own: TAB and n move otherwise
+  ;; there.  The menu's comes early, where a narrow window still shows it.
+  (setq header-line-format
+        (substitute-command-keys
+         " \\<roost-search-mode-map>\\[roost-search-open] open · \\[roost-dispatch] all commands · \\[roost-search-toggle] more of the message · \\[roost-search-next] next · \\[roost-search-previous] previous · \\[roost-search-again] search again"))
   (add-hook 'window-size-change-functions #'roost--search-resized nil t)
   (add-hook 'after-change-major-mode-hook #'roost--quiet-display 90 t)
   (roost--evil-state 'roost-search-mode roost-evil-state)
