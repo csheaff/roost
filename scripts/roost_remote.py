@@ -58,7 +58,7 @@ ENDED = ("stopped", "exited", "failed", "crashed")
 TRANSIENT = ("live", "diff", "dirty", "files", "size", "ahead", "behind", "update", "worktreeMissing",
              "prStatus", "unpushed", "lastMessage", "gitStamp", "agentWork", "merging", "landed", "conflicts",
              "sinceLooked", "teardownFailure", "teardownOutput", "worktreePr", "worktreeHead", "branchTip",
-             "leftBehind", "note", "kept", "worktreeCutShort", "sessionOthers")
+             "leftBehind", "note", "kept", "worktreeCutShort", "sessionOthers", "uncommittedDigest")
 LAST_MESSAGE_TAIL = 256 * 1024
 LAST_MESSAGE_LIMIT = 2000
 INTERRUPT_TAIL = 64 * 1024
@@ -4789,6 +4789,80 @@ def untracked_files(worktree):
     return kept, large
 
 
+# What `uncommitted_digest` reads of one worktree, in all and of one
+# file: past either, a file counts by its size and modification time.
+DIGEST_READ_LIMIT = 8 * 1024 * 1024
+DIGEST_FILE_LIMIT = LOOK_FILE_LIMIT
+
+
+def uncommitted_digest(worktree, porcelain):
+    """A digest of what WORKTREE holds that is not yet committed, by
+    content: each file STATUS --porcelain -z output PORCELAIN names as
+    changed, staged or not, and each file Git neither tracks nor ignores.
+    Equal while what is there is, so an edit that keeps a file's line
+    counts changes it, and staging alone doesn't; None when nothing is
+    uncommitted. A link counts by where it points, which is never read,
+    and anything but a file by its kind. Files larger than
+    DIGEST_FILE_LIMIT, or once DIGEST_READ_LIMIT is read, count by size
+    and modification time instead."""
+    if not porcelain:
+        return None
+    paths = set()
+    fields = iter(porcelain.split("\0"))
+    for entry in fields:
+        if not entry:
+            break
+        if entry[:2] != "??":
+            paths.add(entry[3:])
+        if "R" in entry[:2] or "C" in entry[:2]:
+            # Where it moved or was copied from, gone or not.
+            paths.add(next(fields, ""))
+    # Every file, where status names only an untracked directory.
+    paths.update(read_git(worktree, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0"))
+    paths.discard("")
+    digest = hashlib.sha256()
+    budget = DIGEST_READ_LIMIT
+    for path in sorted(paths):
+        said, budget = content_of(Path(worktree) / path, budget)
+        digest.update(os.fsencode(path) + b"\0" + said.encode("utf-8", "surrogateescape") + b"\0")
+    return digest.hexdigest()
+
+
+def content_of(path, budget):
+    """PATH's content, for `uncommitted_digest`, in a line, with what is left
+    of BUDGET, the bytes it may still read. What PATH names is never
+    followed, and a file that changes kind as it is opened, as to a pipe
+    that would never end, isn't read."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return "gone", budget
+    executable = "x" if info.st_mode & 0o111 else "-"
+    if stat.S_ISLNK(info.st_mode):
+        try:
+            return "link " + os.readlink(path), budget
+        except OSError:
+            return "gone", budget
+    if not stat.S_ISREG(info.st_mode):
+        # A repository inside this one, or a submodule, by its kind alone.
+        return "kind %o" % stat.S_IFMT(info.st_mode), budget
+    by_time = "size %s %d %d" % (executable, info.st_size, info.st_mtime_ns)
+    if info.st_size > min(DIGEST_FILE_LIMIT, budget):
+        return by_time, budget
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return by_time, budget
+    with os.fdopen(descriptor, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return "gone", budget
+        # Its agent may be writing it.
+        data = file.read(min(DIGEST_FILE_LIMIT, budget) + 1)
+    if len(data) > min(DIGEST_FILE_LIMIT, budget):
+        return by_time, budget
+    return "file %s %s" % (executable, hashlib.sha256(data).hexdigest()), budget - len(data)
+
+
 @contextlib.contextmanager
 def scratch_index(worktree, untracked, intent):
     """The environment for Git to stage in a copy of WORKTREE's index, so
@@ -4962,7 +5036,7 @@ def add_git_stats(tasks):
         if not there:
             # Nothing there to measure: left out, Emacs keeps the last of it.
             task.update(dirty=False, merging=None, conflicts=None, worktreeHead=None, sinceLooked=None,
-                        diff="", files=[], size=None)
+                        diff="", files=[], size=None, uncommittedDigest=None)
             continue
         # Where that branch is, for Emacs to tell whether its pull request,
         # as GitHub was last asked, has every commit there.
@@ -4981,6 +5055,8 @@ def add_git_stats(tasks):
         dirty = read_git(worktree, "status", "--porcelain", "-z", "--untracked-files=normal")
         task["diff"] = stats.stdout.strip()
         task["dirty"] = bool(dirty.stdout)
+        # For a check run in it to tell whether it changed since, by content.
+        task["uncommittedDigest"] = uncommitted_digest(worktree, dirty.stdout)
         task["files"], task["size"] = changed_files(worktree, base, status_paths(dirty.stdout))
         # A merge under way, as when an update conflicted, with its files in
         # conflict; null otherwise, so Emacs forgets one that has finished.

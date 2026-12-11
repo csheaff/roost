@@ -3657,6 +3657,84 @@ class Lifecycle(unittest.TestCase):
         store.save(dict(store.read(task["id"]), files=files))
         self.assertNotIn("files", store.read(task["id"]))
 
+    def test_a_full_listing_digests_the_work_not_yet_committed_by_content(self):
+        task = self.create()
+        wt = Path(task["worktree"])
+
+        def digest():
+            return self.request("list", full=True)["result"][0]["uncommittedDigest"]
+
+        self.assertIsNone(digest())
+        (wt / "hello").write_text("one\n")
+        first = digest()
+        self.assertIsNotNone(first)
+        self.assertEqual(digest(), first)
+        # An edit that keeps its line counts, and so its size, is news.
+        (wt / "hello").write_text("two\n")
+        second = digest()
+        self.assertNotEqual(second, first)
+        # Staging it alone isn't.
+        self.git("add", "hello", cwd=wt)
+        self.assertEqual(digest(), second)
+        # Nor is putting a file back as it was.
+        (wt / "hello").write_text("one\n")
+        self.assertEqual(digest(), first)
+        # A file in a directory Git doesn't track yet counts by content.
+        (wt / "new").mkdir()
+        (wt / "new" / "a").write_text("x\n")
+        third = digest()
+        self.assertNotEqual(third, first)
+        (wt / "new" / "a").write_text("y\n")
+        self.assertNotEqual(digest(), third)
+        # A file it ignores doesn't.
+        (wt / ".gitignore").write_text("build/\n")
+        fourth = digest()
+        (wt / "build").mkdir()
+        (wt / "build" / "out").write_text("anything\n")
+        self.assertEqual(digest(), fourth)
+        # A link counts by where it points, which isn't read, and a pipe
+        # by its kind: neither keeps the listing waiting.
+        os.symlink("/dev/zero", wt / "zeros")
+        os.mkfifo(wt / "pipe")
+        fifth = digest()
+        self.assertNotEqual(fifth, fourth)
+        os.remove(wt / "zeros")
+        os.symlink("/dev/null", wt / "zeros")
+        self.assertNotEqual(digest(), fifth)
+        # Committed, nothing is left to digest: the commit says the rest.
+        os.remove(wt / "pipe")
+        self.git("add", "-A", cwd=wt)
+        self.git("commit", "-q", "-m", "All of it", cwd=wt)
+        self.assertIsNone(digest())
+        # Like the other statistics, it is never saved in the record.
+        store = roost.Store(str(self.state))
+        store.save(dict(store.read(task["id"]), uncommittedDigest="x"))
+        self.assertNotIn("uncommittedDigest", store.read(task["id"]))
+
+    def test_a_large_file_is_digested_by_its_size_and_time(self):
+        task = self.create()
+        wt = Path(task["worktree"])
+        porcelain = lambda: roost.read_git(wt, "status", "--porcelain", "-z", "--untracked-files=normal").stdout
+        (wt / "large").write_text("12345\n")
+        (wt / "small").write_text("1\n")
+        with patch.object(roost, "DIGEST_FILE_LIMIT", 4):
+            before = roost.uncommitted_digest(wt, porcelain())
+            # The same size and time: not read, so not news.
+            times = os.stat(wt / "large")
+            (wt / "large").write_text("54321\n")
+            os.utime(wt / "large", ns=(times.st_atime_ns, times.st_mtime_ns))
+            self.assertEqual(roost.uncommitted_digest(wt, porcelain()), before)
+            os.utime(wt / "large", ns=(times.st_atime_ns, times.st_mtime_ns + 10 ** 9))
+            self.assertNotEqual(roost.uncommitted_digest(wt, porcelain()), before)
+        # Past what one worktree may read in all, the same.
+        with patch.object(roost, "DIGEST_READ_LIMIT", 3):
+            before = roost.uncommitted_digest(wt, porcelain())
+            times = os.stat(wt / "small")
+            (wt / "small").write_text("2\n")
+            os.utime(wt / "small", ns=(times.st_atime_ns, times.st_mtime_ns))
+            # "large" comes first, and is too large for what is left.
+            self.assertNotEqual(roost.uncommitted_digest(wt, porcelain()), before)
+
     def test_a_full_listing_measures_the_size_and_spread_of_the_changes(self):
         (self.repo / "old").mkdir()
         (self.repo / "old" / "kept").write_text("kept\n")

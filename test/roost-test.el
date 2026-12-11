@@ -556,6 +556,35 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                                    (gethash (roost--key task) roost--checks)))))
        (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
+;; An edit that keeps a file's line counts, made with the agent idle.
+(ert-deftest roost-a-check-is-changed-by-content-of-the-same-size ()
+  (roost-test--isolated
+   (let* ((sized '((updatedAt . "2026-10-03T19:00:00+00:00") (dirty . t) (diff . "1 file changed, 1 insertion(+)")
+                   (files ((path . "hello") (added . 1) (deleted . 0) (uncommitted . t)))))
+          (task (roost--cache-task nil (append '((uncommittedDigest . "one")) sized (roost-test--task))))
+          (changed (lambda ()
+                     (roost--check-changed-since-p (gethash (roost--key task) roost--tasks)
+                                                   (gethash (roost--key task) roost--checks))))
+          (started nil) buffer)
+     (unwind-protect
+         (cl-letf (((symbol-function 'read-shell-command) (lambda (&rest _) "make test")))
+           (roost-test--checking started
+             (setq buffer (roost-check task))
+             (roost--check-finished buffer "finished\n")
+             (should-not (funcall changed))
+             ;; A quiet poll, which measures no Git, keeps what the last
+             ;; full one measured.
+             (roost--cache-task nil (append sized (roost-test--task)))
+             (should (equal (roost--field (gethash (roost--key task) roost--tasks) 'uncommittedDigest) "one"))
+             (should-not (funcall changed))
+             ;; The same size, other content.
+             (roost--cache-task nil (append '((uncommittedDigest . "two")) sized (roost-test--task)))
+             (should (funcall changed))
+             (with-temp-buffer
+               (roost--insert-local-check (gethash (roost--key task) roost--tasks))
+               (should (string-match-p "The task changed since it ran" (buffer-string))))))
+       (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 (ert-deftest roost-a-check-shows-in-the-panel-without-other-checks ()
   ;; No changed files, no pull request, or merged: the panel has no
   ;; results of its own to show, but says how a check you ran went.

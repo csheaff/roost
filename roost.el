@@ -1493,7 +1493,7 @@ TASK."
 
 (defconst roost--measured-fields
   '(diff dirty files size ahead behind update worktreeMissing worktreeBranch worktreeHead worktreePr prStatus
-    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip sessionOthers)
+    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip sessionOthers uncommittedDigest)
   "A task's fields its host measures for each reply, such as Git statistics.
 They are as new as the reply, whatever its `updatedAt': its pull
 request too, which the host records as it finds one on GitHub.")
@@ -1673,7 +1673,7 @@ A reply to create read before then can come after.")
     ;; in its tmux session, which a listing alone says.
     (dolist (field '(diff dirty files size ahead behind worktreeMissing worktreeBranch worktreeHead worktreePr
                             prStatus unpushed lastMessage gitStamp agentWork merging landed conflicts sinceLooked
-                            branchTip worktreeCutShort sessionOthers))
+                            branchTip worktreeCutShort sessionOthers uncommittedDigest))
       (unless (or (assoc field task)
                   (and (eq field 'prStatus)
                        (not (equal (roost--field task 'pr) (roost--field old 'pr)))))
@@ -9348,9 +9348,12 @@ Roost merges nothing on it, and `m' doesn't wait for it."
 (defun roost--check-state (task)
   "TASK's worktree as its host last measured it, for a check to compare.
 Its own commits and changes alone: not its integration branch or a
-remote's, which move as others merge or fetch."
+remote's, which move as others merge or fetch.  Its changes not yet
+committed by content, as `uncommittedDigest' has them, so an edit that
+keeps their size counts too; by size alone from a helper too old to
+measure that, which leaves the field out."
   (mapcar (lambda (field) (roost--field task field))
-          '(branchTip worktreeBranch worktreeHead dirty diff files)))
+          '(branchTip worktreeBranch worktreeHead dirty diff files uncommittedDigest)))
 
 (defun roost--check-started (key task command buffer)
   "Record that COMMAND started in BUFFER to check TASK, whose key is KEY."
