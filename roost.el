@@ -3944,13 +3944,16 @@ draft of an agent's offer, which leaves you where you are."
   ;; By the name it has: asked again, its host answers with the task it made.
   (if (roost--conversation-p task)
       (message "Roost started %s on %s" (or (roost--field task 'name) name) (roost--host-label host))
-    (message "Roost created %s on %s from %s%s; it merges into %s"
+    (message "Roost created %s on %s from %s%s%s"
              (or (roost--field task 'name) name) (roost--host-label host)
              (roost--field task 'baseRef)
              (if-let* ((forked (roost--field task 'forkedFrom)))
                  (format ", going on with %s's conversation" (alist-get 'name forked))
                "")
-             (roost--field task 'integrationBranch))))
+             (cond ((roost--integration-branch task)
+                    (format "; it merges into %s" (roost--integration-branch task)))
+                   ((roost--no-branch-p task) "; it has no branch to merge into")
+                   (t "")))))
 
 (defun roost--conversation-p (task)
   "Whether TASK is a conversation, in no project of yours."
@@ -3960,6 +3963,27 @@ draft of an agent's offer, which leaves you where you are."
   "Refuse to act on TASK if it is a conversation, saying it WHY."
   (when (roost--conversation-p task)
     (user-error "%s is a conversation, which %s; x ends it" (roost--field task 'name) why)))
+
+(defun roost--integration-branch (task)
+  "The branch TASK merges into, or nil when it has none or it isn't known."
+  (let ((branch (roost--field task 'integrationBranch)))
+    (and (stringp branch) (not (string-empty-p branch)) branch)))
+
+(defun roost--no-branch-p (task)
+  "Whether TASK has no branch to merge into.
+As when it started with its project's primary checkout on a detached
+HEAD: its host records the branch as empty, and refuses to merge it,
+bring it up to date or open a pull request for it until `roost-retarget'
+gives it one.  A task with no such field, as many tests' and an older
+helper's records, is one whose branch isn't known, not one without."
+  (equal (roost--field task 'integrationBranch) ""))
+
+(defun roost--refuse-no-branch (task)
+  "Refuse to act on TASK if it has no branch to merge into.
+Name the key that gives it one."
+  (when (roost--no-branch-p task)
+    (user-error "%s has no branch to merge into, as it started from a detached HEAD; %s picks one"
+                (roost--field task 'name) (roost--key-to-press "B" nil 'roost-retarget))))
 
 (defun roost--conversation-name ()
   "A name for a new conversation: when it starts, and a number if taken."
@@ -6740,7 +6764,7 @@ See `roost-magit-status-sections'."
   "Insert the line naming TASK in Magit's status of its worktree.
 Like the rest of the status, it holds until Magit refreshes, so it leaves
 out the agent's status, which changes while you read."
-  (let ((integration (roost--field task 'integrationBranch)))
+  (let ((integration (roost--integration-branch task)))
     (insert (format "%-10s" "Task: ")
             (propertize (roost--field task 'name) 'font-lock-face 'bold)
             (if integration
@@ -8224,6 +8248,7 @@ conflicts, or changes not yet committed, offer to have the task's
 agent do it."
   (interactive)
   (setq task (roost--choose task))
+  (roost--refuse-no-branch task)
   (let* ((key (roost--key task))
          (listed (gethash key roost--tasks)))
     (roost--act
@@ -8466,6 +8491,7 @@ no more of them: draft another, unless SKIP-PUSH says only to open it."
                (message "Roost: pushed %d commit%s to %s%s"
                         pushed (if (= pushed 1) "" "s") number since)))
            (browse-url url))))
+    (roost--refuse-no-branch task)
     (roost--pr-draft task)))
 
 (defun roost--pr-spent-p (task)
@@ -9100,7 +9126,7 @@ new tasks."
   "What TASK's work conflicts with, on one line, or nil."
   (let ((conflicts (roost--conflicts task)))
     (cond ((consp conflicts)
-           (format "Conflicts with %s in %s" (or (roost--field task 'integrationBranch) "its branch")
+           (format "Conflicts with %s in %s" (or (roost--integration-branch task) "its branch")
                    (roost--file-list conflicts)))
           (conflicts
            (format "%s conflicts with the branch it merges into" (roost--pr-name task))))))
@@ -9176,7 +9202,7 @@ one's `roost--unmerged-files'."
 KEY is a function that formats a key, as in `roost--next-step'."
   (if (memq (roost--pr-state (roost--pr-view task)) '(open draft))
       (roost--pr-next-step task key)
-    (let ((integration (or (roost--field task 'integrationBranch) "its branch")))
+    (let ((integration (or (roost--integration-branch task) "its branch")))
       (format "Conflicts with %s in %s: %s merges %s into it, to resolve them there"
               integration (roost--file-list (roost--conflicts task))
               (funcall key "u") integration))))
@@ -9797,11 +9823,16 @@ in its tmux session stays, unless you say to close it too."
                                        (if (equal branch "HEAD") "" (format ", keeping %s" branch)))
                              (substitute-command-keys
                               (format "%s has work not merged into %s (%s).  Discard it? "
-                                      name (or (roost--field task 'integrationBranch) "its branch")
-                                      ;; m merges only committed work.
-                                      (if (roost--field task 'dirty)
-                                          "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit"
-                                        "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it")))))
+                                      name (cond ((roost--integration-branch task))
+                                                 ((roost--no-branch-p task) "any branch")
+                                                 (t "its branch"))
+                                      ;; m merges only committed work, and
+                                      ;; only into a branch.
+                                      (cond ((roost--field task 'dirty)
+                                             "\\<roost-task-info-mode-map>\\[roost-review] commits it in Magit")
+                                            ((roost--no-branch-p task)
+                                             "\\<roost-task-info-mode-map>\\[roost-retarget] picks a branch to merge it into")
+                                            (t "\\<roost-task-info-mode-map>\\[roost-merge-retire] merges it"))))))
                       ;; Keeping it, whatever you said before.
                       (let ((roost--close-others-answer close))
                         (roost-discard task nil (and branch (not (equal branch "HEAD")))))))))
@@ -9868,6 +9899,7 @@ it too."
   (interactive)
   (setq task (roost--choose task))
   (roost--refuse-conversation task "has no project to merge into")
+  (roost--refuse-no-branch task)
   ;; Its offers, read once: the question names them, and its host is told
   ;; which, as its agent may offer another while you read.
   (let ((named (roost--offers task)))
@@ -9888,7 +9920,7 @@ it too."
                                     "Squash committed work from %s into one commit on %s and retire it? "
                                   "Merge committed work from %s into %s and retire it? ")
                                 (roost--field task 'name)
-                                (or (roost--field task 'integrationBranch) "its branch"))))
+                                (or (roost--integration-branch task) "its branch"))))
       (roost--act task "merge" (append (when (eq roost-merge-style 'squash) '((style . "squash")))
                                        ;; Where the branch was as you were asked: an
                                        ;; agent can commit before you answer.
@@ -9910,7 +9942,7 @@ it too."
                                        "Merged %s into %s, and removed its worktree and branch")
                                      "%s")
                              (roost--field task 'name)
-                             (or (roost--field task 'integrationBranch) "its branch")
+                             (or (roost--integration-branch task) "its branch")
                              ;; The other attempts at its prompt stay until you finish them.
                              (if-let* ((others (roost--attempts task)))
                                  (format "; %s %s"
@@ -12025,16 +12057,21 @@ Unknown Git statistics count as making sense."
         (mid-turn (member (roost--field task 'status) '("starting" "running" "permission"))))
     (pcase command
       ('roost-shell (and worktree (not (member (roost--field task 'status) '("stopped" "crashed")))))
-      ((or 'roost-files 'roost-review 'roost-diff 'roost-mark-looked 'roost-update) worktree)
+      ((or 'roost-files 'roost-review 'roost-diff 'roost-mark-looked) worktree)
+      ;; With no branch to merge into, its host has none to bring it up to date from.
+      ('roost-update (and worktree (not (roost--no-branch-p task))))
       ((or 'roost-send 'roost-stop) (roost--agent-running-p task))
       ('roost-resume (and (not (roost--field task 'worktreeMissing)) (not (roost--worktree-cut-short-p task))
                           (not (roost--agent-running-p task))))
       ;; A conversation's branch is Roost's own, with nothing to propose or merge.
+      ;; With no branch to merge into, it can't have another pull request.
       ('roost-pr (and worktree (not (roost--conversation-p task))
-                      (or (roost--field task 'pr) (not (eql ahead 0)))))
+                      (if (roost--no-branch-p task)
+                          (and (roost--field task 'pr) (not (roost--pr-spent-p task)))
+                        (or (roost--field task 'pr) (not (eql ahead 0))))))
       ;; Merged, the task's branch may be, but not work on another branch
       ;; there, which `m' merges once the task's has it.
-      ('roost-merge-retire (and (not (roost--conversation-p task))
+      ('roost-merge-retire (and (not (roost--conversation-p task)) (not (roost--no-branch-p task))
                                 (or (not merged) (roost--other-branch task)) (not (eql ahead 0)) (not active)
                                 (not (roost--agent-work-left task))))
       ;; Retires the task, or discards work merged nowhere.
@@ -12101,7 +12138,7 @@ where RET would pick the agent's default answer, so no key is named."
      ((equal (roost--status-name task) "interrupted")
       (concat "You stopped its last turn; tell it what to do instead: " (funcall key "e")))
      ((roost--field task 'merging)
-      (concat "Finish merging " (or (roost--field task 'integrationBranch) "its branch")
+      (concat "Finish merging " (or (roost--integration-branch task) "its branch")
               " into it in Magit: " (funcall key "r")))
      ((roost--field task 'dirty)
       (concat "Review and commit its changes in Magit: " (funcall key "r")))
@@ -12118,6 +12155,10 @@ where RET would pick the agent's default answer, so no key is named."
      ;; As for one you haven't looked at since its agent finished.
      ((roost--landed task) (funcall retire))
      ((consp (roost--conflicts task)) (roost--conflict-next-step task key))
+     ((and (roost--no-branch-p task) (not (eql (roost--field task 'ahead) 0))
+           (not (memq state '(open draft))))
+      (concat "It started from a detached HEAD, so has no branch to merge into: "
+              (funcall key "B") " picks one"))
      (merged (concat "Its pull request is merged, but not its commits since: " (funcall key "m") " merges them, or "
                      (funcall key "P") " opens a pull request"))
      ((memq state '(open draft)) (roost--pr-next-step task key))

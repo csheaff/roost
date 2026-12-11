@@ -5113,6 +5113,12 @@ def add_git_stats(tasks):
             ahead = read_git(worktree, "rev-list", "--count", "--no-merges", compared + "..HEAD", "--")
             if behind.returncode == 0 and ahead.returncode == 0:
                 task["behind"], task["ahead"] = int(behind.stdout), int(ahead.stdout)
+        else:
+            # With no branch to merge into, as from a detached HEAD, its own
+            # commits since it started: retiring refuses to lose them.
+            ahead = read_git(worktree, "rev-list", "--count", "--no-merges", base + "..HEAD", "--")
+            if ahead.returncode == 0:
+                task["ahead"] = int(ahead.stdout)
         # GitHub says whether an open pull request conflicts, and work
         # merged already has nothing left to conflict. With the worktree
         # on another branch, `m` refuses, so there is nothing to tell.

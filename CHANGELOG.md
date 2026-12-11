@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A task started while its project's primary checkout was on a detached
+  HEAD has no branch to merge into. Its next step says so and that `B`
+  picks one; `m`, `u` and `P` say the same rather than ask and then be
+  refused by its host; and `x` asks to discard work "not merged into any
+  branch", naming `B`. Its questions, messages and the line in Magit's
+  status had a blank where the branch goes. Nothing to do when upgrading.
 - The Roost menu in the menu bar offers every command of the `?` menu's
   Roost group, over the dashboard, the sidebar and a task's panel: New
   conversation, Search conversations, Workload and Setup check are new
