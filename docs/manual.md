@@ -592,6 +592,36 @@ review find that reviewers catch less, and take longer, as changes grow and
 spread; they support marking large changes more than these exact numbers,
 which you can change with `roost-large-change`.
 
+A task that changes a path you named in `roost-risky-paths` gets a `⚑`
+after its name, in the colour of a status to read, and the task panel
+names the paths under its changed files. Name the paths whose changes you
+want to read closely, as CI workflows, authentication or releases, with
+patterns as in `.gitignore`:
+
+```elisp
+((nil . ((roost-risky-paths . (".github/workflows/" "auth/" "*.lock")))))
+```
+
+in a project's `.dir-locals.el`, or for every project in your own
+configuration. A pattern with no slash but a last one matches a name
+anywhere; one with a slash matches from the top of the repository; a last
+slash matches only a directory. `*`, `**`, `?`, sets such as `[0-9]` or
+`[!0-9]` and a backslash work as in `.gitignore`, and case counts. A
+pattern starting with `!` leaves out what it matches of the paths the
+patterns before it name, as `("auth/" "!*.md")`; one starting with `#` is
+left out, as are spaces at the end of one.
+
+Emacs reads a project's value without asking, once a session; where it
+sets none, your own applies, as it is now. A project on another host is
+read when you start a task there, and only with `enable-remote-dir-locals`
+on, since a row is drawn without waiting on the host; until then, your own
+value applies to its tasks. A moved file is marked when either of its
+paths matches. Roost matches the files a host lists for a task, the first
+50, those not yet committed first, so in a task that changes more a risky
+path past them is not marked; with `roost-large-change` as it comes, such a
+task is marked `±`. Like `±`, the mark is not a verdict: the task doesn't
+count as waiting for it, and nothing is approved or merged for it.
+
 ### What a merge rests on
 
 Under the files, the task panel lists
@@ -827,13 +857,14 @@ redraws the panel and `q` closes it:
 | `r` | `roost-review` | Magit in the worktree, showing what changed since you last looked |
 | `D` | `roost-diff` | Diff the task's own changes, including uncommitted ones; with no new file left out, that counts as looking at it |
 | `v` | `roost-mark-looked` | Record that you've looked at the task as it stands now, opening nothing, so what changed since you looked starts from here |
+| `'` | `roost-goto-note` | Go to one of the task's review notes, chosen in the minibuffer, in Magit |
 | `e` | `roost-send` | Paste a prompt into the agent and press Enter |
 | `i` | `roost-task-info` | The task's next step, prompt, your latest prompt, changes, checks, open review threads, the agent's latest reply and details |
 | `R` | `roost-rename` | Rename the task, in Roost, its tab or perspective, and its agent's tmux window; its branch and worktree keep the name it started with |
 | `B` | `roost-retarget` | Change the branch the task starts from and merges into, as after you rebased its branch onto another: `m`, `u` and its counts follow; no commit moves, and a pull request already open keeps its base |
 | `L` | `roost-leave-pull-request` | Leave the task's pull request to its agent, or take it back: left, Roost tells the agent itself when a check fails, a review thread waits or it conflicts, once for each ([below](#a-pull-request-left-to-its-agent)) |
 | `l` | `roost-switch-task` | Choose a task by name, waiting tasks first |
-| `/` | `roost-search` | Find messages in your tasks' conversations, retired tasks' too; `RET` opens a live task, `TAB` shows more of a message (its first 1,500 characters), `n` and `p` move between messages, and `g` searches again. Each host reads the conversations Claude Code, Codex and Pi keep there, and each message names its agent; OpenCode's are not searched, and a host with an OpenCode task says so |
+| `/` | `roost-search` | Find messages in your tasks' conversations, retired tasks' too; `RET` opens a live task, `TAB` shows more of a message (its first 1,500 characters), `n` and `p` move between messages, and `g` searches again, as its header line says. Each host reads the conversations Claude Code, Codex and Pi keep there, and each message names its agent; OpenCode's are not searched, and a host with an OpenCode task says so |
 | `b` | `roost-sidebar-mode` | Keep the task list at the left of the frame |
 | `I` | `roost-task-panel-mode` | Dock the open task's panel beside its terminal, or stop |
 | `u` | `roost-update` | Bring the task up to date: merge the branch it merges into, such as `main`, into it; for uncommitted changes or conflicts, offers to have its agent do it |
@@ -1141,6 +1172,9 @@ header line. A failed creation keeps the draft.
   task's row gets its `±`. Leave one out to mark by the others, as
   `(:lines 400)`; nil marks none
   ([How large a change is](#how-large-a-change-is)).
+- `roost-risky-paths` (nil): patterns, as in `.gitignore`, of paths whose
+  changes mark a task's row `⚑`; a project can set its own in
+  `.dir-locals.el` ([How large a change is](#how-large-a-change-is)).
 - `roost-notes-file`: review notes not yet sent, kept across sessions.
   Faces `roost-note` and `roost-note-button` color the notes and the `+`.
   Two Emacs on one machine can share this file, `roost-hosts-file` and
