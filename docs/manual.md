@@ -657,9 +657,11 @@ worktree has commits or changes it didn't have, as its host last
 measured them, or its agent had an event. It compares changes not yet
 committed by their content, so it sees an edit that keeps a file's line
 counts; files over a megabyte, or past eight megabytes read in one
-worktree, by their size and time instead. With the
-agent idle, an edit shows once Roost measures the task again, as `g` in
-its panel has it do. `g` in the compilation buffer
+worktree, by their size and time instead. A check that rewrites a file
+Git neither tracks nor ignores, such as a test log, changes the task each
+time it runs: list such files in `.gitignore`. With the agent idle, an
+edit shows once Roost measures the task again, as `g` in its panel has
+it do. `g` in the compilation buffer
 runs the check again, and the panel follows it; killing the buffer as it
 runs says the check stopped. It is the check of someone other than the
 agent, run where you can see it. Roost merges nothing on it, and `m`

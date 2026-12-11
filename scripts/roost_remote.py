@@ -4596,12 +4596,14 @@ def status_paths(porcelain):
     return paths
 
 
-def changed_files(worktree, base, uncommitted=frozenset(), limit=50):
+def changed_files(worktree, base, uncommitted=frozenset(), limit=50, untracked=None):
     """The task's changed files since BASE, committed or not, at most
     LIMIT of them, and the size of all of them: see `change_size`. Line
     counts are absent for binary files, and untracked files are marked
     so, as are files among UNCOMMITTED, those with changes not yet
-    committed; both come first. A moved file says where from."""
+    committed; both come first. A moved file says where from. UNTRACKED,
+    if given, are the files Git neither tracks nor ignores, as
+    `untracked_paths` has them."""
     files = []
     # Where files were moved from: a move changes the directory it leaves.
     moved = []
@@ -4625,12 +4627,20 @@ def changed_files(worktree, base, uncommitted=frozenset(), limit=50):
         if path in uncommitted:
             file["uncommitted"] = True
         files.append(file)
-    untracked = read_git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
-    files += [dict(path=path, untracked=True) for path in untracked.stdout.split("\0") if path]
+    if untracked is None:
+        untracked = untracked_paths(worktree)
+    files += [dict(path=path, untracked=True) for path in untracked]
     size = change_size(worktree, files, moved)
     # The panel lists them first, so a long list keeps them.
     files.sort(key=lambda file: not (file.get("uncommitted") or file.get("untracked")))
     return files[:limit], size
+
+
+def untracked_paths(worktree):
+    """The files in WORKTREE Git neither tracks nor ignores, each by name,
+    and a repository inside it as its directory."""
+    untracked = read_git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
+    return [path for path in untracked.stdout.split("\0") if path]
 
 
 def change_size(worktree, files, moved=()):
@@ -4795,35 +4805,38 @@ DIGEST_READ_LIMIT = 8 * 1024 * 1024
 DIGEST_FILE_LIMIT = LOOK_FILE_LIMIT
 
 
-def uncommitted_digest(worktree, porcelain):
+def uncommitted_digest(worktree, porcelain, untracked):
     """A digest of what WORKTREE holds that is not yet committed, by
     content: each file STATUS --porcelain -z output PORCELAIN names as
-    changed, staged or not, and each file Git neither tracks nor ignores.
-    Equal while what is there is, so an edit that keeps a file's line
-    counts changes it, and staging alone doesn't; None when nothing is
-    uncommitted. A link counts by where it points, which is never read,
-    and anything but a file by its kind. Files larger than
-    DIGEST_FILE_LIMIT, or once DIGEST_READ_LIMIT is read, count by size
-    and modification time instead."""
+    changed, staged or not, and UNTRACKED, those Git neither tracks nor
+    ignores, as `untracked_paths` has them. Equal while what is there is,
+    so an edit that keeps a file's line counts changes it, and staging
+    alone doesn't; None when nothing is uncommitted. A link counts by
+    where it points, which is never read, a submodule by the commit
+    checked out in it, and anything else but a file by its kind. Files
+    larger than DIGEST_FILE_LIMIT, or once DIGEST_READ_LIMIT is read,
+    count by size and modification time instead."""
     if not porcelain:
         return None
-    paths = set()
+    tracked = set()
     fields = iter(porcelain.split("\0"))
     for entry in fields:
         if not entry:
             break
         if entry[:2] != "??":
-            paths.add(entry[3:])
+            tracked.add(entry[3:])
         if "R" in entry[:2] or "C" in entry[:2]:
             # Where it moved or was copied from, gone or not.
-            paths.add(next(fields, ""))
-    # Every file, where status names only an untracked directory.
-    paths.update(read_git(worktree, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0"))
-    paths.discard("")
+            tracked.add(next(fields, ""))
+    tracked.discard("")
     digest = hashlib.sha256()
     budget = DIGEST_READ_LIMIT
-    for path in sorted(paths):
+    # Every file, where status names only an untracked directory.
+    for path in sorted(tracked.union(untracked)):
         said, budget = content_of(Path(worktree) / path, budget)
+        if path in tracked and said.startswith("kind %o " % stat.S_IFDIR):
+            # A submodule moved to another commit keeps its size.
+            said += " " + read_git(Path(worktree) / path, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
         digest.update(os.fsencode(path) + b"\0" + said.encode("utf-8", "surrogateescape") + b"\0")
     return digest.hexdigest()
 
@@ -4844,20 +4857,22 @@ def content_of(path, budget):
         except OSError:
             return "gone", budget
     if not stat.S_ISREG(info.st_mode):
-        # A repository inside this one, or a submodule, by its kind alone.
-        return "kind %o" % stat.S_IFMT(info.st_mode), budget
+        # A repository inside this one, or a submodule, by its kind.
+        return "kind %o " % stat.S_IFMT(info.st_mode), budget
     by_time = "size %s %d %d" % (executable, info.st_size, info.st_mtime_ns)
     if info.st_size > min(DIGEST_FILE_LIMIT, budget):
         return by_time, budget
+    # One that can't be read, as on a mount that fails, counts by its
+    # time rather than fail the listing of every task.
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return "gone", budget
+            # Its agent may be writing it.
+            data = file.read(min(DIGEST_FILE_LIMIT, budget) + 1)
     except OSError:
         return by_time, budget
-    with os.fdopen(descriptor, "rb") as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-            return "gone", budget
-        # Its agent may be writing it.
-        data = file.read(min(DIGEST_FILE_LIMIT, budget) + 1)
     if len(data) > min(DIGEST_FILE_LIMIT, budget):
         return by_time, budget
     return "file %s %s" % (executable, hashlib.sha256(data).hexdigest()), budget - len(data)
@@ -5055,9 +5070,10 @@ def add_git_stats(tasks):
         dirty = read_git(worktree, "status", "--porcelain", "-z", "--untracked-files=normal")
         task["diff"] = stats.stdout.strip()
         task["dirty"] = bool(dirty.stdout)
+        untracked = untracked_paths(worktree)
+        task["files"], task["size"] = changed_files(worktree, base, status_paths(dirty.stdout), untracked=untracked)
         # For a check run in it to tell whether it changed since, by content.
-        task["uncommittedDigest"] = uncommitted_digest(worktree, dirty.stdout)
-        task["files"], task["size"] = changed_files(worktree, base, status_paths(dirty.stdout))
+        task["uncommittedDigest"] = uncommitted_digest(worktree, dirty.stdout, untracked)
         # A merge under way, as when an update conflicted, with its files in
         # conflict; null otherwise, so Emacs forgets one that has finished.
         task["merging"] = (dict(conflicts=[path for path in read_git(worktree, "diff", "--no-ext-diff", "--no-textconv",

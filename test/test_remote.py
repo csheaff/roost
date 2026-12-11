@@ -3714,26 +3714,69 @@ class Lifecycle(unittest.TestCase):
     def test_a_large_file_is_digested_by_its_size_and_time(self):
         task = self.create()
         wt = Path(task["worktree"])
-        porcelain = lambda: roost.read_git(wt, "status", "--porcelain", "-z", "--untracked-files=normal").stdout
-        (wt / "large").write_text("12345\n")
-        (wt / "small").write_text("1\n")
-        with patch.object(roost, "DIGEST_FILE_LIMIT", 4):
-            before = roost.uncommitted_digest(wt, porcelain())
+
+        def digest():
+            porcelain = roost.read_git(wt, "status", "--porcelain", "-z", "--untracked-files=normal").stdout
+            return roost.uncommitted_digest(wt, porcelain, roost.untracked_paths(wt))
+
+        def rewrite(name, content):
             # The same size and time: not read, so not news.
+            times = os.stat(wt / name)
+            (wt / name).write_text(content)
+            os.utime(wt / name, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+        (wt / "a").write_text("1\n")
+        (wt / "b").write_text("2\n")
+        (wt / "large").write_text("12345\n")
+        with patch.object(roost, "DIGEST_FILE_LIMIT", 4):
+            before = digest()
+            rewrite("large", "54321\n")
+            self.assertEqual(digest(), before)
+            rewrite("a", "3\n")
+            self.assertNotEqual(digest(), before)
+            # Its time is news.
+            before = digest()
             times = os.stat(wt / "large")
-            (wt / "large").write_text("54321\n")
-            os.utime(wt / "large", ns=(times.st_atime_ns, times.st_mtime_ns))
-            self.assertEqual(roost.uncommitted_digest(wt, porcelain()), before)
             os.utime(wt / "large", ns=(times.st_atime_ns, times.st_mtime_ns + 10 ** 9))
-            self.assertNotEqual(roost.uncommitted_digest(wt, porcelain()), before)
-        # Past what one worktree may read in all, the same.
+            self.assertNotEqual(digest(), before)
+        # Past what one worktree may read in all, the same: "a" is read,
+        # and leaves too little for "b".
         with patch.object(roost, "DIGEST_READ_LIMIT", 3):
-            before = roost.uncommitted_digest(wt, porcelain())
-            times = os.stat(wt / "small")
-            (wt / "small").write_text("2\n")
-            os.utime(wt / "small", ns=(times.st_atime_ns, times.st_mtime_ns))
-            # "large" comes first, and is too large for what is left.
-            self.assertNotEqual(roost.uncommitted_digest(wt, porcelain()), before)
+            before = digest()
+            rewrite("b", "4\n")
+            self.assertEqual(digest(), before)
+            rewrite("a", "5\n")
+            self.assertNotEqual(digest(), before)
+        # One that can't be read counts by its time, and the listing goes on.
+        with patch.object(roost.os, "fdopen", side_effect=OSError(errno.EIO, "I/O error")):
+            before = digest()
+            rewrite("a", "6\n")
+            self.assertEqual(digest(), before)
+            self.assertTrue(self.request("list", full=True)["ok"])
+
+    def test_a_submodule_is_digested_by_the_commit_checked_out_in_it(self):
+        library = self.root / "library"
+        library.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=library)
+        for number in range(3):
+            (library / "version").write_text("%d\n" % number)
+            self.git("add", "version", cwd=library)
+            self.git("commit", "-q", "-m", "Version %d" % number, cwd=library)
+        task = self.create()
+        wt = Path(task["worktree"])
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "library", cwd=wt)
+        self.git("commit", "-q", "-m", "Add the library", cwd=wt)
+
+        def digest():
+            return self.request("list", full=True)["result"][0]["uncommittedDigest"]
+
+        self.assertIsNone(digest())
+        self.git("checkout", "-q", "HEAD~2", cwd=wt / "library")
+        first = digest()
+        self.assertIsNotNone(first)
+        # Another commit, which keeps the size of the change.
+        self.git("checkout", "-q", "HEAD@{1}~1", cwd=wt / "library")
+        self.assertNotEqual(digest(), first)
 
     def test_a_full_listing_measures_the_size_and_spread_of_the_changes(self):
         (self.repo / "old").mkdir()
