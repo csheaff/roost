@@ -4,16 +4,14 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
-- A working agent that has sent no event for 15 minutes, and for three
-  times the longest gap between its events this session, says `quiet`,
-  dim, in place of `running` in the sidebar, dashboard and task panel: it
-  may hang or loop. It doesn't count as waiting. Each tool the agent
-  uses counts as an event, with `roost-program-status` on too, and time is
-  measured by its host's clock; time Roost couldn't see, as while this
-  machine slept, counts in no gap. Claude Code and Codex only, as Pi and
-  OpenCode say only when a turn starts and ends. `roost-quiet-after`
-  sets the 15 minutes, or nil or 0 to turn it off. Nothing to do when
-  upgrading.
+- A message that names one of Roost's keys names it as you press it where
+  you are: in a task's terminal, where every other key goes to its agent,
+  and in Magit on a task's worktree, after `C-c ?`, as "stop it (C-c ? K)
+  first". That holds for resuming a
+  stopped agent you opened, what `n` says of a task it opens, finishing
+  a merge in Magit after `u`, and `x` on an agent at work. `x` on an agent
+  that asks you something says to answer it in its terminal, where it
+  used to say to wait. Nothing to do when upgrading.
 - Search results (`/`) name their keys in a header line, as the
   dashboard does: `RET`, `TAB`, `n`, `p`, `g` and `?`, two of which move
   differently there than in the dashboard. The attempts you compare (`=`)
@@ -370,6 +368,16 @@ What each release changes, and what to do when upgrading. Newest first.
 - With `roost-program-status` on, a Claude Code task started on a prompt
   could read `ready` through its whole first turn, so a prompt sent to it
   went through unasked. It reads `running` now. Nothing to do when
+  upgrading.
+- A working agent that has sent no event for 15 minutes, and for three
+  times the longest gap between its events this session, says `quiet`,
+  dim, in place of `running` in the sidebar, dashboard and task panel: it
+  may hang or loop. It doesn't count as waiting. Each tool the agent
+  uses counts as an event, with `roost-program-status` on too, and time is
+  measured by its host's clock; time Roost couldn't see, as while this
+  machine slept, counts in no gap. Claude Code and Codex only, as Pi and
+  OpenCode say only when a turn starts and ends. `roost-quiet-after`
+  sets the 15 minutes, or nil or 0 to turn it off. Nothing to do when
   upgrading.
 
 ## 0.13.0

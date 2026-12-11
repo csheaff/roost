@@ -6112,6 +6112,54 @@ BODY gets the window and the last task's key."
               ((symbol-function 'roost--emacsclient-command) (lambda (&rest _) "emacsclient")))
       (should (eq (nth 1 (roost--doctor-notifications)) t)))))
 
+;; In an agent's terminal, every key but C-c ? goes to the agent, so a
+;; message that names one of Roost's keys names it after C-c ? there.
+(ert-deftest roost-a-message-names-a-key-as-you-press-it-in-a-terminal ()
+  (roost-test--isolated
+   (let ((running (roost--cache-task "dev" (append '((name . "ledger")) (roost-test--task nil "running"))))
+         (asking (roost--cache-task "dev" (append '((name . "notes"))
+                                                  (roost-test--task "1111111111111111" "permission"))))
+         (stopped (roost--cache-task "dev" (append '((name . "report") (live))
+                                                   (roost-test--task "2222222222222222" "stopped")))))
+     (roost-test--with-tmux-buffers
+      (let ((roost-watch-mode t))
+        (save-window-excursion
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (setq major-mode 'tmux-control-mode)
+            (setq-local roost-test--tmux '(:host "dev" :socket "main" :session "roost-123456" :pane "%3"))
+            (should (equal (roost--key-to-press "K") "C-c ? K"))
+            (should (equal (cadr (should-error (roost-retire running) :type 'user-error))
+                           (format-message "ledger's agent is at work; stop it (C-c ? K) first, or wait")))
+            ;; Waiting won't end a question.
+            (should (equal (cadr (should-error (roost-retire asking) :type 'user-error))
+                           (format-message "notes's agent is asking you something; answer it in its terminal, or stop it (C-c ? K) first")))
+            ;; Not in the terminal of a tmux session of your own.
+            (setq-local roost-test--tmux '(:host "dev" :socket "main" :session "work" :pane "%3"))
+            (should (equal (roost--key-to-press "K") "K"))))
+        ;; In Magit on a task's worktree, the keys are Magit's.
+        (save-window-excursion
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (setq-local roost-magit-mode t)
+            (should (equal (roost--key-to-press "r") "C-c ? r"))
+            ;; Not for a key you will press in a terminal, which only
+            ;; Roost watching gives the menu.
+            (let ((roost-watch-mode nil))
+              (should (equal (roost--key-to-press "s" t) "s")))))
+        ;; Elsewhere, as the panel, dashboard and sidebar bind it, or
+        ;; as you bound it there.
+        (with-temp-buffer
+          (should (equal (roost--key-to-press "K") "K"))
+          (let ((roost-task-info-mode-map (define-keymap "M" #'roost-review)))
+            (should (equal (roost--key-to-press "r" nil 'roost-review) "M")))
+          (should (eq (get-text-property 0 'face (roost--key-to-press "K")) 'roost-key)))
+        ;; What n says once it opens a task, which it does in its terminal.
+        (should (string-search "C-c ? s resumes it" (roost--next-message stopped)))))
+     ;; With Roost not watching, C-c ? opens nothing in a terminal.
+     (let ((roost-watch-mode nil))
+       (should (equal (roost--key-to-press "K" t) "K"))))))
+
 (ert-deftest roost-doctor-says-whether-roost-watches-from-startup ()
   (let ((roost-watch-mode nil) (roost--watching-on-demand nil))
     (should (eq (nth 1 (assoc "Watching" (roost--doctor-local-checks))) 'optional)))
