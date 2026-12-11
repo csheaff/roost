@@ -3778,7 +3778,8 @@ class Lifecycle(unittest.TestCase):
         for number in range(3):
             (library / "version").write_text("%d\n" % number)
             self.git("add", "version", cwd=library)
-            self.git("commit", "-q", "-m", "Version %d" % number, cwd=library)
+            self.git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q",
+                     "-m", "Version %d" % number, cwd=library)
         task = self.create()
         wt = Path(task["worktree"])
         self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "library", cwd=wt)
