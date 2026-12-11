@@ -12190,6 +12190,7 @@ terminal or worktree, or ask which task."
   "b" #'roost-sidebar-mode
   "S" #'roost-dashboard
   "w" #'roost-workload
+  "!" #'roost-doctor
   "q" #'roost-task-info-quit
   "g" #'roost-task-info-refresh)
 
@@ -14381,6 +14382,7 @@ are told apart."
   "n" #'roost-next-waiting
   "/" #'roost-search
   "w" #'roost-workload
+  "!" #'roost-doctor
   ;; As in Magit, `h' and `?' show every command.
   "h" #'roost-dispatch
   "?" #'roost-dispatch
@@ -15234,7 +15236,9 @@ says only that the host is unreachable."
                                      (roost--host-label host) (roost--one-line error)))
                            width nil nil "…")
                           'face 'roost-status-failed
-                          'help-echo (format "%s\nM-x roost-doctor checks this host" error))
+                          'help-echo (format "%s\n%s checks this host" error
+                                             (substitute-command-keys
+                                              "\\<roost-dashboard-mode-map>\\[roost-doctor]")))
               "\n"))))
 
 (defun roost--insert-empty-dashboard ()

@@ -135,6 +135,7 @@ ghostel-tmux, the default, choose it themselves."
          (roost--held-notices nil) (roost--notice-timer nil) (roost--resuming nil)
          (roost--side-widths nil)
          (roost--checks (make-hash-table :test 'equal))
+         (roost--doctor-results nil) (roost--doctor-generation 0)
          (roost--quiet-notes (make-hash-table :test 'equal))
          (roost--host-clocks (make-hash-table :test 'equal))
          ;; Tests' events are fixed in time, long past: a test of quiet
@@ -6338,6 +6339,50 @@ BODY gets the window and the last task's key."
        (unless (memq command '(roost-task-info))
          (should (seq-find (lambda (item) (and (vectorp item) (eq (aref item 1) command)))
                            roost--task-menu-items)))))))
+
+;; The menu's commands beyond one task work by the same key in the
+;; dashboard, the sidebar and a task's panel, so the menu teaches keys
+;; that need no menu there.  But for a view's own: `S' in the dashboard
+;; is the dashboard, and `g' in a panel redraws that panel.
+(ert-deftest roost-the-menus-roost-keys-work-in-the-dashboard-and-panel ()
+  (roost-test--isolated
+   (let (keys)
+     (cl-labels ((walk (node in-task)
+                   (when-let* ((items (cond ((vectorp node) (append node nil))
+                                            ((proper-list-p node) node))))
+                     (if (and (memq :command items) (memq :key items))
+                         (unless in-task
+                           (push (cons (cadr (memq :key items)) (cadr (memq :command items))) keys))
+                       (let ((task (or in-task
+                                       (seq-some (lambda (item)
+                                                   (and (proper-list-p item) (keywordp (car item))
+                                                        (eq (plist-get item :description)
+                                                            'roost--dispatch-task-description)))
+                                                 items))))
+                         (dolist (item items) (walk item task)))))))
+       (walk (get 'roost-dispatch 'transient--layout) nil))
+     (should (equal (cdr (assoc "!" keys)) 'roost-doctor))
+     (pcase-dolist (`(,key . ,command) keys)
+       (pcase-dolist (`(,map . ,own) `((,roost-dashboard-mode-map "S")
+                                       (,roost-sidebar-list-mode-map)
+                                       (,roost-task-info-mode-map "g")))
+         (unless (member key own)
+           (should (equal (list key (keymap-lookup map (key-description (kbd key))))
+                          (list key command))))))
+     ;; With nothing to list, the dashboard names the key, not M-x.
+     (with-temp-buffer
+       (roost-dashboard-mode)
+       (let ((inhibit-read-only t))
+         (cl-letf (((symbol-function 'roost--hosts) (lambda () '("local"))))
+           (roost--insert-empty-dashboard)))
+       (should (string-search "  !  Check this machine and each host." (buffer-string))))
+     ;; And a host it cannot reach, where hovering names the key too.
+     (with-temp-buffer
+       (puthash "far" "ssh: timed out" roost--errors)
+       (cl-letf (((symbol-function 'roost--hosts) (lambda () '("far"))))
+         (roost--insert-unreachable-hosts nil 80))
+       (should (equal (get-text-property (point-min) 'help-echo)
+                      "ssh: timed out\n! checks this host"))))))
 
 (ert-deftest roost-go-to-note-takes-the-task-at-point-over-the-buffers-directory ()
   ;; The dashboard keeps the directory of the buffer it was opened from,

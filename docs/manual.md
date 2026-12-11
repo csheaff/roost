@@ -897,7 +897,7 @@ redraws the panel and `q` closes it:
 | `w` | `roost-workload` | How long agents worked and waited on you, each day of the past week ([below](#how-many-agents-you-keep-up-with)) |
 | `=` | `roost-compare-attempts` | For a task a draft made with others from one prompt (`C-c C-x` there): list every file any of those attempts changed, with a column for each attempt saying what it did to the file |
 | `g` | `roost-refresh` | Refresh status and Git statistics |
-| `!` (in the menu) | `roost-doctor` | Check the setup of this machine and each host |
+| `!` | `roost-doctor` | Check the setup of this machine and each host |
 
 Where attempts are compared (`=`), each attempt has a line with its number,
 status and changes, and each file a line with `+12 −3`, `new` or `binary`
