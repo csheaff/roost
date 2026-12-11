@@ -246,7 +246,9 @@ Warn once if you still set `roost-terminal-backend' to another package."
        'roost
        (concat "`roost-terminal-backend' is gone: Roost shows terminals with ghostel-tmux.  Remove the setting."
                (when (eq old 'tmux-control)
-                 "  tmux-control's settings no longer apply: SSH options go in ~/.ssh/config, and `roost-socket-name' names the tmux socket new tasks use.")))))
+                 "  tmux-control's settings no longer apply: SSH options go in ~/.ssh/config, and `roost-socket-name' names the tmux socket new tasks use.")
+               (when (and (eq old 'tmux-control) (roost--own-socket-setup-p))
+                 "  Roost no longer runs `tmux-control-remote-tmux-socket-setup', which you changed: it may not find remote tasks started with it, so retire or forget them, or put that setting back.")))))
   (unless (roost--ghostel-tmux-installed-p)
     (user-error "Roost shows terminals with ghostel-tmux, which is not installed: M-x roost-doctor says how"))
   (require 'roost-ghostel-tmux))
@@ -262,6 +264,18 @@ NAME is a string, such as \"buffer-host\"."
 The helper runs it, and so does ghostel-tmux, so both find one tmux
 server: a home directory on a network file system keeps its socket in
 /tmp.")
+
+(defvar tmux-control-remote-tmux-socket-setup)
+
+(defun roost--own-socket-setup-p ()
+  "Whether `tmux-control-remote-tmux-socket-setup' is not Roost's own.
+tmux-control's default is the same snippet, so a host's tmux server was
+found whichever package showed its terminals; another keeps its socket
+where Roost no longer looks."
+  (and (boundp 'tmux-control-remote-tmux-socket-setup)
+       tmux-control-remote-tmux-socket-setup
+       (not (equal tmux-control-remote-tmux-socket-setup
+                   roost--remote-tmux-socket-setup))))
 
 (defun roost--tmux-socket-setup ()
   "Shell snippet the helper runs before tmux on a remote host."

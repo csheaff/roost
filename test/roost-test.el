@@ -15486,7 +15486,14 @@ nil), it is discarded."
            (should (string-search "`roost-terminal-backend' is gone" (car warned)))
            ;; And says where tmux-control's own settings go.
            (should (string-search "~/.ssh/config" (car warned)))
-           (should (string-search "`roost-socket-name'" (car warned))))
+           (should (string-search "`roost-socket-name'" (car warned)))
+           ;; tmux-control's socket setup is Roost's, unless you changed it.
+           (should-not (string-search "remote-tmux-socket-setup" (car warned)))
+           (put 'roost-terminal-backend 'roost-warned nil)
+           (dlet ((tmux-control-remote-tmux-socket-setup "export TMUX_TMPDIR=/elsewhere"))
+             (roost--tmux-load))
+           (should (string-search "`tmux-control-remote-tmux-socket-setup', which you changed"
+                                  (car warned))))
        (put 'roost-terminal-backend 'roost-warned nil))))
   ;; Saved by Customize, which leaves a variable with no defcustom unset,
   ;; it is named too, and before ghostel-tmux's absence stops the load.

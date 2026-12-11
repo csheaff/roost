@@ -14,7 +14,10 @@ What each release changes, and what to do when upgrading. Newest first.
   setting of `roost-terminal-backend` from your configuration, put SSH
   options you set for tmux-control in `~/.ssh/config`, and set
   `roost-socket-name` if you had tmux-control use a socket other than
-  `main`; tasks you already have keep their socket. You can uninstall
+  `main`; tasks you already have keep their socket. If you changed
+  `tmux-control-remote-tmux-socket-setup`, Roost may not find remote
+  tasks started with it, so retire or forget them before upgrading;
+  Roost's warning says so too. You can uninstall
   tmux-control and Eat if nothing else uses them.
 - A task's conversation set to read (`V`) shows Roost's menu for its task
   on `?` or `C-c ?`, as its panel and its terminal do; with Evil, `?`

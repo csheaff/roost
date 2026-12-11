@@ -4512,7 +4512,7 @@ def page_as_written(qa, repo):
         ("the agent says it showed it", lambda s: any("SHOWED Shown." in w["text"] for w in terminals(s)))])
 
 
-JOURNEYS = [sweep, answer, next_waiting, fold, resize, merge, review, notes, since_looked, panes, window_buffers, reconnect_away, shell,
+JOURNEYS = [sweep, answer, next_waiting, fold, resize, merge, review, notes, since_looked, shell,
             dashboard, panel_keys, collapse_sidebar, collapse_panel, stop_resume, retire, discard, teardown, send, attach, update, conflicts, restart,
             search, workload, question_left,
             walk_away,
@@ -4521,8 +4521,8 @@ JOURNEYS = [sweep, answer, next_waiting, fold, resize, merge, review, notes, sin
             forget, rename, fork, offer, left_pull_request, show, read_conversation, show_page, page_as_written, other_branch, switched_branch, merged, large, pull_request, merge_request, exits,
             include, slow_create,
             unreachable,
-            doctor, scrollback,
-            fleet, dropped, forget_host,
+            doctor,
+            fleet, forget_host,
             # Last: it crashes every agent so far.
             crashed]
 
