@@ -4896,7 +4896,8 @@ def content_in(directory, name, budget):
     except OSError:
         return by_time, budget
     if len(data) > min(DIGEST_FILE_LIMIT, budget):
-        return by_time, budget
+        # It grew as it was read: what was read counts all the same.
+        return by_time, max(0, budget - len(data))
     return "file %s %s" % (executable, hashlib.sha256(data).hexdigest()), budget - len(data)
 
 

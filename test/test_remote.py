@@ -27,6 +27,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 import uuid
@@ -3764,6 +3765,21 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(digest(), before)
             rewrite("a", "5\n")
             self.assertNotEqual(digest(), before)
+        # One that grows as it is read counts by its time, and what was read
+        # comes off what is left.
+        size = os.path.getsize(wt / "a")
+        (wt / "grown").write_text("x" * (size + 1))
+        directory = os.open(wt, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # As it was when looked at, before it grew.
+            with patch.object(roost.os, "stat", lambda *args, **kwargs: types.SimpleNamespace(
+                    st_mode=stat.S_IFREG | 0o644, st_size=size, st_mtime_ns=0)):
+                said, left = roost.content_in(directory, "grown", size)
+        finally:
+            os.close(directory)
+        self.assertTrue(said.startswith("size "))
+        self.assertEqual(left, 0)
+        os.remove(wt / "grown")
         # One that can't be read counts by its time, and the listing goes on.
         with patch.object(roost.os, "fdopen", side_effect=OSError(errno.EIO, "I/O error")):
             before = digest()
