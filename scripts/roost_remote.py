@@ -996,7 +996,9 @@ def claude_hook_settings(store, task):
         # Roost's own tools, which need no asking: an offer only waits in
         # Roost for you to take it or leave it.
         # Nor does an image, which only shows beside the agent's terminal.
-        allow = ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image"]
+        # Nor taking back an offer of its own.
+        allow = ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image",
+                 "mcp__roost__withdraw_offer"]
         # Nor a page it writes, where you let it show one.
         if task.get("mayShowPages") is True:
             allow.append("mcp__roost__show_widget")
@@ -5737,6 +5739,10 @@ MCP_SHOWS = (
     " The user reads you in a terminal, which draws no images. When they ask to see one, such as a "
     "screenshot, a chart or a diagram you made, or when a picture says it better than words, show it "
     "with show_image rather than only naming its file.")
+# What either is told of an offer that no longer stands.
+MCP_WITHDRAWS = (
+    " When an offer of yours that waits no longer stands, as when you did that work here after all, it "
+    "turned out wrong, or another offer covers it, withdraw it with withdraw_offer, and say so in your reply.")
 # And of showing a page, where the task may (`mayShowPages`).
 MCP_PAGES = (
     " For something to click or drag, or a diagram you would draw yourself, such as one of what you "
@@ -5750,7 +5756,7 @@ MCP_INSTRUCTIONS = (
     "or a guess, and never work the user turned down. A piece of what you were asked to do stays here, "
     "without an offer. A task you offer starts from the branch this task merges into, without this "
     "task's changes, so offer only work that doesn't need them. Say in your reply what you offered."
-    + MCP_SHOWS)
+    + MCP_WITHDRAWS + MCP_SHOWS)
 # What a conversation's agent is told instead: it is in no project, so the
 # work it finds is always for a task of its own, in a project it names.
 MCP_CONVERSATION_INSTRUCTIONS = (
@@ -5765,7 +5771,7 @@ MCP_CONVERSATION_INSTRUCTIONS = (
     "and branch, which they review and merge; you can't start one yourself, nor do it here. Split a larger piece of "
     "work into tasks that can go on at the same time without changing the same files, and say in each "
     "brief what the others cover. Say in your reply what you offered."
-    + MCP_SHOWS)
+    + MCP_WITHDRAWS + MCP_SHOWS)
 # Images shown together: how many, and their bytes in all, which Emacs
 # takes in one reply.
 SHOWN_MOST = 6
@@ -5849,6 +5855,20 @@ MCP_TOOLS = {
             title=dict(type="string", description="A few words naming it"),
             widget_code=dict(type="string", description="One SVG element, or an HTML fragment"))),
         annotations=dict(readOnlyHint=False, destructiveHint=False, openWorldHint=False)),
+    "withdraw_offer": dict(
+        description=(
+            "Withdraw an offer you made with propose_task that waits for the user, when it no longer "
+            "stands: you did that work here after all, it turned out wrong, or another offer covers it. "
+            "It returns at once, and the offer no longer waits in Roost. Only this task's own offers, "
+            "and only while they wait: one the user has started, had you do, or dismissed is theirs. A "
+            "draft the user opened from it stays theirs to create or close."),
+        inputSchema=dict(type="object", required=["title"], properties=dict(
+            title=dict(type="string", description="The offer's title, as you offered it"))),
+        # It only takes back an offer of its own, which you may never have
+        # seen: nothing of yours goes, so an agent that asks before a tool
+        # that says nothing of itself, as Codex does, needn't ask.
+        annotations=dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,
+                         openWorldHint=False)),
 }
 # The largest page an agent can show.
 PAGE_LIMIT = 512 * 1024
@@ -5961,6 +5981,8 @@ class McpServer:
                     said = "\n".join(known_projects(self.store)) or "Roost has run no task in a project here yet."
                 elif params.get("name") == "show_image":
                     said = show_image(self.store, self.task_id, arguments.get("path"), arguments.get("paths"))
+                elif params.get("name") == "withdraw_offer":
+                    said = withdraw_offer(self.store, self.task_id, arguments.get("title"))
                 elif params.get("name") == "show_widget":
                     said = show_widget(self.store, self.task_id, arguments.get("title"),
                                        arguments.get("widget_code"))
@@ -6122,6 +6144,58 @@ def propose_task(store, task_id, title, brief, project=None):
     return ("Offered. It waits in Roost under this task, where the user can start it as a task of its own, "
             "have you do it here, or dismiss it. Say in your reply what you offered, and don't do the work "
             "unless the user asks.")
+
+
+def withdraw_offer(store, task_id, title):
+    """Take back the offer TITLE that TASK_ID's agent made, as it asks: it
+    no longer waits under that task. Only one that waits: one you started
+    as a task, or that a task is being made from now, is yours, and so is
+    a draft you opened from it, which keeps its brief and still makes its
+    task (`make_task` takes no offer that has gone)."""
+    title = (text(title) or "").strip()
+    if not title:
+        raise RoostError("Give the title of the offer to withdraw")
+    with store.locked():
+        task = store.read(task_id)
+        # As `propose_task`: once stopped, its offers stay as the question
+        # before finishing it named them.
+        if task.get("status") in ("stopped", "retired"):
+            raise RoostError("This task is %s, so its offers stay for the user" % task["status"])
+        offers = task_offers(task)
+        offer = next((offer for offer in offers if offer["title"] == title), None)
+        if offer is None:
+            waiting = "; ".join("“%s”" % offer["title"] for offer in offers)
+            raise RoostError("No offer of this task titled “%s” waits: the user may have started, taken or "
+                             "dismissed it. %s" % (title, "These wait: " + waiting if waiting
+                                                   else "None of this task's offers waits"))
+        if offer_started(store, task_id, offer["id"]):
+            raise RoostError("The user is starting “%s” as a task of its own, so it is theirs now: say in your "
+                             "reply that it no longer stands" % title)
+        set_offers(task, [other for other in offers if other["id"] != offer["id"]])
+        store.save(task)
+    return ("Withdrawn. It no longer waits in Roost under this task; a draft the user opened from it stays "
+            "theirs. Say in your reply what you withdrew and why.")
+
+
+def offer_started(store, task_id, offer):
+    """Whether a task is made, or being made, from OFFER, an ID, that
+    TASK_ID's agent made: the note of a creation under way names it, or a
+    record does, as one cut short once it was saved, which a listing would
+    take (`taken_offers`). A creation cut short before that made no task,
+    and its note, which `settle_creation` clears, counts for nothing.
+    Under the registry lock."""
+    def names(record):
+        return (isinstance(record, dict) and record.get("parent") == task_id
+                and text(record.get("offer")) == offer)
+    for path in creation_notes(store):
+        with contextlib.suppress(OSError, ValueError), path.open() as note:
+            if names(json.loads(note.read())):
+                # Under way while its request holds its lock.
+                try:
+                    fcntl.flock(note, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+    return any(names(record) for record in store.all())
 
 
 def take_offer(store, task, offer):

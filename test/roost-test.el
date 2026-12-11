@@ -18900,6 +18900,51 @@ it of the same ID's, or nil for the first."
          (when (get-buffer roost--compose-buffer)
            (kill-buffer roost--compose-buffer)))))))
 
+;; You opened an offer to read it, and its agent withdrew it meanwhile, as
+;; it did the work itself: the draft says so, and is yours to create or
+;; discard, as one you wrote in.
+(ert-deftest roost-a-draft-of-an-offer-withdrawn-says-so-and-stays-yours ()
+  (roost-test--isolated
+   (let ((default-directory "/tmp/") (xterm-mouse-mode t) created asked
+         (offer '((id . "0a1b2c3d") (title . "Fix add in calc.py") (brief . "add() subtracts."))))
+     (save-window-excursion
+       (delete-other-windows)
+       (unwind-protect
+           (cl-letf (((symbol-function 'roost--create-task)
+                      (lambda (_directory name _base _prompt _agent &optional _made _failed extra)
+                        (setq created (list name (alist-get 'parent extra) (alist-get 'offer extra)))))
+                     ((symbol-function 'roost--refresh-host) #'ignore)
+                     ((symbol-function 'yes-or-no-p) (lambda (question) (push question asked) nil)))
+             (let ((task (roost--cache-task "dev" (append `((name . "budget") (repo . "/srv/ledger")
+                                                            (live . t) (offers ,offer)
+                                                            (offersAt . "2026-11-03T10:00:00+00:00"))
+                                                          (roost-test--task "1111111111111111" "ready")))))
+               (roost--compose-offer task offer)
+               (with-current-buffer roost--compose-buffer
+                 (should-not (string-search "no longer waits ·" (roost--compose-header)))
+                 (should (roost--compose-looked-p)))
+               ;; Withdrawn: the task is listed without it.
+               (roost--cache-task "dev" (append '((name . "budget") (repo . "/srv/ledger") (live . t)
+                                                  (offersAt . "2026-11-03T10:00:05+00:00"))
+                                                (roost-test--task "1111111111111111" "ready")))
+               (with-current-buffer roost--compose-buffer
+                 (let ((header (roost--compose-header)))
+                   (should (string-prefix-p " The offer no longer waits · C-c C-c create" header))
+                   (should-not (string-search "Dismiss offer" header))
+                   (should (string-search "Create" header)))
+                 ;; Its brief is in this draft alone now, so closing it asks.
+                 (should-not (roost--compose-looked-p))
+                 (roost-compose-cancel)
+                 (should (equal asked '("Discard this task draft? ")))
+                 (should (equal (roost--compose-prompt) "add() subtracts."))
+                 (should-error (roost-compose-dismiss-offer) :type 'user-error)
+                 ;; Created, it shows under the task that offered it.
+                 (roost-compose-submit)
+                 (should (equal created '("Fix add in calc.py" "1111111111111111" "0a1b2c3d")))
+                 (should-not (string-search "no longer waits" (roost--compose-header))))))
+         (when (get-buffer roost--compose-buffer)
+           (kill-buffer roost--compose-buffer)))))))
+
 (ert-deftest roost-an-offer-opens-as-an-ordinary-draft-and-waits ()
   ;; Filled in from the offer and the task that made it.  Opening it only
   ;; shows it, and Create makes a task under that one, whose host takes

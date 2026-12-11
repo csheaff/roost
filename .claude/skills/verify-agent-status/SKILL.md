@@ -72,7 +72,7 @@ after you have read the diff of the functions above against the model and it
 still describes them.
 
 New code that writes a task's record beside these, and no status: Roost's
-MCP server (`propose_task`, `keep_shown`), `leave` and `tell`, `take_offer`
+MCP server (`propose_task`, `withdraw_offer`, `keep_shown`), `leave` and `tell`, `take_offer`
 and `taken_offers`. Each reads the record afresh under the registry lock
 and leaves `status`, `updatedAt`, `lastEvent` and `hookAt` as they were. A
 new writer that does otherwise belongs in the model.
