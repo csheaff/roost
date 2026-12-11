@@ -592,6 +592,36 @@ review find that reviewers catch less, and take longer, as changes grow and
 spread; they support marking large changes more than these exact numbers,
 which you can change with `roost-large-change`.
 
+A task that changes a path you named in `roost-risky-paths` gets a `⚑`
+after its name, in the colour of a status to read, and the task panel
+names the paths under its changed files. Name the paths whose changes you
+want to read closely, as CI workflows, authentication or releases, with
+patterns as in `.gitignore`:
+
+```elisp
+((nil . ((roost-risky-paths . (".github/workflows/" "auth/" "*.lock")))))
+```
+
+in a project's `.dir-locals.el`, or for every project in your own
+configuration. A pattern with no slash but a last one matches a name
+anywhere; one with a slash matches from the top of the repository; a last
+slash matches only a directory. `*`, `**`, `?`, sets such as `[0-9]` or
+`[!0-9]` and a backslash work as in `.gitignore`, and case counts. A
+pattern starting with `!` leaves out what it matches of the paths the
+patterns before it name, as `("auth/" "!*.md")`; one starting with `#` is
+left out, as are spaces at the end of one.
+
+Emacs reads a project's value without asking, once a session; where it
+sets none, your own applies, as it is now. A project on another host is
+read when you start a task there, and only with `enable-remote-dir-locals`
+on, since a row is drawn without waiting on the host; until then, your own
+value applies to its tasks. A moved file is marked when either of its
+paths matches. Roost matches the files a host lists for a task, the first
+50, those not yet committed first, so in a task that changes more a risky
+path past them is not marked; with `roost-large-change` as it comes, such a
+task is marked `±`. Like `±`, the mark is not a verdict: the task doesn't
+count as waiting for it, and nothing is approved or merged for it.
+
 ### What a merge rests on
 
 Under the files, the task panel lists
@@ -1141,6 +1171,9 @@ header line. A failed creation keeps the draft.
   task's row gets its `±`. Leave one out to mark by the others, as
   `(:lines 400)`; nil marks none
   ([How large a change is](#how-large-a-change-is)).
+- `roost-risky-paths` (nil): patterns, as in `.gitignore`, of paths whose
+  changes mark a task's row `⚑`; a project can set its own in
+  `.dir-locals.el` ([How large a change is](#how-large-a-change-is)).
 - `roost-notes-file`: review notes not yet sent, kept across sessions.
   Faces `roost-note` and `roost-note-button` color the notes and the `+`.
   Two Emacs on one machine can share this file, `roost-hosts-file` and

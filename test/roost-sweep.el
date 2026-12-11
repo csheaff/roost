@@ -272,6 +272,12 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
                       '("CHANGELOG.md" . committed) '("notes.md" . untracked)
                       (mapcar (lambda (directory) (cons (format "%s/part.py" directory) 'committed))
                               '("docs" "scripts" "src" "test" "tools")))))
+    ;; Its changes touch a path its project names to read closely, one
+    ;; of them by moving a file out of it: see `roost-sweep--populate'.
+    ("changes a risky path" (status . "ready") (live . t) (seen . "2026-10-03T20:00:00+00:00") (ahead . 2)
+     (diff . "3 files +25 −7")
+     (files . ,(append (roost-sweep--files '(".github/workflows/ci.yml" . committed) '("ledger.py" . committed))
+                       '(((path . "docs/token.md") (from . "auth/token.md") (added . 1) (deleted . 1))))))
     ("with notes" (status . "ready") (live . t) (dirty . t) (diff . "1 file +4 −1 · uncommitted")
      (files . ,(roost-sweep--files '("ledger.py" . uncommitted))))
     ;; Its agent offered a task, which waits under it for you.
@@ -345,6 +351,10 @@ size of its changes, unless its state says otherwise."
                                            (baseRef . "main")
                                            (size . ,(roost-sweep--size (alist-get 'files fields))))
                                          (roost-test--task (cadr key)))))
+  ;; The paths the project names to read closely, as starting a task
+  ;; there reads them.
+  (puthash (roost--risky-paths-key "dev" "/home/user/ledger") '((".github/workflows/" "auth/"))
+           roost--risky-paths-read)
   (puthash "gone" "ssh: connect to host gone: Connection refused" roost--errors)
   ;; A project with no tasks, which the sidebar offers for a new one.
   (setq roost--remembered-projects (list (expand-file-name "~/code/budget/")))
