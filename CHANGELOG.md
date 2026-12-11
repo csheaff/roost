@@ -4,6 +4,11 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- The Roost menu in the menu bar offers every command of the `?` menu's
+  Roost group, over the dashboard, the sidebar and a task's panel: New
+  conversation, Search conversations, Workload and Setup check are new
+  there, the sidebar's has Dashboard, and a panel's has them all. Nothing
+  to do when upgrading.
 - `!`, Setup check, works in the dashboard, the sidebar and a task's
   panel, as every other key of the menu's Roost group does; it worked
   only in the menu. The dashboard with no tasks names it in place of

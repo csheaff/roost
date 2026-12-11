@@ -6413,6 +6413,47 @@ BODY gets the window and the last task's key."
        (should (equal (get-text-property (point-min) 'help-echo)
                       "ssh: timed out\n! checks this host"))))))
 
+;; The dashboard's menu in the menu bar, which the sidebar shares, offers
+;; each command of the menu's Roost group, so one who reaches for the
+;; menu bar finds search, the workload and the setup check there too.
+(ert-deftest roost-the-dashboards-menu-bar-offers-every-roost-command ()
+  (roost-test--isolated
+   (let (commands)
+     (cl-labels ((walk (node in-task)
+                   (when-let* ((items (cond ((vectorp node) (append node nil))
+                                            ((proper-list-p node) node))))
+                     (if (and (memq :command items) (memq :key items))
+                         (unless in-task (push (cadr (memq :command items)) commands))
+                       (let ((task (or in-task
+                                       (seq-some (lambda (item)
+                                                   (and (proper-list-p item) (keywordp (car item))
+                                                        (eq (plist-get item :description)
+                                                            'roost--dispatch-task-description)))
+                                                 items))))
+                         (dolist (item items) (walk item task)))))))
+       (walk (get 'roost-dispatch 'transient--layout) nil))
+     (should (memq 'roost-search commands))
+     ;; Over the dashboard, the sidebar, which shares its menu, and a
+     ;; task's panel.
+     (should (eq (keymap-lookup roost-sidebar-list-mode-map "<menu-bar> <Roost>")
+                 (keymap-lookup roost-dashboard-mode-map "<menu-bar> <Roost>")))
+     (dolist (map (list roost-dashboard-mode-map roost-task-info-mode-map))
+       (let ((menu (keymap-lookup map "<menu-bar> <Roost>")))
+         (should (keymapp menu))
+         (dolist (command commands)
+           (should (equal (list command (and (where-is-internal command (list menu) t) t))
+                          (list command t))))))
+     ;; Dashboard shows wherever you are but the dashboard.
+     (let ((visible (plist-get (nthcdr 4 (assq 'Dashboard (keymap-lookup roost-dashboard-mode-map
+                                                                          "<menu-bar> <Roost>")))
+                               :visible)))
+       (should visible)
+       (with-temp-buffer
+         (roost-dashboard-mode)
+         (should-not (eval visible t))
+         (roost-sidebar-list-mode)
+         (should (eval visible t)))))))
+
 (ert-deftest roost-go-to-note-takes-the-task-at-point-over-the-buffers-directory ()
   ;; The dashboard keeps the directory of the buffer it was opened from,
   ;; as a file in another task's worktree: the notes are still the row's.
