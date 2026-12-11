@@ -6339,6 +6339,51 @@ BODY gets the window and the last task's key."
          (should (seq-find (lambda (item) (and (vectorp item) (eq (aref item 1) command)))
                            roost--task-menu-items)))))))
 
+;; A task started while its project's primary checkout was on a detached
+;; HEAD has no branch to merge into, which its host records as empty: its
+;; messages name no blank branch, and m, u and P say what gives it one
+;; rather than be refused by its host.
+(ert-deftest roost-a-task-with-no-branch-to-merge-into-says-so ()
+  (roost-test--isolated
+   (let ((task (roost--cache-task "dev" (append '((integrationBranch . "") (ahead . 1))
+                                                (roost-test--task nil "ready"))))
+         acted asked)
+     (cl-letf (((symbol-function 'roost--act) (lambda (_task action &rest _) (push action acted))))
+       (dolist (command '(roost-merge-retire roost-update roost-pr))
+         (should (equal (list command (cadr (should-error (funcall command task) :type 'user-error)))
+                        (list command (concat "fix auth has no branch to merge into, as it started "
+                                              "from a detached HEAD; B picks one"))))
+         (should-not (roost--action-applies-p task command)))
+       (should-not acted)
+       (should (roost--action-applies-p task 'roost-retarget))
+       (should (equal (substring-no-properties (roost--next-step task))
+                      "It started from a detached HEAD, so has no branch to merge into: B picks one"))
+       ;; x offers to discard its work, merged into no branch.
+       (cl-letf (((symbol-function 'y-or-n-p)
+                  (lambda (prompt &rest _) (unless asked (setq asked prompt)) nil)))
+         (roost-retire task))
+       (should (string-match-p "fix auth has work not merged into any branch (B picks a branch to merge it into)"
+                               asked))
+       ;; Magit's status names no branch it merges into.
+       (with-temp-buffer
+         (roost--insert-task-header task)
+         (should (equal (buffer-string) "Task:     fix auth\n"))))
+     ;; With a pull request merged before its later commits, no other
+     ;; can follow it, nor can it merge them.
+     (let ((spent (roost--cache-task "dev" (append '((integrationBranch . "") (ahead . 1) (landed)
+                                                     (pr . ((number . 12) (state . "MERGED"))))
+                                                   (roost-test--task "0123456789abcdef" "ready")))))
+       (should-not (roost--action-applies-p spent 'roost-pr))
+       (should-not (roost--action-applies-p spent 'roost-merge-retire))
+       (should (equal (substring-no-properties (roost--next-step spent))
+                      "It started from a detached HEAD, so has no branch to merge into: B picks one")))
+     ;; Given one, it merges there.
+     (let ((given (roost--cache-task "dev" (append '((integrationBranch . "main") (ahead . 1))
+                                                   (roost-test--task "fedcba9876543210" "ready")))))
+       (should (roost--action-applies-p given 'roost-merge-retire))
+       (should (equal (substring-no-properties (roost--next-step given))
+                      "m merges it, or P opens a pull request"))))))
+
 (ert-deftest roost-go-to-note-takes-the-task-at-point-over-the-buffers-directory ()
   ;; The dashboard keeps the directory of the buffer it was opened from,
   ;; as a file in another task's worktree: the notes are still the row's.

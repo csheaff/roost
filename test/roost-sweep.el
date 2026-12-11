@@ -119,6 +119,10 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
      (files . ,(roost-sweep--files '("report.py" . committed))))
     ("ready, committed" (status . "ready") (live . t) (lastMessage . "Done. Tests pass.")
      (diff . "1 file +12 −3") (ahead . 2) (files . ,(roost-sweep--files '("report.py" . committed))))
+    ;; Started with the primary checkout on a detached HEAD: no branch to merge into.
+    ("with no branch to merge into" (status . "ready") (live . t) (lastMessage . "Done.")
+     (integrationBranch . "") (diff . "1 file +12 −3") (ahead . 1)
+     (files . ,(roost-sweep--files '("report.py" . committed))))
     ("seen" (status . "ready") (live . t) (lastMessage . "Done.") (seen . "2026-10-03T20:00:00+00:00")
      (diff . "") (ahead . 0))
     ;; Finishing it asks whether to close the window you opened beside it.
