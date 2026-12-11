@@ -6011,6 +6011,73 @@ BODY gets the window and the last task's key."
        (roost--cache-task "dev" (append '((live . t) (merging)) (roost-test--task nil "ready")))
        (should-not (roost--field (gethash (roost--key task) roost--tasks) 'merging))))))
 
+;; The menu names a task key once, and the views that act on a task keep
+;; it: a key the menu teaches works in each of them, on the same command.
+(ert-deftest roost-the-menus-task-keys-work-in-every-task-view ()
+  (roost-test--isolated
+   (let (keys)
+     (cl-labels ((walk (node in-task)
+                   (when-let* ((items (cond ((vectorp node) (append node nil))
+                                            ((proper-list-p node) node))))
+                     (if (and in-task (memq :command items) (memq :key items))
+                         (push (cons (cadr (memq :key items)) (cadr (memq :command items))) keys)
+                       (let ((task (or in-task
+                                       (seq-some (lambda (item)
+                                                   (and (proper-list-p item) (keywordp (car item))
+                                                        (eq (plist-get item :description)
+                                                            'roost--dispatch-task-description)))
+                                                 items))))
+                         (dolist (item items) (walk item task)))))))
+       (walk (get 'roost-dispatch 'transient--layout) nil))
+     (should (assoc "'" keys))
+     ;; The sidebar has the dashboard's keys.
+     (should (eq (keymap-parent roost-sidebar-list-mode-map) roost-dashboard-mode-map))
+     (pcase-dolist (`(,key . ,command) keys)
+       (dolist (map (list roost-dashboard-mode-map roost-task-info-mode-map))
+         ;; The panel is the task's details, so it has no key to show them.
+         (unless (and (eq map roost-task-info-mode-map) (eq command 'roost-task-info))
+           (should (equal (list key (keymap-lookup map (key-description (kbd key))))
+                          (list key command))))))
+     ;; And the right-click menu offers each of them.
+     (pcase-dolist (`(,_ . ,command) keys)
+       (unless (memq command '(roost-task-info))
+         (should (seq-find (lambda (item) (and (vectorp item) (eq (aref item 1) command)))
+                           roost--task-menu-items)))))))
+
+(ert-deftest roost-go-to-note-takes-the-task-at-point-over-the-buffers-directory ()
+  ;; The dashboard keeps the directory of the buffer it was opened from,
+  ;; as a file in another task's worktree: the notes are still the row's.
+  (roost-test--isolated
+   (let* ((dir (make-temp-file "roost-note" t))
+          (here (roost--cache-task nil (append `((name . "here") (worktree . ,dir))
+                                               (roost-test--task "1111111111111111"))))
+          (row (roost--cache-task nil (append `((name . "row") (worktree . ,dir))
+                                              (roost-test--task "2222222222222222"))))
+          shown)
+     (unwind-protect
+         (with-temp-buffer
+           (setq default-directory (file-name-as-directory dir))
+           (setq roost--notes
+                 (list `((id . "1") (host) (task . ,(roost--field here 'id)) (file . "a.txt") (line . 1) (end . 1)
+                         (text . "Here's"))
+                       `((id . "2") (host) (task . ,(roost--field row 'id)) (file . "a.txt") (line . 1) (end . 1)
+                         (text . "The row's"))))
+           (cl-letf (((symbol-function 'roost--task-in-directory) (lambda (&rest _) here))
+                     ((symbol-function 'roost--task-at-point) (lambda () row))
+                     ((symbol-function 'completing-read)
+                      (lambda (_prompt table &rest _) (car (all-completions "" table))))
+                     ((symbol-function 'roost--goto-note)
+                      (lambda (task note) (setq shown (list (roost--field task 'name) (alist-get 'text note))))))
+             (roost-goto-note)
+             (should (equal shown '("row" "The row's")))
+             ;; A worktree that is gone has no line to show a note on.
+             (setf (alist-get 'worktreeMissing row) t)
+             (setq shown nil)
+             (should (equal (cadr (should-error (roost-goto-note) :type 'user-error))
+                            (format-message "row's worktree is gone")))
+             (should-not shown)))
+       (delete-directory dir t)))))
+
 (ert-deftest roost-menus-offer-what-the-task-can-do-now ()
   ;; The right-click and menu-bar menus offered everything, as the panel did.
   (roost-test--isolated
