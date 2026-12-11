@@ -3701,6 +3701,23 @@ class Lifecycle(unittest.TestCase):
         os.remove(wt / "zeros")
         os.symlink("/dev/null", wt / "zeros")
         self.assertNotEqual(digest(), fifth)
+        # A tracked file whose directory a link replaced is gone, whatever
+        # is where the link points.
+        (wt / "lib").mkdir()
+        (wt / "lib" / "code").write_text("x\n")
+        self.git("add", "lib/code", cwd=wt)
+        self.git("commit", "-q", "-m", "Add lib", cwd=wt)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "code").write_text("one\n")
+        (wt / "lib" / "code").unlink()
+        (wt / "lib").rmdir()
+        os.symlink(outside, wt / "lib")
+        sixth = digest()
+        (outside / "code").write_text("two\n")
+        self.assertEqual(digest(), sixth)
+        os.remove(wt / "lib")
+        self.git("checkout", "-q", "--", "lib", cwd=wt)
         # Committed, nothing is left to digest: the commit says the rest.
         os.remove(wt / "pipe")
         self.git("add", "-A", cwd=wt)

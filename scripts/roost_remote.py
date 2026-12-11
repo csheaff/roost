@@ -4833,7 +4833,7 @@ def uncommitted_digest(worktree, porcelain, untracked):
     budget = DIGEST_READ_LIMIT
     # Every file, where status names only an untracked directory.
     for path in sorted(tracked.union(untracked)):
-        said, budget = content_of(Path(worktree) / path, budget)
+        said, budget = content_of(worktree, path, budget)
         if path in tracked and said.startswith("kind %o " % stat.S_IFDIR):
             # A submodule moved to another commit keeps its size.
             said += " " + read_git(Path(worktree) / path, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
@@ -4841,19 +4841,41 @@ def uncommitted_digest(worktree, porcelain, untracked):
     return digest.hexdigest()
 
 
-def content_of(path, budget):
-    """PATH's content, for `uncommitted_digest`, in a line, with what is left
-    of BUDGET, the bytes it may still read. What PATH names is never
-    followed, and a file that changes kind as it is opened, as to a pipe
-    that would never end, isn't read."""
+def content_of(worktree, path, budget):
+    """PATH's content in WORKTREE, for `uncommitted_digest`, in a line, with
+    what is left of BUDGET, the bytes it may still read. No link is
+    followed, in PATH's directories either: what Git names under one, as
+    a tracked file whose directory a link replaced, counts as gone. A file
+    that changes kind as it is opened, as to a pipe that would never end,
+    isn't read."""
+    parts = path.rstrip("/").split("/")
     try:
-        info = os.lstat(path)
+        directory = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return "gone", budget
+    try:
+        for part in parts[:-1]:
+            try:
+                inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            except OSError:
+                return "gone", budget
+            os.close(directory)
+            directory = inner
+        return content_in(directory, parts[-1], budget)
+    finally:
+        os.close(directory)
+
+
+def content_in(directory, name, budget):
+    """`content_of` NAME in the directory open as DIRECTORY, a descriptor."""
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
     except OSError:
         return "gone", budget
     executable = "x" if info.st_mode & 0o111 else "-"
     if stat.S_ISLNK(info.st_mode):
         try:
-            return "link " + os.readlink(path), budget
+            return "link " + os.readlink(name, dir_fd=directory), budget
         except OSError:
             return "gone", budget
     if not stat.S_ISREG(info.st_mode):
@@ -4865,7 +4887,7 @@ def content_of(path, budget):
     # One that can't be read, as on a mount that fails, counts by its
     # time rather than fail the listing of every task.
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(descriptor, "rb") as file:
             if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                 return "gone", budget
