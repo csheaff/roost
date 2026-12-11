@@ -11750,6 +11750,14 @@ the buffer the menu was opened from."
                          (current-buffer))
     (ignore-errors (roost--task-at-point))))
 
+(defun roost--read-conversation-description (&rest _)
+  "What \\`V' in `roost-dispatch' does: read the task's conversation, or,
+as on the page itself, go back from it."
+  (if (when-let* ((task (roost--dispatch-task)))
+        (roost--reading-shown (roost--key task)))
+      "Back from conversation"
+    "Read conversation"))
+
 (defun roost--dispatch-task-description ()
   "Heading for `roost-dispatch' naming the task its commands act on.
 Below it, as in the task panel, what to do next, naming the key that
@@ -11936,7 +11944,8 @@ terminal or worktree, or ask which task."
     ("RET" "Agent's terminal" roost-open-task :inapt-if roost--open-task-inapt-p)
     ("t" "Shell" roost-shell :inapt-if roost--shell-inapt-p)
     ("f" "Files" roost-files :inapt-if roost--files-inapt-p)
-    ("V" "Read conversation" roost-read-conversation :inapt-if roost--read-conversation-inapt-p)
+    ("V" roost-read-conversation :description roost--read-conversation-description
+     :inapt-if roost--read-conversation-inapt-p)
     ("e" "Send prompt" roost-send :inapt-if roost--send-inapt-p)
     ("i" "Details" roost-task-info :inapt-if roost--task-info-inapt-p)
     ("R" "Rename" roost-rename :inapt-if roost--rename-inapt-p)
@@ -13249,7 +13258,11 @@ ask, which can come after a later one's, is older, and left unshown.")
   :doc "Keys for a task's conversation set to read."
   "q" #'roost-read-conversation
   "V" #'roost-read-conversation
-  "g" #'roost-read-again)
+  "g" #'roost-read-again
+  ;; As in its panel, and as in the terminal the page stands in for.
+  ;; With Evil, `?' keeps its meaning, and `C-c ?' shows the menu.
+  "?" #'roost-dispatch
+  "C-c ?" #'roost-dispatch)
 
 (defvar roost--reading-evil-keys nil
   "Non-nil once the keys of a conversation to read have Evil bindings.")
@@ -13259,7 +13272,8 @@ ask, which can come after a later one's, is older, and left unshown.")
 
 (define-minor-mode roost-reading-mode
   "Keys for a task's conversation set to read: \\`q' or \\`V' go back to
-its terminal, \\`g' reads it again."
+its terminal, \\`g' reads it again, and \\`?' or \\`C-c ?' show Roost's
+menu for its task (with Evil, \\`C-c ?')."
   :lighter nil
   (when (and roost-reading-mode (fboundp 'evil-define-minor-mode-key))
     (unless roost--reading-evil-keys
@@ -13331,7 +13345,34 @@ own HTML renderer sets the page."
     ;; A page there still would be a second view of nothing new.
     (unless (get-buffer-window buffer t)
       (kill-buffer buffer))
+    (unless (roost--reading-pages)
+      (remove-hook 'window-buffer-change-functions #'roost--reading-left))
     (roost--reading-changed key)))
+
+(defun roost--reading-pages ()
+  "The buffers that set a task's conversation to read."
+  (seq-filter (lambda (buffer) (buffer-local-value 'roost--reading buffer)) (buffer-list)))
+
+(defun roost--reading-left (frame)
+  "Tidy up after a window of FRAME left a conversation to read some
+other way than \\`q', as a command from its menu can: as
+`roost--leave-reading' does, keep the window as it was kept before.
+The page itself stays, since another tab or workspace may still show
+it in a window configuration it keeps aside, and reading it again
+takes it up.  For `window-buffer-change-functions', which gives a
+frame, or as a buffer's own, a window."
+  (let (left)
+    (dolist (window (window-list (if (windowp frame) (window-frame frame) frame) 'no-minibuffer))
+      (when-let* ((kept (window-parameter window 'roost-reading-dedicated))
+                  ((not (buffer-local-value 'roost--reading (window-buffer window)))))
+        (set-window-parameter window 'roost-reading-dedicated nil)
+        (set-window-dedicated-p window (car kept))
+        (setq left t)))
+    (when left
+      (dolist (buffer (roost--reading-pages))
+        (roost--reading-changed (buffer-local-value 'roost--reading buffer)))))
+  (unless (roost--reading-pages)
+    (remove-hook 'window-buffer-change-functions #'roost--reading-left)))
 
 (defun roost-read-again ()
   "Read this conversation again, as it is now."
@@ -13378,6 +13419,7 @@ the main window you are in."
                               (list (window-dedicated-p window))))
       (set-window-dedicated-p window nil)
       (switch-to-buffer buffer nil t)
+      (add-hook 'window-buffer-change-functions #'roost--reading-left)
       (roost--fill-reading buffer key result)
       (roost--reading-changed key)
       (message nil))))
