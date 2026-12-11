@@ -3491,9 +3491,14 @@ says once the terminal shows."
                                  (cond (view (funcall view))
                                        (said (message "%s" said))
                                        ((and (assq 'live current) (not (roost--field current 'live)))
-                                        (message "%s's agent has %s; its last output is shown. Resume with `s'."
+                                        (message "%s's agent %s; its last output is shown.  %s resumes it"
                                                  (roost--field current 'name)
-                                                 (roost--field current 'status)))))))))))
+                                                 (let ((status (roost--field current 'status)))
+                                                   (if (member status '("stopped" "crashed" "failed" "exited"))
+                                                       (concat "has " status)
+                                                     "isn't running"))
+                                                 ;; Read in the terminal just shown.
+                                                 (roost--key-to-press "s" t)))))))))))
                     (lambda (err)
                       (cancel-timer timer)
                       ;; Stopped, or its tmux server gone, as after a crash:
@@ -8158,8 +8163,8 @@ agent do it."
                                                (format " It resolved those in %s as they were resolved before (rerere); check them too."
                                                        (string-join resolved ", "))
                                              "")))
-                     (message "The merge is in progress in %s's worktree; resolve it in Magit (r) and commit"
-                              name)))))
+                     (message "The merge is in progress in %s's worktree; resolve it in Magit (%s) and commit"
+                              name (roost--key-to-press "r" nil 'roost-review))))))
                ;; Git resolved them as you did before (rerere), and left the
                ;; merge to commit.
                (resolved
@@ -8171,8 +8176,8 @@ agent do it."
                        (roost-send updated
                                    (format "I merged %s into this branch. Git reports conflicts in: %s, and resolved them as they were resolved before (rerere), so the merge is staged but not committed. Check that those resolutions keep the changes from both sides working, run the tests, and commit the merge."
                                            branch (string-join resolved ", ")))
-                     (message "The merge is in progress in %s's worktree; check it in Magit (r) and commit"
-                              name)))))
+                     (message "The merge is in progress in %s's worktree; check it in Magit (%s) and commit"
+                              name (roost--key-to-press "r" nil 'roost-review))))))
                ((alist-get 'changed result)
                 (message "%s now includes the latest %s" name branch))
                (t (message "%s is already up to date with %s" name branch)))))
@@ -8189,9 +8194,8 @@ agent do it."
                   (roost-send task
                               (format "Commit your changes, then merge %s into this branch. If that conflicts, resolve the conflicts so the changes from both sides keep working. Run the tests, and commit the merge."
                                       branch))
-                (message "%s" (substitute-command-keys
-                               (format "Commit %s's changes in Magit (\\<roost-task-info-mode-map>\\[roost-review]), then update it again"
-                                       name))))))))))))
+                (message "Commit %s's changes in Magit (%s), then update it again"
+                         name (roost--key-to-press "r" nil 'roost-review)))))))))))
 
 ;;;; Pull requests
 
@@ -9584,8 +9588,12 @@ so Roost can't tell that only Git wrote there.  Discard the task? "
                                    (roost--ask-after-reply key listed cut-short))
                                   (t (roost--finish-refused task err))))))))
     (cond
-     ((member (roost--field task 'status) '("starting" "running" "permission"))
-      (user-error "%s's agent is at work; stop it (K) first, or wait" name))
+     ;; Waiting won't end a question, which is yours to answer.
+     ((equal (roost--field task 'status) "permission")
+      (user-error "%s's agent is asking you something; answer it in its terminal, or stop it (%s) first"
+                  name (roost--key-to-press "K")))
+     ((member (roost--field task 'status) '("starting" "running"))
+      (user-error "%s's agent is at work; stop it (%s) first, or wait" name (roost--key-to-press "K")))
      ((roost--worktree-cut-short-p task)
       (funcall cut-short))
      ;; The discard these two offer says itself that it stops the agent,
@@ -9987,7 +9995,7 @@ the workspace you were in; without, the frame's windows as they were."
      (t
       (setq roost--next-run (plist-put run :offered t))
       (message "No tasks are waiting for you; %s again goes back to %s"
-               (propertize "n" 'face 'roost-key) (roost--place-name run))))))
+               (roost--key-to-press "n") (roost--place-name run))))))
 
 (defun roost--task-here ()
   "The task where you are, for `roost-next-waiting', or nil.
@@ -10085,7 +10093,8 @@ rest from its end: its status and name come first, and are read first."
                        " · " (roost--field task 'name)))
          (why (roost--waiting-reason task))
          (tail (concat (when (roost--action-applies-p task #'roost-resume)
-                         (concat "; " (propertize "s" 'face 'roost-key) " resumes it"))
+                         ;; Said once its terminal is open, where you are then.
+                         (concat "; " (roost--key-to-press "s" t) " resumes it"))
                        (if (> more 0) (format "; %d more waiting" more) "; no more waiting")))
          (width (window-max-chars-per-line (minibuffer-window))))
     ;; Measured as the echo area shows it, in no buffer's faces.
@@ -17472,6 +17481,29 @@ the terminals of other tmux sessions included."
                           (equal (roost--field task 'socket) socket)))
                    (roost-tasks)))
        command))
+
+(defun roost--key-to-press (key &optional terminal command)
+  "KEY, a key of Roost's menu, as you would press it where you are.
+In a task's terminal, where every other key goes to its agent, and in
+Magit on a task's worktree, where the keys are Magit's, that is after
+\\`C-c ?', which opens the menu; elsewhere KEY alone, as the panel,
+dashboard and sidebar bind it, or with COMMAND, the key the panel binds
+to it, in case you moved it.  TERMINAL non-nil means you will be in a
+task's terminal by the time you read it.  For a message naming the key,
+worked out as the message shows, from the window you are in, or came
+to the minibuffer from."
+  (let ((window (if (window-minibuffer-p) (minibuffer-selected-window) (selected-window))))
+    (propertize (cond ((if terminal
+                           ;; Not where you are now, which you will leave.
+                           roost-watch-mode
+                         (with-current-buffer (window-buffer (or window (selected-window)))
+                           (or roost-magit-mode
+                               (and roost-watch-mode (roost--in-terminal t)))))
+                       (concat "C-c ? " key))
+                      (command
+                       (substitute-command-keys (format "\\<roost-task-info-mode-map>\\[%s]" command)))
+                      (t key))
+                'face 'roost-key)))
 
 (defvar-keymap roost-watch-mode-map
   :doc "Roost's keys while it watches.
