@@ -27,6 +27,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 import uuid
@@ -3656,6 +3657,160 @@ class Lifecycle(unittest.TestCase):
         store = roost.Store(str(self.state))
         store.save(dict(store.read(task["id"]), files=files))
         self.assertNotIn("files", store.read(task["id"]))
+
+    def test_a_full_listing_digests_the_work_not_yet_committed_by_content(self):
+        task = self.create()
+        wt = Path(task["worktree"])
+
+        def digest():
+            return self.request("list", full=True)["result"][0]["uncommittedDigest"]
+
+        self.assertIsNone(digest())
+        (wt / "hello").write_text("one\n")
+        first = digest()
+        self.assertIsNotNone(first)
+        self.assertEqual(digest(), first)
+        # An edit that keeps its line counts, and so its size, is news.
+        (wt / "hello").write_text("two\n")
+        second = digest()
+        self.assertNotEqual(second, first)
+        # Staging it alone isn't.
+        self.git("add", "hello", cwd=wt)
+        self.assertEqual(digest(), second)
+        # Nor is putting a file back as it was.
+        (wt / "hello").write_text("one\n")
+        self.assertEqual(digest(), first)
+        # A file in a directory Git doesn't track yet counts by content.
+        (wt / "new").mkdir()
+        (wt / "new" / "a").write_text("x\n")
+        third = digest()
+        self.assertNotEqual(third, first)
+        (wt / "new" / "a").write_text("y\n")
+        self.assertNotEqual(digest(), third)
+        # A file it ignores doesn't.
+        (wt / ".gitignore").write_text("build/\n")
+        fourth = digest()
+        (wt / "build").mkdir()
+        (wt / "build" / "out").write_text("anything\n")
+        self.assertEqual(digest(), fourth)
+        # A link counts by where it points, which isn't read, and a pipe
+        # by its kind: neither keeps the listing waiting.
+        os.symlink("/dev/zero", wt / "zeros")
+        os.mkfifo(wt / "pipe")
+        fifth = digest()
+        self.assertNotEqual(fifth, fourth)
+        os.remove(wt / "zeros")
+        os.symlink("/dev/null", wt / "zeros")
+        self.assertNotEqual(digest(), fifth)
+        # A tracked file whose directory a link replaced is gone, whatever
+        # is where the link points.
+        (wt / "lib").mkdir()
+        (wt / "lib" / "code").write_text("x\n")
+        self.git("add", "lib/code", cwd=wt)
+        self.git("commit", "-q", "-m", "Add lib", cwd=wt)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "code").write_text("one\n")
+        (wt / "lib" / "code").unlink()
+        (wt / "lib").rmdir()
+        os.symlink(outside, wt / "lib")
+        sixth = digest()
+        (outside / "code").write_text("two\n")
+        self.assertEqual(digest(), sixth)
+        os.remove(wt / "lib")
+        self.git("checkout", "-q", "--", "lib", cwd=wt)
+        # Committed, nothing is left to digest: the commit says the rest.
+        os.remove(wt / "pipe")
+        self.git("add", "-A", cwd=wt)
+        self.git("commit", "-q", "-m", "All of it", cwd=wt)
+        self.assertIsNone(digest())
+        # Like the other statistics, it is never saved in the record.
+        store = roost.Store(str(self.state))
+        store.save(dict(store.read(task["id"]), uncommittedDigest="x"))
+        self.assertNotIn("uncommittedDigest", store.read(task["id"]))
+
+    def test_a_large_file_is_digested_by_its_size_and_time(self):
+        task = self.create()
+        wt = Path(task["worktree"])
+
+        def digest():
+            porcelain = roost.read_git(wt, "status", "--porcelain", "-z", "--untracked-files=normal").stdout
+            return roost.uncommitted_digest(wt, porcelain, roost.untracked_paths(wt))
+
+        def rewrite(name, content):
+            # The same size and time: not read, so not news.
+            times = os.stat(wt / name)
+            (wt / name).write_text(content)
+            os.utime(wt / name, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+        (wt / "a").write_text("1\n")
+        (wt / "b").write_text("2\n")
+        (wt / "large").write_text("12345\n")
+        with patch.object(roost, "DIGEST_FILE_LIMIT", 4):
+            before = digest()
+            rewrite("large", "54321\n")
+            self.assertEqual(digest(), before)
+            rewrite("a", "3\n")
+            self.assertNotEqual(digest(), before)
+            # Its time is news.
+            before = digest()
+            times = os.stat(wt / "large")
+            os.utime(wt / "large", ns=(times.st_atime_ns, times.st_mtime_ns + 10 ** 9))
+            self.assertNotEqual(digest(), before)
+        # Past what one worktree may read in all, the same: "a" is read,
+        # and leaves too little for "b".
+        with patch.object(roost, "DIGEST_READ_LIMIT", 3):
+            before = digest()
+            rewrite("b", "4\n")
+            self.assertEqual(digest(), before)
+            rewrite("a", "5\n")
+            self.assertNotEqual(digest(), before)
+        # One that grows as it is read counts by its time, and what was read
+        # comes off what is left.
+        size = os.path.getsize(wt / "a")
+        (wt / "grown").write_text("x" * (size + 1))
+        directory = os.open(wt, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # As it was when looked at, before it grew.
+            with patch.object(roost.os, "stat", lambda *args, **kwargs: types.SimpleNamespace(
+                    st_mode=stat.S_IFREG | 0o644, st_size=size, st_mtime_ns=0)):
+                said, left = roost.content_in(directory, "grown", size)
+        finally:
+            os.close(directory)
+        self.assertTrue(said.startswith("size "))
+        self.assertEqual(left, 0)
+        os.remove(wt / "grown")
+        # One that can't be read counts by its time, and the listing goes on.
+        with patch.object(roost.os, "fdopen", side_effect=OSError(errno.EIO, "I/O error")):
+            before = digest()
+            rewrite("a", "6\n")
+            self.assertEqual(digest(), before)
+            self.assertTrue(self.request("list", full=True)["ok"])
+
+    def test_a_submodule_is_digested_by_the_commit_checked_out_in_it(self):
+        library = self.root / "library"
+        library.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=library)
+        for number in range(3):
+            (library / "version").write_text("%d\n" % number)
+            self.git("add", "version", cwd=library)
+            self.git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q",
+                     "-m", "Version %d" % number, cwd=library)
+        task = self.create()
+        wt = Path(task["worktree"])
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "library", cwd=wt)
+        self.git("commit", "-q", "-m", "Add the library", cwd=wt)
+
+        def digest():
+            return self.request("list", full=True)["result"][0]["uncommittedDigest"]
+
+        self.assertIsNone(digest())
+        self.git("checkout", "-q", "HEAD~2", cwd=wt / "library")
+        first = digest()
+        self.assertIsNotNone(first)
+        # Another commit, which keeps the size of the change.
+        self.git("checkout", "-q", "HEAD@{1}~1", cwd=wt / "library")
+        self.assertNotEqual(digest(), first)
 
     def test_a_full_listing_measures_the_size_and_spread_of_the_changes(self):
         (self.repo / "old").mkdir()
@@ -12000,7 +12155,7 @@ print(json.dumps(dict(data=data)))
         settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
         self.assertEqual(settings["permissions"],
                          {"allow": ["mcp__roost__propose_task", "mcp__roost__list_projects",
-                                    "mcp__roost__show_image"]})
+                                    "mcp__roost__show_image", "mcp__roost__withdraw_offer"]})
         # The prompt still comes last, after --.
         self.assertEqual(argv[-2:], ["--", "Look"])
 
@@ -12087,10 +12242,12 @@ print(json.dumps(dict(data=data)))
             command=[sys.executable, str(SOURCE.resolve()), "mcp", str(store.root), task["id"]]))
         # Its tools, as OpenCode names them, for the plugin to allow; a
         # page's only where the task may show one.
-        self.assertEqual(env["ROOST_OPENCODE_TOOLS"], "roost_list_projects,roost_propose_task,roost_show_image")
+        self.assertEqual(env["ROOST_OPENCODE_TOOLS"],
+                         "roost_list_projects,roost_propose_task,roost_show_image,roost_withdraw_offer")
         env = agent.environment(store, dict(task, mayOffer=True, mayShowPages=True), {})
         self.assertEqual(env["ROOST_OPENCODE_TOOLS"],
-                         "roost_list_projects,roost_propose_task,roost_show_image,roost_show_widget")
+                         "roost_list_projects,roost_propose_task,roost_show_image,roost_show_widget,"
+                         "roost_withdraw_offer")
         # The launch itself names nothing of it.
         argv = agent.launch(store, dict(task, command=["opencode"], prompt="Look", mayOffer=True), False)
         self.assertEqual(argv, ["opencode", "--prompt=Look"])
@@ -12385,7 +12542,8 @@ console.log(JSON.stringify(seen));
         # reads: an agent that asks before a tool unless told it changes
         # nothing, as Codex does, needn't ask.
         tools = {tool["name"]: tool for tool in replies[2]["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["list_projects", "propose_task", "show_image"])
+        self.assertEqual(sorted(tools), ["list_projects", "propose_task", "show_image", "withdraw_offer"])
+        self.assertIn("withdraw it with withdraw_offer", replies[1]["result"]["instructions"])
         self.assertIn("show it with show_image", replies[1]["result"]["instructions"])
         for tool in tools.values():
             self.assertFalse(tool["annotations"]["destructiveHint"])
@@ -12633,7 +12791,7 @@ console.log(JSON.stringify(seen));
         argv = roost.ClaudeAgent().launch(store, store.read(talk["id"]), False)
         allowed = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())["permissions"]["allow"]
         self.assertEqual(allowed, ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image",
-                                   "Read(/%s/**)" % self.repo.resolve()])
+                                   "mcp__roost__withdraw_offer", "Read(/%s/**)" % self.repo.resolve()])
         # Without one, it is told to name it.
         refused = self.call(talk, "propose_task", title="Fix add", brief="Fix add in calc.py.")
         self.assertTrue(refused["isError"])
@@ -12682,7 +12840,7 @@ console.log(JSON.stringify(seen));
             settings = json.loads(Path(roost.claude_hook_settings(store, task)).read_text())
         self.assertEqual(settings["permissions"]["allow"],
                          ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image",
-                          "Read(//srv/plain/**)"])
+                          "mcp__roost__withdraw_offer", "Read(//srv/plain/**)"])
 
     def test_an_offer_names_only_a_repository_of_yours(self):
         parent = self.create(name="parent")
@@ -12796,6 +12954,110 @@ console.log(JSON.stringify(seen));
         record = roost.Store(str(self.state)).read(parent["id"])
         self.assertNotIn("offers", record)
         self.assertNotIn("offers", roost.history_state(record))
+
+    def withdraw(self, task, title):
+        """What TASK's agent is told as it withdraws its offer TITLE."""
+        return self.call(task, "withdraw_offer", title=title)
+
+    def test_an_agent_withdraws_an_offer_that_no_longer_stands(self):
+        parent = self.create(name="parent")
+        store = roost.Store(str(self.state))
+        first, second = self.offered(parent), self.offered(parent, title="Test calc")
+        # One you have seen since its agent's last event.
+        record = store.read(parent["id"])
+        store.save(dict(record, seen=record["updatedAt"]))
+        before = store.read(parent["id"])
+        said = self.withdraw(parent, " Document calc ")
+        self.assertNotIn("isError", said, said)
+        self.assertIn("no longer waits in Roost", said["content"][0]["text"])
+        self.assertIn("Say in your reply what you withdrew", said["content"][0]["text"])
+        # It goes as one you dismissed does, and nothing else of the task
+        # changes: its own stamp tells Emacs a reply read before it from
+        # one read since.
+        self.assertEqual(self.offers_listed(parent), [second])
+        record = store.read(parent["id"])
+        kept = ("status", "request", "lastEvent", "updatedAt", "seen")
+        self.assertEqual({key: record.get(key) for key in kept}, {key: before.get(key) for key in kept})
+        self.assertGreater(record["offersAt"], before["offersAt"])
+        # Withdrawn again, or by a title that never waited, it is refused,
+        # naming those that wait.
+        for title in ("Document calc", "Lint calc"):
+            with self.subTest(title=title):
+                said = self.withdraw(parent, title)
+                self.assertTrue(said["isError"])
+                self.assertIn("“%s” waits" % title, said["content"][0]["text"])
+                self.assertIn("These wait: “Test calc”", said["content"][0]["text"])
+        self.assertIn("Give the title", self.withdraw(parent, "  ")["content"][0]["text"])
+        # Only its own: another task's agent can't take it back.
+        other = self.create(name="other", mayOffer=True)
+        said = self.withdraw(other, "Test calc")
+        self.assertTrue(said["isError"])
+        self.assertIn("None of this task's offers waits", said["content"][0]["text"])
+        self.assertEqual(self.offers_listed(parent), [second])
+        self.assertNotIn("isError", self.withdraw(parent, "Test calc"))
+        record = store.read(parent["id"])
+        self.assertNotIn("offers", record)
+        self.assertNotIn("offers", roost.history_state(record))
+        # Offered again, it waits as a new offer.
+        again = self.offered(parent)
+        self.assertNotEqual(again["id"], first["id"])
+        # A task that is stopped keeps its offers as they are, for you.
+        self.assertTrue(self.request("stop", id=parent["id"])["ok"])
+        said = self.withdraw(parent, "Document calc")
+        self.assertIn("This task is stopped", said["content"][0]["text"])
+        self.assertEqual(self.offers_listed(parent), [again])
+
+    def test_an_offer_being_started_goes_on_and_its_agent_is_told(self):
+        # You pressed Create as its agent withdrew it: your task goes on,
+        # and the agent says in its reply that the offer no longer stands.
+        parent = self.create(name="parent")
+        store = roost.Store(str(self.state))
+        folder = self.state / "creating"
+        folder.mkdir(exist_ok=True)
+        note = folder / ("feed" * 4 + ".json")
+
+        def noted(offer):
+            note.write_text(json.dumps(dict(id="feed" * 4, parent=parent["id"], offer=offer["id"])) + "\n")
+
+        # A creation under way from it holds its note's lock.
+        offer = self.offered(parent)
+        noted(offer)
+        with note.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            said = self.withdraw(parent, offer["title"])
+        self.assertNotIn("isError", said, said)
+        self.assertIn("the user is starting it as a task of its own, which goes on", said["content"][0]["text"])
+        self.assertNotIn("offers", store.read(parent["id"]))
+        # One cut short before its task was saved made none, and counts
+        # for nothing.
+        offer = self.offered(parent)
+        noted(offer)
+        said = self.withdraw(parent, offer["title"])
+        self.assertTrue(said["content"][0]["text"].startswith("Withdrawn. It no longer waits"), said)
+        note.unlink()
+        # One cut short once its task was saved made it, as its record says.
+        offer = self.offered(parent)
+        child = self.create(name="child")
+        store.save(dict(store.read(child["id"]), parent=parent["id"], offer=offer["id"]))
+        said = self.withdraw(parent, offer["title"])
+        self.assertIn("the user has started it", said["content"][0]["text"])
+        self.assertNotIn("offers", store.read(parent["id"]))
+
+    def test_a_draft_of_a_withdrawn_offer_still_makes_its_task(self):
+        # You opened it, and wrote in it, as its agent withdrew it: what you
+        # create is yours, and shows under the task that offered it.
+        parent = self.create(name="parent")
+        offer, other = self.offered(parent), self.offered(parent, title="Test calc")
+        self.assertNotIn("isError", self.withdraw(parent, offer["title"]))
+        record = roost.Store(str(self.state)).read(parent["id"])
+        reply = self.request("create", directory=record["repo"], name=offer["title"],
+                             prompt=offer["brief"] + " Mine too.", base=record["integrationRef"],
+                             parent=parent["id"], offer=offer["id"], createId=uuid.uuid4().hex[:24],
+                             socket=self.socket, command=record["command"])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["result"]["parent"], reply["result"]["offer"]), (parent["id"], offer["id"]))
+        self.assertEqual(self.offers_listed(parent), [other])
+        self.wait(reply["result"], "ready")
 
     def test_a_task_started_from_an_offer_shows_under_its_parent(self):
         self.git("branch", "develop")

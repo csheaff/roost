@@ -58,7 +58,7 @@ ENDED = ("stopped", "exited", "failed", "crashed")
 TRANSIENT = ("live", "diff", "dirty", "files", "size", "ahead", "behind", "update", "worktreeMissing",
              "prStatus", "unpushed", "lastMessage", "gitStamp", "agentWork", "merging", "landed", "conflicts",
              "sinceLooked", "teardownFailure", "teardownOutput", "worktreePr", "worktreeHead", "branchTip",
-             "leftBehind", "note", "kept", "worktreeCutShort", "sessionOthers")
+             "leftBehind", "note", "kept", "worktreeCutShort", "sessionOthers", "uncommittedDigest")
 LAST_MESSAGE_TAIL = 256 * 1024
 LAST_MESSAGE_LIMIT = 2000
 INTERRUPT_TAIL = 64 * 1024
@@ -996,7 +996,9 @@ def claude_hook_settings(store, task):
         # Roost's own tools, which need no asking: an offer only waits in
         # Roost for you to take it or leave it.
         # Nor does an image, which only shows beside the agent's terminal.
-        allow = ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image"]
+        # Nor taking back an offer of its own.
+        allow = ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image",
+                 "mcp__roost__withdraw_offer"]
         # Nor a page it writes, where you let it show one.
         if task.get("mayShowPages") is True:
             allow.append("mcp__roost__show_widget")
@@ -4596,12 +4598,14 @@ def status_paths(porcelain):
     return paths
 
 
-def changed_files(worktree, base, uncommitted=frozenset(), limit=50):
+def changed_files(worktree, base, uncommitted=frozenset(), limit=50, untracked=None):
     """The task's changed files since BASE, committed or not, at most
     LIMIT of them, and the size of all of them: see `change_size`. Line
     counts are absent for binary files, and untracked files are marked
     so, as are files among UNCOMMITTED, those with changes not yet
-    committed; both come first. A moved file says where from."""
+    committed; both come first. A moved file says where from. UNTRACKED,
+    if given, are the files Git neither tracks nor ignores, as
+    `untracked_paths` has them."""
     files = []
     # Where files were moved from: a move changes the directory it leaves.
     moved = []
@@ -4625,12 +4629,20 @@ def changed_files(worktree, base, uncommitted=frozenset(), limit=50):
         if path in uncommitted:
             file["uncommitted"] = True
         files.append(file)
-    untracked = read_git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
-    files += [dict(path=path, untracked=True) for path in untracked.stdout.split("\0") if path]
+    if untracked is None:
+        untracked = untracked_paths(worktree)
+    files += [dict(path=path, untracked=True) for path in untracked]
     size = change_size(worktree, files, moved)
     # The panel lists them first, so a long list keeps them.
     files.sort(key=lambda file: not (file.get("uncommitted") or file.get("untracked")))
     return files[:limit], size
+
+
+def untracked_paths(worktree):
+    """The files in WORKTREE Git neither tracks nor ignores, each by name,
+    and a repository inside it as its directory."""
+    untracked = read_git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
+    return [path for path in untracked.stdout.split("\0") if path]
 
 
 def change_size(worktree, files, moved=()):
@@ -4787,6 +4799,108 @@ def untracked_files(worktree):
         except OSError:
             pass  # Gone since, or a name that is not UTF-8.
     return kept, large
+
+
+# What `uncommitted_digest` reads of one worktree, in all and of one
+# file: past either, a file counts by its size and modification time.
+DIGEST_READ_LIMIT = 8 * 1024 * 1024
+DIGEST_FILE_LIMIT = LOOK_FILE_LIMIT
+
+
+def uncommitted_digest(worktree, porcelain, untracked):
+    """A digest of what WORKTREE holds that is not yet committed, by
+    content: each file STATUS --porcelain -z output PORCELAIN names as
+    changed, staged or not, and UNTRACKED, those Git neither tracks nor
+    ignores, as `untracked_paths` has them. Equal while what is there is,
+    so an edit that keeps a file's line counts changes it, and staging
+    alone doesn't; None when nothing is uncommitted. A link counts by
+    where it points, which is never read, a submodule by the commit
+    checked out in it, and anything else but a file by its kind. Files
+    larger than DIGEST_FILE_LIMIT, or once DIGEST_READ_LIMIT is read,
+    count by size and modification time instead."""
+    if not porcelain:
+        return None
+    tracked = set()
+    fields = iter(porcelain.split("\0"))
+    for entry in fields:
+        if not entry:
+            break
+        if entry[:2] != "??":
+            tracked.add(entry[3:])
+        if "R" in entry[:2] or "C" in entry[:2]:
+            # Where it moved or was copied from, gone or not.
+            tracked.add(next(fields, ""))
+    tracked.discard("")
+    digest = hashlib.sha256()
+    budget = DIGEST_READ_LIMIT
+    # Every file, where status names only an untracked directory.
+    for path in sorted(tracked.union(untracked)):
+        said, budget = content_of(worktree, path, budget)
+        if path in tracked and said.startswith("kind %o " % stat.S_IFDIR):
+            # A submodule moved to another commit keeps its size.
+            said += " " + read_git(Path(worktree) / path, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
+        digest.update(os.fsencode(path) + b"\0" + said.encode("utf-8", "surrogateescape") + b"\0")
+    return digest.hexdigest()
+
+
+def content_of(worktree, path, budget):
+    """PATH's content in WORKTREE, for `uncommitted_digest`, in a line, with
+    what is left of BUDGET, the bytes it may still read. No link is
+    followed, in PATH's directories either: what Git names under one, as
+    a tracked file whose directory a link replaced, counts as gone. A file
+    that changes kind as it is opened, as to a pipe that would never end,
+    isn't read."""
+    parts = path.rstrip("/").split("/")
+    try:
+        directory = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return "gone", budget
+    try:
+        for part in parts[:-1]:
+            try:
+                inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            except OSError:
+                return "gone", budget
+            os.close(directory)
+            directory = inner
+        return content_in(directory, parts[-1], budget)
+    finally:
+        os.close(directory)
+
+
+def content_in(directory, name, budget):
+    """`content_of` NAME in the directory open as DIRECTORY, a descriptor."""
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except OSError:
+        return "gone", budget
+    executable = "x" if info.st_mode & 0o111 else "-"
+    if stat.S_ISLNK(info.st_mode):
+        try:
+            return "link " + os.readlink(name, dir_fd=directory), budget
+        except OSError:
+            return "gone", budget
+    if not stat.S_ISREG(info.st_mode):
+        # A repository inside this one, or a submodule, by its kind.
+        return "kind %o " % stat.S_IFMT(info.st_mode), budget
+    by_time = "size %s %d %d" % (executable, info.st_size, info.st_mtime_ns)
+    if info.st_size > min(DIGEST_FILE_LIMIT, budget):
+        return by_time, budget
+    # One that can't be read, as on a mount that fails, counts by its
+    # time rather than fail the listing of every task.
+    try:
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(descriptor, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return "gone", budget
+            # Its agent may be writing it.
+            data = file.read(min(DIGEST_FILE_LIMIT, budget) + 1)
+    except OSError:
+        return by_time, budget
+    if len(data) > min(DIGEST_FILE_LIMIT, budget):
+        # It grew as it was read: what was read counts all the same.
+        return by_time, max(0, budget - len(data))
+    return "file %s %s" % (executable, hashlib.sha256(data).hexdigest()), budget - len(data)
 
 
 @contextlib.contextmanager
@@ -4962,7 +5076,7 @@ def add_git_stats(tasks):
         if not there:
             # Nothing there to measure: left out, Emacs keeps the last of it.
             task.update(dirty=False, merging=None, conflicts=None, worktreeHead=None, sinceLooked=None,
-                        diff="", files=[], size=None)
+                        diff="", files=[], size=None, uncommittedDigest=None)
             continue
         # Where that branch is, for Emacs to tell whether its pull request,
         # as GitHub was last asked, has every commit there.
@@ -4981,7 +5095,10 @@ def add_git_stats(tasks):
         dirty = read_git(worktree, "status", "--porcelain", "-z", "--untracked-files=normal")
         task["diff"] = stats.stdout.strip()
         task["dirty"] = bool(dirty.stdout)
-        task["files"], task["size"] = changed_files(worktree, base, status_paths(dirty.stdout))
+        untracked = untracked_paths(worktree)
+        task["files"], task["size"] = changed_files(worktree, base, status_paths(dirty.stdout), untracked=untracked)
+        # For a check run in it to tell whether it changed since, by content.
+        task["uncommittedDigest"] = uncommitted_digest(worktree, dirty.stdout, untracked)
         # A merge under way, as when an update conflicted, with its files in
         # conflict; null otherwise, so Emacs forgets one that has finished.
         task["merging"] = (dict(conflicts=[path for path in read_git(worktree, "diff", "--no-ext-diff", "--no-textconv",
@@ -5743,6 +5860,10 @@ MCP_SHOWS = (
     " The user reads you in a terminal, which draws no images. When they ask to see one, such as a "
     "screenshot, a chart or a diagram you made, or when a picture says it better than words, show it "
     "with show_image rather than only naming its file.")
+# What either is told of an offer that no longer stands.
+MCP_WITHDRAWS = (
+    " When an offer of yours that waits no longer stands, as when that work is done already, it turned out "
+    "wrong, or another offer covers it, withdraw it with withdraw_offer, and say so in your reply.")
 # And of showing a page, where the task may (`mayShowPages`).
 MCP_PAGES = (
     " For something to click or drag, or a diagram you would draw yourself, such as one of what you "
@@ -5756,7 +5877,7 @@ MCP_INSTRUCTIONS = (
     "or a guess, and never work the user turned down. A piece of what you were asked to do stays here, "
     "without an offer. A task you offer starts from the branch this task merges into, without this "
     "task's changes, so offer only work that doesn't need them. Say in your reply what you offered."
-    + MCP_SHOWS)
+    + MCP_WITHDRAWS + MCP_SHOWS)
 # What a conversation's agent is told instead: it is in no project, so the
 # work it finds is always for a task of its own, in a project it names.
 MCP_CONVERSATION_INSTRUCTIONS = (
@@ -5771,7 +5892,7 @@ MCP_CONVERSATION_INSTRUCTIONS = (
     "and branch, which they review and merge; you can't start one yourself, nor do it here. Split a larger piece of "
     "work into tasks that can go on at the same time without changing the same files, and say in each "
     "brief what the others cover. Say in your reply what you offered."
-    + MCP_SHOWS)
+    + MCP_WITHDRAWS + MCP_SHOWS)
 # Images shown together: how many, and their bytes in all, which Emacs
 # takes in one reply.
 SHOWN_MOST = 6
@@ -5855,6 +5976,21 @@ MCP_TOOLS = {
             title=dict(type="string", description="A few words naming it"),
             widget_code=dict(type="string", description="One SVG element, or an HTML fragment"))),
         annotations=dict(readOnlyHint=False, destructiveHint=False, openWorldHint=False)),
+    "withdraw_offer": dict(
+        description=(
+            "Withdraw an offer you made with propose_task that waits for the user, when it no longer "
+            "stands: that work is done already, it turned out wrong, or another offer covers it. It "
+            "returns at once, and the offer no longer waits in Roost. Only this task's own offers, and "
+            "only while they wait: one the user has had you do or dismissed is gone already. A task the "
+            "user has started from it, or is starting, goes on, and a draft they opened from it stays "
+            "theirs to create or close."),
+        inputSchema=dict(type="object", required=["title"], properties=dict(
+            title=dict(type="string", description="The offer's title, as you offered it"))),
+        # It only takes back an offer of its own, which you may never have
+        # seen: nothing of yours goes, so an agent that asks before a tool
+        # that says nothing of itself, as Codex does, needn't ask.
+        annotations=dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,
+                         openWorldHint=False)),
 }
 # The largest page an agent can show.
 PAGE_LIMIT = 512 * 1024
@@ -5967,6 +6103,8 @@ class McpServer:
                     said = "\n".join(known_projects(self.store)) or "Roost has run no task in a project here yet."
                 elif params.get("name") == "show_image":
                     said = show_image(self.store, self.task_id, arguments.get("path"), arguments.get("paths"))
+                elif params.get("name") == "withdraw_offer":
+                    said = withdraw_offer(self.store, self.task_id, arguments.get("title"))
                 elif params.get("name") == "show_widget":
                     said = show_widget(self.store, self.task_id, arguments.get("title"),
                                        arguments.get("widget_code"))
@@ -6128,6 +6266,62 @@ def propose_task(store, task_id, title, brief, project=None):
     return ("Offered. It waits in Roost under this task, where the user can start it as a task of its own, "
             "have you do it here, or dismiss it. Say in your reply what you offered, and don't do the work "
             "unless the user asks.")
+
+
+def withdraw_offer(store, task_id, title):
+    """Take back the offer TITLE that TASK_ID's agent made, as it asks: it
+    no longer waits under that task. Only one that waits, and only its own.
+    What you do with it stays yours: a draft you opened from it keeps its
+    brief and still makes its task, under that one, as a task being made
+    from it goes on (`make_task` takes no offer that has gone)."""
+    title = (text(title) or "").strip()
+    if not title:
+        raise RoostError("Give the title of the offer to withdraw")
+    with store.locked():
+        task = store.read(task_id)
+        # As `propose_task`: once stopped, its offers stay as the question
+        # before finishing it named them.
+        if task.get("status") in ("stopped", "retired"):
+            raise RoostError("This task is %s, so its offers stay for the user" % task["status"])
+        offers = task_offers(task)
+        offer = next((offer for offer in offers if offer["title"] == title), None)
+        if offer is None:
+            waiting = "; ".join("“%s”" % offer["title"] for offer in offers)
+            raise RoostError("No offer of this task titled “%s” waits: the user may have started, taken or "
+                             "dismissed it. %s" % (title, "These wait: " + waiting if waiting
+                                                   else "None of this task's offers waits"))
+        started = offer_started(store, task_id, offer["id"])
+        set_offers(task, [other for other in offers if other["id"] != offer["id"]])
+        store.save(task)
+    if started:
+        # Theirs to finish or not: say so, rather than only that it went.
+        return ("Withdrawn, but the user %s it as a task of its own, which goes on. Tell them in your reply "
+                "that it no longer stands, and why." % started)
+    return ("Withdrawn. It no longer waits in Roost under this task; a draft the user opened from it stays "
+            "theirs. Say in your reply what you withdrew and why.")
+
+
+def offer_started(store, task_id, offer):
+    """How the user has started OFFER, an ID, that TASK_ID's agent made, as
+    words, or None: "has started" where a record names it, as one whose
+    creation was cut short once it was saved, which a listing would take
+    (`taken_offers`), and "is starting" where the note of a creation under
+    way does, held by its request. Or by `settle_creation` undoing one cut
+    short, which is no task, and rare enough to say the same of. Under the
+    registry lock."""
+    def names(record):
+        return (isinstance(record, dict) and record.get("parent") == task_id
+                and text(record.get("offer")) == offer)
+    if any(names(record) for record in store.all()):
+        return "has started"
+    for path in creation_notes(store):
+        with contextlib.suppress(OSError, ValueError), path.open() as note:
+            if names(json.loads(note.read())):
+                try:
+                    fcntl.flock(note, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return "is starting"
+    return None
 
 
 def take_offer(store, task, offer):

@@ -1493,7 +1493,7 @@ TASK."
 
 (defconst roost--measured-fields
   '(diff dirty files size ahead behind update worktreeMissing worktreeBranch worktreeHead worktreePr prStatus
-    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip sessionOthers)
+    unpushed gitStamp agentWork merging landed conflicts pr sinceLooked branchTip sessionOthers uncommittedDigest)
   "A task's fields its host measures for each reply, such as Git statistics.
 They are as new as the reply, whatever its `updatedAt': its pull
 request too, which the host records as it finds one on GitHub.")
@@ -1673,7 +1673,7 @@ A reply to create read before then can come after.")
     ;; in its tmux session, which a listing alone says.
     (dolist (field '(diff dirty files size ahead behind worktreeMissing worktreeBranch worktreeHead worktreePr
                             prStatus unpushed lastMessage gitStamp agentWork merging landed conflicts sinceLooked
-                            branchTip worktreeCutShort sessionOthers))
+                            branchTip worktreeCutShort sessionOthers uncommittedDigest))
       (unless (or (assoc field task)
                   (and (eq field 'prStatus)
                        (not (equal (roost--field task 'pr) (roost--field old 'pr)))))
@@ -4229,10 +4229,20 @@ mouse tries again, or gives up."
                 buttons)))))
 
 (defun roost--compose-header ()
-  "The new task draft's header line: its keys, then buttons."
+  "The new task draft's header line: its keys, then buttons.
+A draft of an offer that no longer waits, as its agent withdrew it or
+another Emacs dismissed it, says so first: the draft is yours now, to
+create or discard."
   (roost--draft-header
    (substitute-command-keys
-    (concat "\\<roost-compose-mode-map> \\[roost-compose-submit] create · \\[roost-compose-cancel] cancel"
+    (concat (when (and (plist-get roost--compose-fields :offer)
+                       (not roost--compose-submitting) (not roost--compose-asked)
+                       ;; Its task listed without it: not one gone with its
+                       ;; host, nor a draft whose own request may have taken it.
+                       (gethash (plist-get roost--compose-fields :parent) roost--tasks)
+                       (not (roost--compose-offer-waiting)))
+              " The offer no longer waits ·")
+            "\\<roost-compose-mode-map> \\[roost-compose-submit] create · \\[roost-compose-cancel] cancel"
             (when (roost--clicks-p) " · click a field to change it")))
    `(,@(when (roost--compose-offer-waiting)
          '((" Dismiss offer " roost-compose-dismiss-offer roost-note-box-button
@@ -9374,9 +9384,12 @@ Roost merges nothing on it, and `m' doesn't wait for it."
 (defun roost--check-state (task)
   "TASK's worktree as its host last measured it, for a check to compare.
 Its own commits and changes alone: not its integration branch or a
-remote's, which move as others merge or fetch."
+remote's, which move as others merge or fetch.  Its changes not yet
+committed by content, as `uncommittedDigest' has them, so an edit that
+keeps their size counts too; by size alone from a helper too old to
+measure that, which leaves the field out."
   (mapcar (lambda (field) (roost--field task field))
-          '(branchTip worktreeBranch worktreeHead dirty diff files)))
+          '(branchTip worktreeBranch worktreeHead dirty diff files uncommittedDigest)))
 
 (defun roost--check-started (key task command buffer)
   "Record that COMMAND started in BUFFER to check TASK, whose key is KEY."
@@ -12231,12 +12244,29 @@ terminal or worktree, or ask which task."
   "b" #'roost-sidebar-mode
   "S" #'roost-dashboard
   "w" #'roost-workload
+  "!" #'roost-doctor
   "q" #'roost-task-info-quit
   "g" #'roost-task-info-refresh)
 
+(defconst roost--roost-menu-items
+  '(["Dashboard" roost-dashboard :visible (not (eq major-mode 'roost-dashboard-mode))]
+    ["New task…" roost-new-task]
+    ["New conversation…" roost-new-conversation]
+    ["Next task needing attention" roost-next-waiting]
+    ["Switch task…" roost-switch-task]
+    ["Search conversations…" roost-search]
+    ["Workload" roost-workload]
+    ["Refresh" roost-refresh]
+    ["Setup check" roost-doctor]
+    ["Sidebar" roost-sidebar-mode :style toggle :selected roost-sidebar-mode]
+    ["Task panel beside terminal" roost-task-panel-mode
+     :style toggle :selected roost-task-panel-mode])
+  "The menu bar's items for the commands of the menu's Roost group.
+Over the dashboard, the sidebar and a task's panel, as their keys are.")
+
 (easy-menu-define roost-task-info-menu roost-task-info-mode-map
   "Menu for a Roost task panel."
-  (cons "Roost" roost--task-menu-items))
+  `("Roost" ,@roost--roost-menu-items "---" ,@roost--task-menu-items))
 
 (defun roost--plain-header-line ()
   "Have this buffer's header line look as its text does.
@@ -14422,6 +14452,7 @@ are told apart."
   "n" #'roost-next-waiting
   "/" #'roost-search
   "w" #'roost-workload
+  "!" #'roost-doctor
   ;; As in Magit, `h' and `?' show every command.
   "h" #'roost-dispatch
   "?" #'roost-dispatch
@@ -14430,13 +14461,7 @@ are told apart."
 (easy-menu-define roost-dashboard-menu roost-dashboard-mode-map
   "Menu for the Roost dashboard."
   `("Roost"
-    ["New task…" roost-new-task]
-    ["Next task needing attention" roost-next-waiting]
-    ["Switch task…" roost-switch-task]
-    ["Refresh" roost-refresh]
-    ["Sidebar" roost-sidebar-mode :style toggle :selected roost-sidebar-mode]
-    ["Task panel beside terminal" roost-task-panel-mode
-     :style toggle :selected roost-task-panel-mode]
+    ,@roost--roost-menu-items
     "---"
     ,@roost--task-menu-items))
 
@@ -15275,7 +15300,9 @@ says only that the host is unreachable."
                                      (roost--host-label host) (roost--one-line error)))
                            width nil nil "…")
                           'face 'roost-status-failed
-                          'help-echo (format "%s\nM-x roost-doctor checks this host" error))
+                          'help-echo (format "%s\n%s checks this host" error
+                                             (substitute-command-keys
+                                              "\\<roost-dashboard-mode-map>\\[roost-doctor]")))
               "\n"))))
 
 (defun roost--insert-empty-dashboard ()
