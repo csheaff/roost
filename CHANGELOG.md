@@ -395,6 +395,13 @@ What each release changes, and what to do when upgrading. Newest first.
   OpenCode say only when a turn starts and ends. `roost-quiet-after`
   sets the 15 minutes, or nil or 0 to turn it off. Nothing to do when
   upgrading.
+- `M-x roost-check` runs a command that checks a task's work, such as
+  `make test`, in its worktree, and the task panel says under `Checks`
+  how it went, run again with `g` in its buffer or stopped, and whether
+  the task's worktree or agent changed since. `roost-check-command`, in
+  your configuration or a project's primary checkout's `.dir-locals.el`
+  (never a task's worktree's), is the command it offers. Nothing to do
+  when upgrading.
 
 ## 0.13.0
 
