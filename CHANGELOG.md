@@ -10,6 +10,42 @@ What each release changes, and what to do when upgrading. Newest first.
   `V` and `g`, and `C-c ?` did nothing there. In the menu, `V` reads
   *Back from conversation* while the page shows. Nothing to do when
   upgrading.
+- Questions and messages read more plainly. Deleting the branch a pull
+  request merged asks "Its pull request #12 merged all of feat. Delete
+  feat too?", the question last. Forgetting a task says "Forgot NAME"
+  even with nothing left behind, as retiring and discarding say what
+  they did. A host that doesn't answer in time is named, not the request
+  it was asked, which for `x` was "discard", and each of them when
+  several don't, with Jira named as Jira. An offer's title is quoted
+  where a question or "Already creating" names it; forgetting a host with one task says "its
+  agent", and the panel's collapse, with the panel off, names its key.
+  Nothing to do when upgrading.
+- A message that names one of Roost's keys names it as you press it where
+  you are: in a task's terminal, where every other key goes to its agent,
+  and in Magit on a task's worktree, after `C-c ?`, as "stop it (C-c ? K)
+  first". That holds for resuming a
+  stopped agent you opened, what `n` says of a task it opens, finishing
+  a merge in Magit after `u`, and `x` on an agent at work. `x` on an agent
+  that asks you something says to answer it in its terminal, where it
+  used to say to wait. Nothing to do when upgrading.
+- Search results (`/`) name their keys in a header line, as the
+  dashboard does: `RET`, `TAB`, `n`, `p`, `g` and `?`, two of which move
+  differently there than in the dashboard. The attempts you compare (`=`)
+  say that `?` on an attempt shows the rest you can do with it, such as
+  finishing the others. Nothing to do when upgrading.
+- `'`, Go to note, works in the dashboard, the sidebar and a task's
+  panel, as every other task key of the menu does; it worked only in
+  Magit. From one of those, the menu's Go to note goes to the notes of
+  the task its heading names, not of the task whose worktree the buffer
+  was opened from. The right-click menu offers Read conversation and Go
+  to note. Nothing to do when upgrading.
+- `roost-risky-paths` names paths whose changes call for a close read,
+  as `.gitignore` patterns (`!`, sets and escapes included, case
+  counting), in your configuration or a project's `.dir-locals.el`; a
+  project on another host is read when you start a task there. A task
+  that changes one gets a `⚑` after its name in the sidebar and
+  dashboard, and its panel names the paths, a moved file by where it
+  was too. Off until you set it. Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.
