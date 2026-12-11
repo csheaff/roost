@@ -48,7 +48,8 @@ worth scrutiny:
   task through Roost's MCP server, whose tool for it, which the task's own
   Claude settings allow without asking, writes a title, a brief and, for
   a task in another project, that project's folder into that task's
-  record. A conversation's agent may also read, without asking, the files
+  record, and whose tool to withdraw one takes only an offer of that task's
+  own out of it, while it waits. A conversation's agent may also read, without asking, the files
   of the projects its host has run tasks in. Opened, the brief becomes a new task's prompt, after
   you read it in the draft; Do it here sends only a fixed line with the
   title.
