@@ -6345,6 +6345,8 @@ BODY gets the window and the last task's key."
 ;; rather than be refused by its host.
 (ert-deftest roost-a-task-with-no-branch-to-merge-into-says-so ()
   (roost-test--isolated
+   ;; Its host counts its commits from where it started, there being no
+   ;; branch to count them against.
    (let ((task (roost--cache-task "dev" (append '((integrationBranch . "") (ahead . 1))
                                                 (roost-test--task nil "ready"))))
          acted asked)

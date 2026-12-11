@@ -5530,7 +5530,10 @@ class Lifecycle(unittest.TestCase):
         worked = self.create(name="worked")
         wt = Path(worked["worktree"])
         (wt / "hello").write_text("work\n")
+        self.assertEqual(self.request("list", full=True)["result"][0]["ahead"], 0)
         self.git("commit", "-qam", "work", cwd=wt)
+        # Its commits count from where it started, so Emacs asks to discard them.
+        self.assertEqual(self.request("list", full=True)["result"][0]["ahead"], 1)
         self.request("stop", id=worked["id"])
         merge = self.request("merge", id=worked["id"])
         self.assertIn("detached HEAD", merge["error"])
