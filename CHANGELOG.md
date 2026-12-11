@@ -11,6 +11,13 @@ What each release changes, and what to do when upgrading. Newest first.
   your configuration or a project's primary checkout's `.dir-locals.el`
   (never a task's worktree's), is the command it offers. Nothing to do
   when upgrading.
+- `roost-risky-paths` names paths whose changes call for a close read,
+  as `.gitignore` patterns (`!`, sets and escapes included, case
+  counting), in your configuration or a project's `.dir-locals.el`; a
+  project on another host is read when you start a task there. A task
+  that changes one gets a `⚑` after its name in the sidebar and
+  dashboard, and its panel names the paths, a moved file by where it
+  was too. Off until you set it. Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.
