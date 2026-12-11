@@ -4,6 +4,10 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- `!`, Setup check, works in the dashboard, the sidebar and a task's
+  panel, as every other key of the menu's Roost group does; it worked
+  only in the menu. The dashboard with no tasks names it in place of
+  `M-x roost-doctor`. Nothing to do when upgrading.
 - An agent withdraws an offer of its own that no longer stands, as when it
   did the work itself or found it wrong, with Roost's new tool
   `withdraw_offer`, and says so in its reply: the offer's row goes. It can
@@ -14,7 +18,6 @@ What each release changes, and what to do when upgrading. Newest first.
   first. Tasks started before get the tool once their agent starts again;
   Claude Code tasks run it without asking, as they do `propose_task`.
   Nothing to do when upgrading.
-
 - A task's conversation set to read (`V`) shows Roost's menu for its task
   on `?` or `C-c ?`, as its panel and its terminal do; with Evil, `?`
   keeps its meaning there and `C-c ?` shows the menu. It had only `q`,
