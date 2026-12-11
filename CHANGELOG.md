@@ -9,6 +9,19 @@ What each release changes, and what to do when upgrading. Newest first.
   differently there than in the dashboard. The attempts you compare (`=`)
   say that `?` on an attempt shows the rest you can do with it, such as
   finishing the others. Nothing to do when upgrading.
+- `'`, Go to note, works in the dashboard, the sidebar and a task's
+  panel, as every other task key of the menu does; it worked only in
+  Magit. From one of those, the menu's Go to note goes to the notes of
+  the task its heading names, not of the task whose worktree the buffer
+  was opened from. The right-click menu offers Read conversation and Go
+  to note. Nothing to do when upgrading.
+- `roost-risky-paths` names paths whose changes call for a close read,
+  as `.gitignore` patterns (`!`, sets and escapes included, case
+  counting), in your configuration or a project's `.dir-locals.el`; a
+  project on another host is read when you start a task there. A task
+  that changes one gets a `⚑` after its name in the sidebar and
+  dashboard, and its panel names the paths, a moved file by where it
+  was too. Off until you set it. Nothing to do when upgrading.
 - `x` no longer offers to delete the branch a task's worktree went to when
   a task works on that branch or merges into it. Its host won't
   delete such a branch, so a yes used to get the whole discard refused.
