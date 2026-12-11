@@ -1933,8 +1933,8 @@ turn watching or the side windows off. Then it fails on:
 
 Windows, buffers, timers and minibuffers are real, and a held reply says what
 its host knew when it was asked; `roost--run` is stubbed. A terminal is
-tmux-control's, stubbed to show at once, except for the commands that open a
-task with `:backend ghostel-tmux`: those run `roost-ghostel-tmux.el` on a
+stubbed to show at once, except for the commands that open a task with
+`:backend ghostel-tmux`: those run `roost-ghostel-tmux.el` on a
 ghostel-tmux stubbed at its public functions, and hold back the session's
 pane, which then comes, or whose tmux client ends first. One test takes each
 way a reply can end through a real process, and another unloads Roost with

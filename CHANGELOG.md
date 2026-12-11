@@ -4,6 +4,21 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- `roost-terminal-backend` is gone: Roost shows terminals with
+  ghostel-tmux alone, as it has by default since 0.13.0, and no longer
+  has a way to show them through tmux-control and Eat. If you still set
+  the option to `tmux-control`, Roost warns once and uses ghostel-tmux.
+  tmux-control's own settings no longer apply to Roost either:
+  `tmux-control-ssh-options`, `tmux-control-default-socket-name` and
+  `tmux-control-remote-tmux-socket-setup`. To upgrade, remove any
+  setting of `roost-terminal-backend` from your configuration, put SSH
+  options you set for tmux-control in `~/.ssh/config`, and set
+  `roost-socket-name` if you had tmux-control use a socket other than
+  `main`; tasks you already have keep their socket. If you changed
+  `tmux-control-remote-tmux-socket-setup`, Roost may not find remote
+  tasks started with it, so retire or forget them before upgrading;
+  Roost's warning says so too. You can uninstall
+  tmux-control and Eat if nothing else uses them.
 - A task started while its project's primary checkout was on a detached
   HEAD has no branch to merge into. Its next step says so and that `B`
   picks one; `m`, `u` and `P` say the same rather than ask and then be

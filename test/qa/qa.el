@@ -18,13 +18,6 @@
 (require 'flymake)
 (require 'roost)
 
-(declare-function tmux-control-pause-log-mode "tmux-control" (&optional arg))
-(declare-function tmux-control--pause-log-took "tmux-control" (start what))
-(defvar tmux-control--pause-log)
-(defvar tmux-control-pause-log-threshold)
-(defvar tmux-control--process)
-(defvar tmux-control--controller)
-
 (defvar qa--errors nil
   "Errors since `qa-take-errors' last ran, newest first, as strings.")
 
@@ -55,48 +48,14 @@ process filters and sentinels, and hooks, which never reach a command."
         (setq qa--messages-seen (point-max)))
       found)))
 
-(defvar qa--pauses-seen nil
-  "The latest of tmux-control's pause notes `qa-take-pauses' has returned.")
-
-(defvar qa--own-work-start nil
-  "When the long request from qa.py running now began, or nil.")
-
-(defun qa--own-work-took (&rest _)
-  "Count the long request from qa.py running now, if any, for the pause log."
-  (when (and qa--own-work-start (fboundp 'tmux-control--pause-log-took))
-    (tmux-control--pause-log-took qa--own-work-start (lambda () "qa.py's own request"))))
-
-(defmacro qa--own-work (&rest body)
-  "Run BODY, a long request from qa.py, such as the sweep, as work of its own.
-The pause log then blames it for the pause it makes, which
-`qa-take-pauses' leaves out: at its end, and at each check the log
-makes while it runs, as timers do when the sweep shows a child frame.
-The server's own functions can't be advised for this: natively
-compiled, they call each other directly."
-  (declare (indent 0))
-  `(let ((qa--own-work-start (float-time)))
-     (unwind-protect
-         (progn ,@body)
-       (qa--own-work-took))))
-
 (defun qa-watch-pauses ()
-  "Note each pause of a second or more, if tmux-control can, and say whether it can."
-  (when (fboundp 'tmux-control-pause-log-mode)
-    (setq tmux-control-pause-log-threshold 1.0)
-    (tmux-control-pause-log-mode 1)
-    ;; Its timer calls the check by name, so advice reaches it.
-    (advice-add 'tmux-control--pause-log-check :before #'qa--own-work-took)
-    t))
+  "Whether pauses of a second or more are noted: not with ghostel-tmux.
+tmux-control, which Roost no longer uses, kept a log of them."
+  nil)
 
 (defun qa-take-pauses ()
-  "The pauses noted since the last call, oldest first, but qa.py's own."
-  (when (boundp 'tmux-control--pause-log)
-    (let ((new (seq-take-while (lambda (note) (not (eq note qa--pauses-seen)))
-                               tmux-control--pause-log)))
-      (when tmux-control--pause-log
-        (setq qa--pauses-seen (car tmux-control--pause-log)))
-      (seq-remove (lambda (note) (string-match-p "qa\\.py's own request took" note))
-                  (reverse new)))))
+  "The pauses noted since the last call: none, see `qa-watch-pauses'."
+  nil)
 
 (defvar qa--collections nil
   "The input that made Emacs collect garbage, newest first.
@@ -191,14 +150,14 @@ Forget them."
     names))
 
 (defun qa-commands-not-run ()
-  "Roost's and tmux-control's commands no journey ran, by name.
+  "Roost's commands no journey ran, by name.
 The sweep runs commands too, but with what they reach outside their
 view stubbed out, so it doesn't count here."
   (let (missing)
     (mapatoms (lambda (symbol)
                 (let ((name (symbol-name symbol)))
                   (when (and (commandp symbol)
-                             (string-match-p "\\`\\(?:roost\\|tmux-control\\)-" name)
+                             (string-match-p "\\`roost-" name)
                              (not (string-match-p "--" name))
                              ;; A major mode comes with the command that
                              ;; shows its buffer.
@@ -207,18 +166,6 @@ view stubbed out, so it doesn't count here."
                              (not (gethash symbol qa--commands-run)))
                     (push name missing)))))
     (sort missing #'string<)))
-
-(defun qa-terminal-pid ()
-  "The process id of the connection behind the selected terminal."
-  (with-current-buffer (window-buffer (selected-window))
-    (if (qa--ghostel-pane-p (current-buffer))
-        (process-id (buffer-local-value 'ghostel-tmux--controller-process
-                                        ghostel-tmux--controller-buffer))
-      (process-id (buffer-local-value 'tmux-control--process
-                                      (or (and (boundp 'tmux-control--controller)
-                                               (buffer-live-p tmux-control--controller)
-                                               tmux-control--controller)
-                                          (current-buffer)))))))
 
 (defun qa-take-errors ()
   "Every error since the last call, oldest first, and forget them."
@@ -611,25 +558,6 @@ diagnostics are in."
         (sit-for 0.1)))
     (and (flymake-diagnostics) t)))
 
-(defun qa-terminal-takes-mouse ()
-  "Whether the program in the selected terminal takes the mouse."
-  (let ((buffer (window-buffer (selected-window))))
-    (and (qa--terminal buffer)
-         (buffer-local-value 'eat--mouse-grabbing-type buffer)
-         t)))
-
-(defun qa-press-terminal ()
-  "Press the mouse in the selected terminal, and never let go.
-So a release the terminal never gets, as when tmux wasn't replying.
-Return nil unless the selected window is a terminal."
-  (let ((window (selected-window)))
-    (when-let* (((qa--terminal (window-buffer window)))
-                (posn (posn-at-point (window-start window) window)))
-      (qa--input "a press in a terminal")
-      (setq unread-command-events
-            (append unread-command-events (list (list 'down-mouse-1 posn))))
-      t)))
-
 (defun qa-goto-row (name)
   "Move point to task NAME's row in the selected window, a list of tasks.
 Return nil when it isn't there."
@@ -771,13 +699,6 @@ still come and reconnect it, as after Roost opened the task it created."
 Each journey starts here, rather than amid the windows the last one left,
 so that one going wrong doesn't take the rest with it.  A question left
 open is dismissed first, with keys."
-  ;; A mouse press left in a terminal: Eat holds every mouse event for it
-  ;; until it sees the release.
-  (when (bound-and-true-p eat--mouse-drag-transient-map-exit)
-    (funcall eat--mouse-drag-transient-map-exit)
-    (setq eat--mouse-drag-transient-map-exit nil
-          eat--mouse-pressed-buttons nil
-          eat--mouse-last-position nil))
   (dolist (frame (frame-list))
     (when (frame-parent frame) (delete-frame frame)))
   (dolist (frame (frame-list))
@@ -909,35 +830,16 @@ ghostel-tmux, and the buffer that stands in for one, go by those."
   "The live screen of terminal BUFFER, a buffer or its name, as lines.
 Right-trimmed, without the trailing blank ones, as `capture-pane' gives
 them; nil when BUFFER isn't a terminal."
-  (catch 'qa-screen
-   (when-let* ((buffer (get-buffer buffer)))
+  (when-let* ((buffer (get-buffer buffer))
+              ((qa--ghostel-pane-p buffer)))
     (with-current-buffer buffer
-      (when (qa--ghostel-pane-p buffer)
-        (let (lines)
-          (dolist (line (split-string (buffer-substring-no-properties
-                                       (or (ghostel--viewport-start) (point-min)) (point-max))
-                                      "\n"))
-            (push (string-trim-right line) lines))
-          (while (and lines (string-empty-p (car lines))) (pop lines))
-          (throw 'qa-screen (vconcat (nreverse lines)))))
-      (when (and (derived-mode-p 'tmux-control-mode) (bound-and-true-p tmux-control--terminal)
-                 (eat-term-live-p tmux-control--terminal))
-        ;; From the start of the line it begins on, which the window shows
-        ;; too: a screen starting partway into a line of history must not
-        ;; read as tmux's.
-        (let ((start (save-excursion (goto-char (eat-term-display-beginning tmux-control--terminal))
-                                     (line-beginning-position)))
-              (end (eat-term-end tmux-control--terminal))
-              lines)
-          ;; Without the invisible cell Eat puts after a wide character.
-          (dolist (line (split-string (apply #'string
-                                             (mapcar #'char-after
-                                                     (seq-remove (lambda (i) (get-text-property i 'invisible))
-                                                                 (number-sequence start (1- end)))))
-                                      "\n"))
-            (push (string-trim-right line) lines))
-          (while (and lines (string-empty-p (car lines))) (pop lines))
-          (vconcat (nreverse lines))))))))
+      (let (lines)
+        (dolist (line (split-string (buffer-substring-no-properties
+                                     (or (ghostel--viewport-start) (point-min)) (point-max))
+                                    "\n"))
+          (push (string-trim-right line) lines))
+        (while (and lines (string-empty-p (car lines))) (pop lines))
+        (vconcat (nreverse lines))))))
 
 (defun qa--rows-short (window)
   "How many rows WINDOW's ghostel-tmux terminal has fewer than WINDOW shows.
@@ -975,12 +877,7 @@ frames do: it has one size, and the taller window shows lines above."
           (if (< (window-start window) screen)
               (max 0 (- (count-lines (window-start window) screen) growing))
             0))
-    (if (and (derived-mode-p 'tmux-control-mode) (bound-and-true-p tmux-control--terminal)
-             (eat-term-live-p tmux-control--terminal))
-        (let ((screen (save-excursion (goto-char (eat-term-display-beginning tmux-control--terminal))
-                                      (line-beginning-position))))
-          (if (< (window-start window) screen) (count-lines (window-start window) screen) 0))
-      0))))
+      0)))
 
 (defun qa--line (window line)
   "WINDOW's LINE, `mode-line-format' or `header-line-format', or nil.
@@ -1194,13 +1091,13 @@ text is measured in pixels.  Return how many ran and the problems, as JSON."
   ;; and leave with-editor no emacsclient for the journeys after.  Loaded
   ;; first, as tests before the sweep load it in `make test'.  One that
   ;; fails to load fails the sweep's tests that need it.
-  (qa--own-work (with-demoted-errors "Loading Magit: %S" (require 'magit nil t)))
+  (with-demoted-errors "Loading Magit: %S" (require 'magit nil t))
   (let ((frame (make-frame '((visibility . nil) (width . 160) (height . 48))))
         (stats nil))
     (unwind-protect
         (with-selected-frame frame
           (let ((inhibit-message t))
-            (setq stats (qa--own-work (ert-run-tests-batch "^roost-sweep-")))))
+            (setq stats (ert-run-tests-batch "^roost-sweep-"))))
       (delete-frame frame)
       ;; The sweep draws its sample tasks in Roost's own buffers, the
       ;; sidebar's among them: draw yours again.

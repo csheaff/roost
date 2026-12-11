@@ -25,9 +25,8 @@
 ;;; Commentary:
 
 ;; Coding agents run in tmux on the task's host.  Roost owns task lifecycle
-;; and observational status events; ghostel-tmux draws the terminals, or
-;; tmux-control if you choose it (`roost-terminal-backend').  JSON RPC
-;; over SSH is asynchronous.  Files and Magit use TRAMP.  Stopping an agent
+;; and observational status events; ghostel-tmux draws the terminals.
+;; JSON RPC over SSH is asynchronous.  Files and Magit use TRAMP.  Stopping an agent
 ;; keeps its work.
 
 ;;; Code:
@@ -124,7 +123,6 @@
 (defvar magit-refresh-buffer-hook)
 (defvar magit-buffer-log-args)
 (defvar magit-insert-section--current)
-(defvar tmux-control-session-activity)
 (defvar server-process)
 (defvar server-socket-dir)
 (defvar server-name)
@@ -210,101 +208,98 @@ Existing tasks keep their branch."
   :type 'string)
 
 (defcustom roost-socket-name nil
-  "Tmux socket, or nil for \"main\", or tmux-control's when it shows the terminals."
+  "Tmux socket, or nil for \"main\"."
   :type '(choice (const nil) string))
 
-(defcustom roost-terminal-backend 'ghostel-tmux
-  "The package that shows a task's tmux session in Emacs.
-`ghostel-tmux' draws it through Ghostel, and needs Ghostel 0.68.0 and
-ghostel-tmux 0.4.0 or newer.  `tmux-control' draws it through Eat, and
-needs tmux-control 0.8.2 or newer, which Roost does not install.  Set
-it before you open a task: the terminals of one package are not the
-other's."
-  :type '(choice (const :tag "ghostel-tmux, through Ghostel" ghostel-tmux)
-                 (const :tag "tmux-control, through Eat" tmux-control))
-  :package-version '(roost . "0.13.0"))
+(defvar roost-terminal-backend)
+(make-obsolete-variable 'roost-terminal-backend
+                        "Roost shows terminals with ghostel-tmux alone." "0.14.0")
 
 ;;;; The package that shows a terminal
 
-;; Roost reaches a task's terminal through the functions below and two
-;; hooks.  Each calls the function of that name in tmux-control, or in
-;; roost-ghostel-tmux.el, which gives ghostel-tmux the same ones.
+;; Roost reaches a task's terminal through the functions below and a
+;; hook.  Each calls the function of that name in roost-ghostel-tmux.el,
+;; which gives ghostel-tmux what Roost asks of a terminal.
 
-(defun roost--tmux-library ()
-  "The library that holds what `roost-terminal-backend' names."
-  (if (eq roost-terminal-backend 'ghostel-tmux) 'roost-ghostel-tmux 'tmux-control))
+(defun roost--ghostel-tmux-installed-p ()
+  "Whether ghostel-tmux, which shows terminals, is loaded or can be."
+  (or (featurep 'roost-ghostel-tmux) (featurep 'ghostel-tmux)
+      (locate-library "ghostel-tmux")))
 
-(defun roost--tmux-installed-p (package)
-  "Whether PACKAGE, which shows terminals, is loaded or can be."
-  (or (featurep (roost--tmux-library)) (featurep package)
-      (locate-library (symbol-name package))))
+(defun roost--old-terminal-backend ()
+  "What `roost-terminal-backend' is still set to, or nil.
+A value saved by Customize counts too, as a defcustom that is gone
+leaves it unset."
+  (cond ((boundp 'roost-terminal-backend) roost-terminal-backend)
+        ((get 'roost-terminal-backend 'saved-value)
+         (ignore-errors
+           (eval (car (get 'roost-terminal-backend 'saved-value)) t)))))
 
 (defun roost--tmux-load ()
-  "Load the library of `roost-terminal-backend'.
-Say which package is missing, and what else can show the terminals."
-  (let ((package (if (eq roost-terminal-backend 'ghostel-tmux) 'ghostel-tmux 'tmux-control)))
-    (unless (roost--tmux-installed-p package)
-      (user-error "Roost shows terminals with %s, which is not installed: install it, or set `roost-terminal-backend' to `%s'"
-                  package (if (eq package 'ghostel-tmux) 'tmux-control 'ghostel-tmux))))
-  (require (roost--tmux-library)))
+  "Load roost-ghostel-tmux.el, saying so if ghostel-tmux is not installed.
+Warn once if you still set `roost-terminal-backend' to another package."
+  (let ((old (roost--old-terminal-backend)))
+    (when (and old (not (eq old 'ghostel-tmux))
+               (not (get 'roost-terminal-backend 'roost-warned)))
+      (put 'roost-terminal-backend 'roost-warned t)
+      (display-warning
+       'roost
+       (concat "`roost-terminal-backend' is gone: Roost shows terminals with ghostel-tmux.  Remove the setting."
+               (when (eq old 'tmux-control)
+                 "  tmux-control's settings no longer apply: SSH options go in ~/.ssh/config, and `roost-socket-name' names the tmux socket new tasks use.")
+               (when (and (eq old 'tmux-control) (roost--own-socket-setup-p))
+                 "  Roost no longer runs `tmux-control-remote-tmux-socket-setup', which you changed: it may not find remote tasks started with it, so retire or forget them, or put that setting back.")))))
+  (unless (roost--ghostel-tmux-installed-p)
+    (user-error "Roost shows terminals with ghostel-tmux, which is not installed: M-x roost-doctor says how"))
+  (require 'roost-ghostel-tmux))
 
 (defmacro roost--tmux-bound-p (name)
-  "Whether the terminal package is loaded far enough to have function NAME.
+  "Whether roost-ghostel-tmux.el is loaded far enough to have function NAME.
 NAME is a string, such as \"buffer-host\"."
-  `(fboundp (if (eq roost-terminal-backend 'ghostel-tmux)
-                ',(intern (concat "roost-ghostel-tmux-" name))
-              ',(intern (concat "tmux-control-" name)))))
-
-(defun roost--terminal-images ()
-  "The protocol of the images the terminal package draws, or `:false'.
-For a task's host, whose agent may send images once it knows: Ghostel
-draws those of the Kitty graphics protocol, and Eat draws none tmux
-passes on."
-  (if (eq roost-terminal-backend 'ghostel-tmux) "kitty" :false))
+  `(fboundp ',(intern (concat "roost-ghostel-tmux-" name))))
 
 (defconst roost--remote-tmux-socket-setup
   "fs=$(stat -f -c %T \"$HOME\" 2>/dev/null); case \"$fs\" in nfs|nfs4|lustre|gpfs|cifs|smb*|afs) d=\"/tmp/tmux-$(id -u)-sock\";; *) d=\"$HOME/.tmux-sock\";; esac; mkdir -p \"$d\" && chmod 700 \"$d\" && export TMUX_TMPDIR=\"$d\""
-  "Shell snippet run before tmux on a remote host, with ghostel-tmux.
-As tmux-control has it in `tmux-control-remote-tmux-socket-setup', so a
-host's tasks are found whichever package shows them.")
+  "Shell snippet run before tmux on a remote host.
+The helper runs it, and so does ghostel-tmux, so both find one tmux
+server: a home directory on a network file system keeps its socket in
+/tmp.")
 
-(defvar tmux-control-default-socket-name)
 (defvar tmux-control-remote-tmux-socket-setup)
-(defvar tmux-control-ssh-options)
+
+(defun roost--own-socket-setup-p ()
+  "Whether `tmux-control-remote-tmux-socket-setup' is not Roost's own.
+tmux-control's default is the same snippet, so a host's tmux server was
+found whichever package showed its terminals; another keeps its socket
+where Roost no longer looks."
+  (and (boundp 'tmux-control-remote-tmux-socket-setup)
+       tmux-control-remote-tmux-socket-setup
+       (not (equal tmux-control-remote-tmux-socket-setup
+                   roost--remote-tmux-socket-setup))))
 
 (defun roost--tmux-socket-setup ()
-  "Shell snippet the helper runs before tmux on a remote host, or nil.
-The terminal package runs the same, so both find one tmux server."
-  (if (eq roost-terminal-backend 'ghostel-tmux)
-      roost--remote-tmux-socket-setup
-    (require 'tmux-control nil t)
-    (bound-and-true-p tmux-control-remote-tmux-socket-setup)))
+  "Shell snippet the helper runs before tmux on a remote host."
+  roost--remote-tmux-socket-setup)
 
 (declare-function roost-ghostel-tmux-buffer-p "roost-ghostel-tmux" ())
 
 (defun roost--tmux-buffer-p (&optional buffer)
-  "Whether BUFFER, or the current one, is in the terminal package's mode.
+  "Whether BUFFER, or the current one, is a terminal of a tmux session.
 Its session says whether it is a task's."
   (with-current-buffer (or buffer (current-buffer))
-    (if (eq roost-terminal-backend 'ghostel-tmux)
-        (and (fboundp 'roost-ghostel-tmux-buffer-p) (roost-ghostel-tmux-buffer-p))
-      (derived-mode-p 'tmux-control-mode))))
+    (and (fboundp 'roost-ghostel-tmux-buffer-p) (roost-ghostel-tmux-buffer-p))))
 
 (defmacro roost--define-tmux (name args doc)
   "Define roost--tmux-NAME, taking ARGS, with DOC.
-It calls tmux-control's function NAME or roost-ghostel-tmux's."
+It calls roost-ghostel-tmux's function NAME."
   (declare (indent defun) (doc-string 3))
   (let ((passed (remq '&optional args))
-        (tmux-control (intern (format "tmux-control-%s" name)))
         (ghostel-tmux (intern (format "roost-ghostel-tmux-%s" name))))
     `(progn
-       (declare-function ,tmux-control "tmux-control" ,args)
        (declare-function ,ghostel-tmux "roost-ghostel-tmux" ,args)
        (defun ,(intern (format "roost--tmux-%s" name)) ,args
          ,doc
-         (if (eq roost-terminal-backend 'ghostel-tmux)
-             (,ghostel-tmux ,@passed)
-           (,tmux-control ,@passed))))))
+         (,ghostel-tmux ,@passed)))))
 
 (roost--define-tmux connect-or-switch (host socket-name session)
   "Show tmux SESSION from HOST and SOCKET-NAME in the selected window.")
@@ -1119,12 +1114,8 @@ in, such as the temporary directory here: searching it for each module
 took seconds once it held a million files, and a module someone left
 there would run as you."
   (if host
-      ;; First, as it loads tmux-control, whose SSH options follow.
       (let ((socket-setup (roost--tmux-socket-setup)))
-        (append (list "ssh" "-T" "-o" "BatchMode=yes")
-                (or (and (eq roost-terminal-backend 'tmux-control)
-                         (bound-and-true-p tmux-control-ssh-options))
-                    '("-o" "ConnectTimeout=8"))
+        (append (list "ssh" "-T" "-o" "BatchMode=yes" "-o" "ConnectTimeout=8")
                 (roost--ssh-share-options)
                 (list "--" host
                       (concat (when socket-setup
@@ -2958,38 +2949,6 @@ That is its tab in each frame, or its perspective where that is current."
 
 ;;;; Opening tasks
 
-(defun roost--quiet-session-activity (task)
-  "Keep TASK's tmux session out of tmux-control's activity corner.
-The corner names other sessions that printed anything, an agent at work
-included; Roost already says when an agent needs you, and its commands
-switch to the task, not only its terminal.  tmux-control flags a session
-from the buffer holding its connection, so that is where this is set."
-  (dolist (buffer (buffer-list))
-    (when (and (get-buffer-process buffer)
-               (eq roost-terminal-backend 'tmux-control)
-               (roost--tmux-bound-p "buffer-session")
-               (with-current-buffer buffer
-                 (and (equal (roost--tmux-buffer-session) (roost--field task 'session))
-                      (equal (roost--tmux-buffer-host) (roost--field task 'host))
-                      (equal (roost--tmux-buffer-socket-name) (roost--field task 'socket)))))
-      (with-current-buffer buffer
-        (setq-local tmux-control-session-activity nil)))))
-
-(defun roost--switch-session (host socket session)
-  "Open the task whose own tmux session is SESSION on HOST and SOCKET.
-For `tmux-control-switch-session-functions': switching to a task's
-session from a terminal opens the task, in its workspace and beside its
-panel, rather than inside the workspace of the task you were in."
-  (let ((tasks (seq-filter (lambda (task)
-                             (and (equal (roost--field task 'host) host)
-                                  (equal (roost--field task 'socket) socket)
-                                  (equal (roost--field task 'session) session)))
-                           (roost-tasks))))
-    ;; A session shared by tasks from before each had its own is no one's.
-    (when (and tasks (null (cdr tasks)))
-      (roost-open-task (car tasks))
-      t)))
-
 (defun roost--keep-terminal-in-its-workspace ()
   "Keep the current buffer, a terminal, out of other tasks' workspaces.
 For `after-change-major-mode-hook': a terminal reconnecting in the
@@ -3025,10 +2984,9 @@ without showing it: one you show it in is yours."
 (defun roost--gather-task-terminals (&optional buffer)
   "Add the terminals of the current perspective's task to it.
 For `persp-switch-hook', and with BUFFER for
-`tmux-control-window-buffer-functions'.  perspective.el adds a buffer
-when it is shown, but tmux-control makes a buffer for a tmux window
-you haven't visited without showing it, when
-`tmux-control-window-buffers' is `all'.  BUFFER goes in its task's
+`roost-ghostel-tmux-window-buffer-functions'.  perspective.el adds a
+buffer when it is shown, but ghostel-tmux can make a buffer for a tmux
+window you haven't visited without showing it.  BUFFER goes in its task's
 perspective now in each frame where that is current, and otherwise
 when it becomes so."
   (if buffer
@@ -3110,7 +3068,7 @@ Nil for a view of a terminal, such as its scrollback, too."
 (defun roost--still-there-p (window shown place frame &optional keys)
   "Whether you are still where you were: in WINDOW, which showed SHOWN.
 Or in the same terminal in FRAME, WINDOW's, at PLACE as
-`roost--terminal-place' said of SHOWN then, which tmux-control shows
+`roost--terminal-place' said of SHOWN then, which the terminal shows
 another way meanwhile: as it tiles a split terminal again, when the
 minibuffer gives back the lines it took, a window can show another
 pane's buffer, or another window the one you were in."
@@ -3131,8 +3089,7 @@ reports late, as over a slow connection or once the minibuffer has
 closed, builds the split again there.
 NEEDS: ghostel-tmux to leave a window that shows another buffer out of
 its split."
-  (and (eq roost-terminal-backend 'ghostel-tmux)
-       (eql keys num-input-keys)
+  (and (eql keys num-input-keys)
        (eq (selected-window) window)
        (not (eq (window-buffer window) shown))
        (with-current-buffer (window-buffer window) (roost--tmux-buffer-p))))
@@ -3190,14 +3147,8 @@ not another task's: they keep their grid."
 (defun roost--display-task (task &optional target-pane)
   "Display TASK after ownership validation, selecting TARGET-PANE if supplied."
   (roost--tmux-load)
-  ;; ghostel-tmux has no command that switches a terminal's session.
-  (when (eq roost-terminal-backend 'tmux-control)
-    (add-hook 'tmux-control-switch-session-functions #'roost--switch-session))
   (add-hook 'after-change-major-mode-hook #'roost--keep-terminal-in-its-workspace 90)
-  (add-hook (if (eq roost-terminal-backend 'ghostel-tmux)
-                'roost-ghostel-tmux-window-buffer-functions
-              'tmux-control-window-buffer-functions)
-            #'roost--gather-task-terminals)
+  (add-hook 'roost-ghostel-tmux-window-buffer-functions #'roost--gather-task-terminals)
   (add-hook 'persp-switch-hook #'roost--gather-task-terminals)
   (roost--leave-side-window)
   (roost--activate-workspace task)
@@ -3206,7 +3157,6 @@ not another task's: they keep their grid."
     (select-window window))
   (roost--tmux-connect-or-switch (roost--field task 'host) (roost--field task 'socket)
                                   (roost--field task 'session))
-  (roost--quiet-session-activity task)
   ;; Explicit window hop also works before the pane map arrives on connect.
   (let ((window (roost--field task 'windowId))
         (pane (or target-pane (roost--field task 'paneId))))
@@ -3257,8 +3207,7 @@ has it for Roost's own buffers.
 NEEDS: ghostel-tmux to count a window that shows another buffer out of
 its split."
   (lambda ()
-    (if (and (eq roost-terminal-backend 'ghostel-tmux)
-             (roost--tiled-pane-window-p (selected-window)))
+    (if (roost--tiled-pane-window-p (selected-window))
         (let ((roost--beside-panes t)
               (display-buffer-overriding-action
                '((display-buffer-reuse-window roost--display-beside-tiles))))
@@ -3531,7 +3480,7 @@ says once the terminal shows."
                                        (when (= generation roost--open-generation)
                                          (message "%s" opening)))))))
          ;; Unless you have opened another task since, or shown something
-         ;; else, such as tmux-control's pager, or the task went.
+         ;; else, such as a pager, or the task went.
          (still-wanted (lambda ()
                          (and (= generation roost--open-generation)
                               (not (when (roost--went-p key listed)
@@ -3887,7 +3836,8 @@ EXTRA is an alist of further request fields, such as the issue."
            ,(cons 'worktreeInTerminal t)
            ,(cons 'branchPrefix roost-branch-prefix)
            ,(cons 'programStatus (if roost-program-status t :false))
-           ,(cons 'terminalImages (roost--terminal-images))
+           ;; Ghostel draws the images of the Kitty graphics protocol.
+           ,(cons 'terminalImages "kitty")
            ,(cons 'mayOffer (if roost-agent-offers t :false))
            ,(cons 'mayShowPages (if (and roost-agent-offers roost-agent-pages) t :false))
            ;; And one as it is written, which only an Emacs on the task's
@@ -3897,10 +3847,7 @@ EXTRA is an alist of further request fields, such as the issue."
            ,(cons 'remoteControl (if roost-remote-control t :false))
            ,(cons 'leavePr (if roost-leave-pull-requests t :false))
            ,(cons 'size (roost--terminal-size))
-           ,(cons 'socket (or roost-socket-name
-                              (and (eq roost-terminal-backend 'tmux-control)
-                                   (bound-and-true-p tmux-control-default-socket-name))
-                              "main"))
+           ,(cons 'socket (or roost-socket-name "main"))
            . ,extra)
      (lambda (task)
        (cl-incf (gethash host roost--revisions 0))
@@ -4525,8 +4472,8 @@ Given with no SEED, DIRECTORY moves a written draft there too, unless
     (roost--pop-to-buffer-in-place buffer)))
 
 (defun roost--tiled-pane-window-p (window)
-  "Whether WINDOW shows a pane of a terminal tmux-control has tiled.
-tmux-control arranges those windows itself: a buffer shown in one is
+  "Whether WINDOW shows a pane of a terminal ghostel-tmux has tiled.
+ghostel-tmux arranges those windows itself: a buffer shown in one is
 taken back at the next change of layout, and the selection with it."
   (with-current-buffer (window-buffer window)
     (and (roost--tmux-buffer-p)
@@ -5743,7 +5690,7 @@ resume those too."
 (defun roost--resume-parameters (task)
   "What a request to resume TASK says besides which task."
   `((programStatus . ,(if roost-program-status t :false))
-    (terminalImages . ,(roost--terminal-images))
+    (terminalImages . "kitty")
     (size . ,(roost--terminal-size task))))
 
 (defun roost--crashed-with (task)
@@ -9623,7 +9570,7 @@ is.  It attaches to the task's tmux session, over SSH for a task on
 another host.  While it is attached, the window takes that terminal's
 size, as tmux gives a window to the client used last, and Emacs shows
 the agent at that size too; it has its own back once the other
-terminal detaches, or at once with \\[tmux-control-adopt-window-size]."
+terminal detaches."
   (interactive)
   (setq task (roost--choose task))
   (unless (roost--field task 'live)
@@ -17046,7 +16993,7 @@ They have no side windows, and each poll comes here."
 Runs from `window-configuration-change-hook'.  The side windows change
 just after redisplay rather than during it: Emacs records window sizes as
 its window change hooks finish, so a resize made from one of them would go
-unreported to other packages, such as tmux-control resizing a terminal."
+unreported to other packages, such as one resizing a terminal."
   (unless (timerp roost--layout-timer)
     (setq roost--layout-timer
           (run-at-time 0 nil (lambda ()
@@ -17230,8 +17177,6 @@ Requests under way go too, as their replies would find no Roost to take them."
   (dolist (process (copy-sequence roost--requests))
     (process-put process 'roost-dropped t)
     (delete-process process))
-  (remove-hook 'tmux-control-switch-session-functions #'roost--switch-session)
-  (remove-hook 'tmux-control-window-buffer-functions #'roost--gather-task-terminals)
   (remove-hook 'roost-ghostel-tmux-window-buffer-functions #'roost--gather-task-terminals)
   (remove-hook 'after-change-major-mode-hook #'roost--keep-terminal-in-its-workspace)
   (remove-hook 'persp-switch-hook #'roost--gather-task-terminals)
@@ -17579,9 +17524,6 @@ RESULT is `pending', a list of checks, or (error . MESSAGE).")
             (lm-header "Version")))
         "installed")))
 
-(defconst roost--tmux-control-version "0.8.2"
-  "The oldest tmux-control Roost works with, when it is the terminal package.")
-
 (defconst roost--ghostel-tmux-version "0.4.0"
   "The oldest ghostel-tmux Roost works with, as its Package-Requires says.")
 
@@ -17607,17 +17549,10 @@ URL is where to get it.  LIBRARY is NAME unless given."
     (delq nil
           (list (list "Emacs" (version<= "29.1" emacs-version) emacs-version
                       "Roost needs Emacs 29.1 or newer")
-                (if (eq roost-terminal-backend 'ghostel-tmux)
-                    (roost--doctor-library "ghostel-tmux" roost--ghostel-tmux-version
-                                           "https://github.com/dakra/ghostel-tmux")
-                  (roost--doctor-library "tmux-control" roost--tmux-control-version
-                                         "https://github.com/csheaff/tmux-control"))
-                (if (eq roost-terminal-backend 'ghostel-tmux)
-                    (roost--doctor-library "Ghostel" roost--ghostel-version
-                                           "https://github.com/dakra/ghostel" "ghostel")
-                  (list "Eat" (locate-library "eat") (roost--library-version "eat")
-                        "Install eat from NonGNU ELPA (tmux-control renders through it)"
-                        (locate-library "eat")))
+                (roost--doctor-library "ghostel-tmux" roost--ghostel-tmux-version
+                                       "https://github.com/dakra/ghostel-tmux")
+                (roost--doctor-library "Ghostel" roost--ghostel-version
+                                       "https://github.com/dakra/ghostel" "ghostel")
                 (list "Magit" (or (locate-library "magit") 'optional) (roost--library-version "magit")
                       "Optional: review (r) falls back to Dired" (locate-library "magit"))
                 (list "Host helper" (file-readable-p helper) (if (file-readable-p helper) "found" "missing")
