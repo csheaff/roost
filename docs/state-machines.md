@@ -305,8 +305,8 @@ Open: none.
 Kind: implicit, a field of the record and not a machine of its own. Lives in:
 `offers` (a list of `{id, title, brief, at}`), `offersAt`, and `parent` on a task
 started from one. With `roost-agent-offers` on, a task's record has `mayOffer`,
-and its agent runs the helper as an MCP server (`McpServer`), whose one tool,
-`propose_task`, writes `offers`.
+and its agent runs the helper as an MCP server (`McpServer`), whose tools
+`propose_task` and `withdraw_offer` write `offers`.
 
 | State | Meaning | How you can tell |
 | --- | --- | --- |
@@ -319,7 +319,10 @@ Invariants:
   request stay as they were; `offersAt` orders replies instead
   (`roost--newer-offers` in Emacs). (`set_offers`.)
 - I3. Taking one changes nothing else, and taking one already taken changes nothing.
-  (`take_offer`.)
+  (`take_offer`.) Nor does its agent withdrawing one, which only it can, and only
+  while it waits; and what you do with it stays yours: a task being made from it goes
+  on, and a draft you opened from it keeps its brief and still makes its task, as
+  `make_task` takes no offer that has gone. (`withdraw_offer`, `offer_started`.)
 - I4. What you read is what an agent gets: a title or brief that holds a control
   character, or one that doesn't show as itself, is refused before it is recorded.
   (`hidden_character`.)
@@ -338,6 +341,9 @@ Invariants:
 | None, Waiting | agent offers | fewer than 3, or the title waits already | Waiting | added, or its brief replaced under its ID | `propose_task` |
 | Waiting | agent offers | 3 wait, a new title | Waiting | refused; the agent is told to mention it | `propose_task` |
 | any | agent offers | task `stopped` or `retired` | as it was | refused | `propose_task` |
+| Waiting | agent withdraws one, by its title | it waits | Waiting or None | dropped | `withdraw_offer` |
+| Waiting | agent withdraws one | the note of a creation under way, or a task's record, names it | Waiting or None | dropped; that task goes on, and the agent is told to tell you the offer no longer stands | `withdraw_offer`, `offer_started` |
+| any | agent withdraws one | none of its offers by that title waits, or task `stopped` or `retired` | as it was | refused, naming those that wait | `withdraw_offer` |
 | Waiting | you open it | | Waiting | none: looking at it decides nothing | `roost--compose-offer` |
 | Waiting | you have its agent do it here, or dismiss it, from its row or its draft | | Waiting or None | dropped | `take_offer` |
 | Waiting | a task is made from it | | Waiting or None | dropped; Emacs lists the host again, so its row goes | `make_task`, `take_offer` |
@@ -351,13 +357,20 @@ Invariants:
 back an offer you took, or hides one made since. `test/formal/task_on_host` checks
 what finishing a task takes as `OffersTold`: a request is refused for an offer its
 question didn't name, and a stopped task takes no offer, so none arrives after that,
-as while its worktree goes, to go with it unseen.
+as while its worktree goes, to go with it unseen. Neither models an agent withdrawing an
+offer: it only takes one away, under the registry lock and stamped as a take is, which
+can break neither rule, and a stopped task's agent withdraws nothing.
 
 In Emacs, opening an offer shows it as an ordinary
 [new task draft](#the-new-task-draft), and the offer waits on under its task until a
 task is made from it, its agent does it, or you dismiss it. The draft's states are its
 own, though what it says includes the task it shows under, so
-a late reply leaves a draft moved elsewhere and back. The draft knows its offer only to
+a late reply leaves a draft moved elsewhere and back. A draft whose offer no longer waits
+under its task, still listed, as its agent withdrew it or another Emacs dismissed it, says
+so first in its header, has no Dismiss offer, and asks before it closes: its brief is in
+it alone. Do it here on an offer its agent withdrew since Emacs last listed it sends the
+line all the same, and its take changes nothing: the agent reads it knowing why it
+withdrew. The draft knows its offer only to
 show it again as you left it, to give way to another offer while its brief is as it
 came, to close without a question then, and to dismiss it from its header. Do it here is an ordinary
 [send](#the-send-id) of a fixed line, with a send ID of the task's and the offer's IDs
@@ -3995,7 +4008,7 @@ registry lock.
 | `shellPaneId` | `shell`, `spawn`, `stop` | yes |
 | `name`, `task`, `renamedAt` | `rename` | yes |
 | `setupComplete`, `copyComplete`, `submodulesComplete`, `allSubmodules`, `worktreeComplete` | `runner`, `make_worktree` | yes, fresh read each |
-| `offers`, `offersAt` | `propose_task`, `take_offer`, `make_task` and `list_tasks` (the parent's, through `take_offer`) | yes |
+| `offers`, `offersAt` | `propose_task`, `withdraw_offer`, `take_offer`, `make_task` and `list_tasks` (the parent's, through `take_offer`) | yes |
 | `mayOffer`, `parent`, `parentName`, `offer` | `make_task` | yes; never changed |
 | `conversation`, `remoteControl`, `forkSession`, `forkedFrom`, `attempt` | `make_task` | yes; never changed |
 | `baseRef`, `baseCommit`, `integrationBranch`, `integrationRef`, `retargetedAt` | `make_task`, `retarget` | yes |

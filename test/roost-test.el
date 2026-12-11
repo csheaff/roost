@@ -135,6 +135,7 @@ ghostel-tmux, the default, choose it themselves."
          (roost--held-notices nil) (roost--notice-timer nil) (roost--resuming nil)
          (roost--side-widths nil)
          (roost--checks (make-hash-table :test 'equal))
+         (roost--doctor-results nil) (roost--doctor-generation 0)
          (roost--quiet-notes (make-hash-table :test 'equal))
          (roost--host-clocks (make-hash-table :test 'equal))
          ;; Tests' events are fixed in time, long past: a test of quiet
@@ -554,6 +555,35 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                             (gethash (roost--key task) roost--tasks)))
              (should (roost--check-changed-since-p (gethash (roost--key task) roost--tasks)
                                                    (gethash (roost--key task) roost--checks)))))
+       (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+;; An edit that keeps a file's line counts, made with the agent idle.
+(ert-deftest roost-a-check-is-changed-by-content-of-the-same-size ()
+  (roost-test--isolated
+   (let* ((sized '((updatedAt . "2026-10-03T19:00:00+00:00") (dirty . t) (diff . "1 file changed, 1 insertion(+)")
+                   (files ((path . "hello") (added . 1) (deleted . 0) (uncommitted . t)))))
+          (task (roost--cache-task nil (append '((uncommittedDigest . "one")) sized (roost-test--task))))
+          (changed (lambda ()
+                     (roost--check-changed-since-p (gethash (roost--key task) roost--tasks)
+                                                   (gethash (roost--key task) roost--checks))))
+          (started nil) buffer)
+     (unwind-protect
+         (cl-letf (((symbol-function 'read-shell-command) (lambda (&rest _) "make test")))
+           (roost-test--checking started
+             (setq buffer (roost-check task))
+             (roost--check-finished buffer "finished\n")
+             (should-not (funcall changed))
+             ;; A quiet poll, which measures no Git, keeps what the last
+             ;; full one measured.
+             (roost--cache-task nil (append sized (roost-test--task)))
+             (should (equal (roost--field (gethash (roost--key task) roost--tasks) 'uncommittedDigest) "one"))
+             (should-not (funcall changed))
+             ;; The same size, other content.
+             (roost--cache-task nil (append '((uncommittedDigest . "two")) sized (roost-test--task)))
+             (should (funcall changed))
+             (with-temp-buffer
+               (roost--insert-local-check (gethash (roost--key task) roost--tasks))
+               (should (string-match-p "The task changed since it ran" (buffer-string))))))
        (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
 (ert-deftest roost-a-check-shows-in-the-panel-without-other-checks ()
@@ -6338,6 +6368,50 @@ BODY gets the window and the last task's key."
        (unless (memq command '(roost-task-info))
          (should (seq-find (lambda (item) (and (vectorp item) (eq (aref item 1) command)))
                            roost--task-menu-items)))))))
+
+;; The menu's commands beyond one task work by the same key in the
+;; dashboard, the sidebar and a task's panel, so the menu teaches keys
+;; that need no menu there.  But for a view's own: `S' in the dashboard
+;; is the dashboard, and `g' in a panel redraws that panel.
+(ert-deftest roost-the-menus-roost-keys-work-in-the-dashboard-and-panel ()
+  (roost-test--isolated
+   (let (keys)
+     (cl-labels ((walk (node in-task)
+                   (when-let* ((items (cond ((vectorp node) (append node nil))
+                                            ((proper-list-p node) node))))
+                     (if (and (memq :command items) (memq :key items))
+                         (unless in-task
+                           (push (cons (cadr (memq :key items)) (cadr (memq :command items))) keys))
+                       (let ((task (or in-task
+                                       (seq-some (lambda (item)
+                                                   (and (proper-list-p item) (keywordp (car item))
+                                                        (eq (plist-get item :description)
+                                                            'roost--dispatch-task-description)))
+                                                 items))))
+                         (dolist (item items) (walk item task)))))))
+       (walk (get 'roost-dispatch 'transient--layout) nil))
+     (should (equal (cdr (assoc "!" keys)) 'roost-doctor))
+     (pcase-dolist (`(,key . ,command) keys)
+       (pcase-dolist (`(,map . ,own) `((,roost-dashboard-mode-map "S")
+                                       (,roost-sidebar-list-mode-map)
+                                       (,roost-task-info-mode-map "g")))
+         (unless (member key own)
+           (should (equal (list key (keymap-lookup map (key-description (kbd key))))
+                          (list key command))))))
+     ;; With nothing to list, the dashboard names the key, not M-x.
+     (with-temp-buffer
+       (roost-dashboard-mode)
+       (let ((inhibit-read-only t))
+         (cl-letf (((symbol-function 'roost--hosts) (lambda () '("local"))))
+           (roost--insert-empty-dashboard)))
+       (should (string-search "  !  Check this machine and each host." (buffer-string))))
+     ;; And a host it cannot reach, where hovering names the key too.
+     (with-temp-buffer
+       (puthash "far" "ssh: timed out" roost--errors)
+       (cl-letf (((symbol-function 'roost--hosts) (lambda () '("far"))))
+         (roost--insert-unreachable-hosts nil 80))
+       (should (equal (get-text-property (point-min) 'help-echo)
+                      "ssh: timed out\n! checks this host"))))))
 
 ;; The dashboard's menu in the menu bar, which the sidebar shares, offers
 ;; each command of the menu's Roost group, so one who reaches for the
@@ -18938,6 +19012,54 @@ it of the same ID's, or nil for the first."
                    (should-not (roost--compose-looked-p))
                    (should-error (roost-compose-cancel))
                    (should-error (roost-compose-dismiss-offer))))))
+         (when (get-buffer roost--compose-buffer)
+           (kill-buffer roost--compose-buffer)))))))
+
+;; You opened an offer to read it, and its agent withdrew it meanwhile, as
+;; it did the work itself: the draft says so, and is yours to create or
+;; discard, as one you wrote in.
+(ert-deftest roost-a-draft-of-an-offer-withdrawn-says-so-and-stays-yours ()
+  (roost-test--isolated
+   (let ((default-directory "/tmp/") (xterm-mouse-mode t) created asked
+         (offer '((id . "0a1b2c3d") (title . "Fix add in calc.py") (brief . "add() subtracts."))))
+     (save-window-excursion
+       (delete-other-windows)
+       (unwind-protect
+           (cl-letf (((symbol-function 'roost--create-task)
+                      (lambda (_directory name _base _prompt _agent &optional _made _failed extra)
+                        (setq created (list name (alist-get 'parent extra) (alist-get 'offer extra)))))
+                     ((symbol-function 'roost--refresh-host) #'ignore)
+                     ((symbol-function 'yes-or-no-p) (lambda (question) (push question asked) nil)))
+             (let ((task (roost--cache-task "dev" (append `((name . "budget") (repo . "/srv/ledger")
+                                                            (live . t) (offers ,offer)
+                                                            (offersAt . "2026-11-03T10:00:00+00:00"))
+                                                          (roost-test--task "1111111111111111" "ready")))))
+               (roost--compose-offer task offer)
+               (with-current-buffer roost--compose-buffer
+                 (should-not (string-search "no longer waits ·" (roost--compose-header)))
+                 (should (roost--compose-looked-p)))
+               ;; Withdrawn: the task is listed without it.
+               (roost--cache-task "dev" (append '((name . "budget") (repo . "/srv/ledger") (live . t)
+                                                  (offersAt . "2026-11-03T10:00:05+00:00"))
+                                                (roost-test--task "1111111111111111" "ready")))
+               (with-current-buffer roost--compose-buffer
+                 (let ((header (roost--compose-header)))
+                   (should (string-prefix-p " The offer no longer waits · C-c C-c create" header))
+                   (should-not (string-search "Dismiss offer" header))
+                   (should (string-search "Create" header))
+                   ;; Not of a task gone with its host, whose offers went too.
+                   (let ((roost--tasks (make-hash-table :test #'equal)))
+                     (should-not (string-search "no longer waits" (roost--compose-header)))))
+                 ;; Its brief is in this draft alone now, so closing it asks.
+                 (should-not (roost--compose-looked-p))
+                 (roost-compose-cancel)
+                 (should (equal asked '("Discard this task draft? ")))
+                 (should (equal (roost--compose-prompt) "add() subtracts."))
+                 (should-error (roost-compose-dismiss-offer) :type 'user-error)
+                 ;; Created, it shows under the task that offered it.
+                 (roost-compose-submit)
+                 (should (equal created '("Fix add in calc.py" "1111111111111111" "0a1b2c3d")))
+                 (should-not (string-search "no longer waits" (roost--compose-header))))))
          (when (get-buffer roost--compose-buffer)
            (kill-buffer roost--compose-buffer)))))))
 

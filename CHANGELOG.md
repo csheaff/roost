@@ -9,6 +9,20 @@ What each release changes, and what to do when upgrading. Newest first.
   conversation, Search conversations, Workload and Setup check are new
   there, the sidebar's has Dashboard, and a panel's has them all. Nothing
   to do when upgrading.
+- `!`, Setup check, works in the dashboard, the sidebar and a task's
+  panel, as every other key of the menu's Roost group does; it worked
+  only in the menu. The dashboard with no tasks names it in place of
+  `M-x roost-doctor`. Nothing to do when upgrading.
+- An agent withdraws an offer of its own that no longer stands, as when it
+  did the work itself or found it wrong, with Roost's new tool
+  `withdraw_offer`, and says so in its reply: the offer's row goes. It can
+  withdraw only its own task's offers, and only while they wait; a task you
+  are starting from one goes on. A draft you opened from one it
+  withdrew stays yours: its header says "The offer no longer waits", Create
+  still makes its task under the one that offered it, and Cancel asks
+  first. Tasks started before get the tool once their agent starts again;
+  Claude Code tasks run it without asking, as they do `propose_task`.
+  Nothing to do when upgrading.
 - A task's conversation set to read (`V`) shows Roost's menu for its task
   on `?` or `C-c ?`, as its panel and its terminal do; with Evil, `?`
   keeps its meaning there and `C-c ?` shows the menu. It had only `q`,
@@ -403,7 +417,9 @@ What each release changes, and what to do when upgrading. Newest first.
 - `M-x roost-check` runs a command that checks a task's work, such as
   `make test`, in its worktree, and the task panel says under `Checks`
   how it went, run again with `g` in its buffer or stopped, and whether
-  the task's worktree or agent changed since. `roost-check-command`, in
+  the task's worktree or agent changed since, comparing changes not yet
+  committed by content, so an edit that keeps their size counts too.
+  `roost-check-command`, in
   your configuration or a project's primary checkout's `.dir-locals.el`
   (never a task's worktree's), is the command it offers. Nothing to do
   when upgrading.
