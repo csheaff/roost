@@ -39,7 +39,7 @@
 ;; A new button or key is covered without a test of its own; a new kind
 ;; of task gets a state in `roost-sweep--gallery'.  The world outside the
 ;; view is stubbed: requests to hosts, processes, the browser, Magit,
-;; tmux-control and the menu are recorded and stop the command there, and
+;; the terminal and the menu are recorded and stop the command there, and
 ;; a question is answered with C-g.
 
 ;;; Code:

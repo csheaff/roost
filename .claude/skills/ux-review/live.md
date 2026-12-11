@@ -8,9 +8,9 @@ it asks before commands, as a cautious user would have it.
 
 ## Set up
 
-Pick a scratch directory `L` and export a current tmux-control there:
-`mkdir -p "$L/tmux-control" && git -C ~/code/tmux-control archive origin/main | tar -x -C "$L/tmux-control"`
-(don't pull Clay's checkout). Make a scratch repository at `$L/ledger`, and
+Pick a scratch directory `L`. Roost shows terminals with ghostel-tmux, which
+the init below loads from Clay's checkouts of ghostel and ghostel-tmux
+(don't pull them). Make a scratch repository at `$L/ledger`, and
 for remote journeys one on claylien under `/tmp`. Then `$L/init.el`, with
 `L` and `ROOST` replaced by the scratch directory and the checkout:
 
@@ -21,7 +21,8 @@ for remote journeys one on claylien under `/tmp`. Then `$L/init.el`, with
 (setq package-user-dir (expand-file-name "elpa-none" "L")
       package-directory-list (list (expand-file-name "~/.emacs.default/elpa-32")))
 (package-initialize)
-(add-to-list 'load-path "L/tmux-control")
+(add-to-list 'load-path (expand-file-name "~/code/ghostel/lisp"))
+(add-to-list 'load-path (expand-file-name "~/code/ghostel-tmux"))
 (add-to-list 'load-path "ROOST")        ; the checkout under review
 (setq roost-state-directory "~/.local/share/roost-live"
       roost-socket-name "roost-live"

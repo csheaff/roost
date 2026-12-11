@@ -4,6 +4,18 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- `roost-terminal-backend` is gone: Roost shows terminals with
+  ghostel-tmux alone, as it has by default since 0.13.0, and no longer
+  has a way to show them through tmux-control and Eat. If you still set
+  the option to `tmux-control`, Roost warns once and uses ghostel-tmux.
+  tmux-control's own settings no longer apply to Roost either:
+  `tmux-control-ssh-options`, `tmux-control-default-socket-name` and
+  `tmux-control-remote-tmux-socket-setup`. To upgrade, remove any
+  setting of `roost-terminal-backend` from your configuration, put SSH
+  options you set for tmux-control in `~/.ssh/config`, and set
+  `roost-socket-name` if you had tmux-control use a socket other than
+  `main`; tasks you already have keep their socket. You can uninstall
+  tmux-control and Eat if nothing else uses them.
 - A task's conversation set to read (`V`) shows Roost's menu for its task
   on `?` or `C-c ?`, as its panel and its terminal do; with Evil, `?`
   keeps its meaning there and `C-c ?` shows the menu. It had only `q`,

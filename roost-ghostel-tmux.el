@@ -8,12 +8,12 @@
 
 ;; What Roost asks of the package that shows a task's tmux session, on
 ;; ghostel-tmux, which draws it through Ghostel.  Roost loads this file
-;; when `roost-terminal-backend' is `ghostel-tmux', its default; with
-;; tmux-control it is never loaded.
+;; when it first shows a terminal.
 ;;
 ;; It needs Ghostel 0.68.0 and ghostel-tmux 0.4.0 or newer.  Each
-;; function here has the name and arguments of
-;; the one of tmux-control it stands for, after the prefix.  A definition
+;; function here is one Roost calls as roost--tmux- and the same name,
+;; after the prefix: Roost once showed terminals through tmux-control
+;; too, whose function of that name it stood for.  A definition
 ;; that still has to work around something in ghostel-tmux says so,
 ;; marked NEEDS.
 
@@ -364,7 +364,7 @@ Its tmux client ended before a pane came, and none is tried again: the
 session went, the connection dropped as it attached, or, with DETACHED,
 its client left a session it had attached: you or Roost detached it, or
 tmux said the session ended.  The buffer says which, and how to leave it or
-try again, as tmux-control's terminal says that its connection was lost;
+try again, as a terminal whose connection was lost should;
 it would otherwise say that it is connecting for good.  The echo area
 says so too where a window shows it."
   (let ((session (nth 2 place))
@@ -595,8 +595,7 @@ a buffer that stands in for it."
 ghostel-tmux's own command can switch a controller to another session:
 the place is that session's now.
 NEEDS: a hook before the switch, to open the session's task in its
-workspace instead, as `tmux-control-switch-session-functions' lets
-Roost do."
+workspace instead, as tmux-control's hook once let Roost do."
   (when-let* ((place roost-ghostel-tmux--place))
     (when-let* ((session (ghostel-tmux-session-name))
                 ((not (equal session (nth 2 place)))))
@@ -858,7 +857,7 @@ See `roost-ghostel-tmux--task'."
 
 (defun roost-ghostel-tmux--mode-line-name ()
   "Return \"HOST › TASK\" for the mode line of the current pane buffer.
-As tmux-control names a terminal by its host and tmux window, in place
+As tmux-control did, a terminal is named by its host and task, in place
 of a buffer name that spells out the session and pane.  A session that
 is no task's has its own name for the task's."
   (let ((place (roost-ghostel-tmux--buffer-place)))

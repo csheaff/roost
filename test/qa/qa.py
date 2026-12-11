@@ -9,9 +9,9 @@ checked for Lisp errors, a backtrace, and lines of Roost's views cut off
 at the window's edge; on macOS it is captured too.  report.html shows
 every step and what was wrong.  The run exits 1 if anything was.
 
-    python3 test/qa/qa.py -L ~/code/tmux-control --package-dir ~/.emacs.d/elpa
+    python3 test/qa/qa.py -L ~/code/ghostel/lisp -L ~/code/ghostel-tmux --package-dir ~/.emacs.d/elpa
 
-Emacs needs tmux-control and its dependencies, from -L directories or
+Emacs needs ghostel-tmux and its dependencies, from -L directories or
 package directories, which are read and never written.
 
 With --remote, the tasks are on qa-remote, a host reached over SSH: it is
@@ -29,7 +29,6 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -171,12 +170,11 @@ class Run:
         # Commands run in an Emacs since restarted.
         self.ran = set()
         # The host the tasks are on, and the tmux there, whose sockets
-        # tmux-control's setup for a remote host keeps in its home.
+        # the setup for a remote host keeps in its home.
         self.host = None
         self.tmux_env = dict(self.env)
         if args.tuned:
-            self.notes.add("Emacs had pixel scrolling and a 1 GB GC threshold" + (
-                ", idle collection and pane directories" if args.backend == "tmux-control" else ""))
+            self.notes.add("Emacs had pixel scrolling and a 1 GB GC threshold")
         if args.popular:
             self.notes.add("Emacs had vertico in a posframe, recursive minibuffers and a perspective per task")
         if args.remote:
@@ -259,7 +257,6 @@ class Run:
 ;; opens an Org file would otherwise count as Emacs not responding.
 (require 'org)
 (setq roost-state-directory %(state)s
-      roost-terminal-backend '%(backend)s
       roost-socket-name %(server)s
       roost-hosts '(%(hosts)s)
       roost-agent-commands '(("claude" %(python)s %(fake)s))
@@ -285,14 +282,9 @@ class Run:
   (setq roost-workspace 'perspective))
 (when %(tuned)s
   ;; Settings many configurations have, which change how Emacs scrolls
-  ;; and collects garbage and, with tmux-control, when it collects and
-  ;; how it names a terminal's directory.
+  ;; and collects garbage.
   (setq gc-cons-threshold (* 1024 1024 1024) gc-cons-percentage 0.6)
-  (pixel-scroll-precision-mode 1)
-  (when (eq roost-terminal-backend 'tmux-control)
-    (require 'tmux-control)
-    (tmux-control-idle-gc-mode 1)
-    (add-hook 'tmux-control-mode-hook #'tmux-control-pane-directory-mode)))
+  (pixel-scroll-precision-mode 1))
 (roost--remember-project %(project)s)
 (roost-watch-mode 1)
 (roost-sidebar-mode 1)
@@ -311,7 +303,7 @@ class Run:
            hosts=self.hosts,
            remote="t" if self.host else "nil",
            tuned="t" if self.args.tuned else "nil",
-           popular="t" if self.args.popular else "nil", backend=self.args.backend,
+           popular="t" if self.args.popular else "nil",
            # The project as Emacs reaches it: on the host, over TRAMP.
            project=lisp(("/ssh:%s:" % self.host if self.host else "") + str(repo) + "/")))
         return init
@@ -350,7 +342,7 @@ class Run:
         else:
             sys.exit("Emacs didn't start its server; see %s" % (self.work / "emacs.log"))
         if not self.emacs.eval("(and (ignore-errors (roost--tmux-load)) t)") == "t":
-            sys.exit("Emacs can't load %s: give its directory with -L, or --package-dir" % self.args.backend)
+            sys.exit("Emacs can't load ghostel-tmux: give its directory with -L, or --package-dir")
         if self.args.popular and self.emacs.eval("(and (bound-and-true-p vertico-posframe-mode) "
                                                  "(bound-and-true-p persp-mode) t)") != "t":
             sys.exit("With --popular, Emacs needs vertico, vertico-posframe and perspective; see %s"
@@ -365,12 +357,12 @@ class Run:
                 sys.exit("Couldn't load %s: %s" % (file, error))
         self.emacs.eval("(qa-take-errors)")
         if self.emacs.eval("(qa-watch-pauses)") != "t":
-            self.notes.add("This tmux-control has no pause log, so pauses go unchecked")
+            self.notes.add("ghostel-tmux keeps no pause log, so pauses go unchecked")
 
     def stop(self):
         if self.args.keep:
-            # The host's tmux keeps its sockets where tmux-control's setup
-            # for a remote host puts them.
+            # The host's tmux keeps its sockets where the setup for a
+            # remote host puts them.
             tmux = "tmux -L %s" % self.name
             if self.host:
                 tmux = "TMUX_TMPDIR=%s %s" % (shlex.quote(self.tmux_env["TMUX_TMPDIR"]), tmux)
@@ -663,7 +655,7 @@ class Run:
                     # As it is at its size: what it showed above its screen
                     # on the way there was measured less the rows it lacked.
                     window["history"] = self.emacs.json("(json-encode (qa-history-shown %s))" % lisp(window["buffer"]))
-            if window.get("history") and self.args.backend == "ghostel-tmux" and window["history"] <= 3:
+            if window.get("history") and window["history"] <= 3:
                 # As in `drift': a pane made narrower keeps above its screen
                 # what tmux scrolled away.
                 self.notes.add("A pane made narrower showed lines above tmux's screen, as Ghostel wraps it")
@@ -732,15 +724,14 @@ class Run:
             time.sleep(0.25)
         if ours == theirs:
             return None
-        if self.args.backend == "ghostel-tmux":
-            # A pane made narrower wraps its lines again.  tmux then scrolls
-            # the top of its screen into its history, and Ghostel keeps it
-            # on screen while there is room below, so its screen is tmux's
-            # with a few lines above until the program draws again.
-            for above in range(1, 4):
-                if ours[above:] == theirs:
-                    self.notes.add("A pane made narrower showed lines above tmux's screen, as Ghostel wraps it")
-                    return None
+        # A pane made narrower wraps its lines again.  tmux then scrolls
+        # the top of its screen into its history, and Ghostel keeps it
+        # on screen while there is room below, so its screen is tmux's
+        # with a few lines above until the program draws again.
+        for above in range(1, 4):
+            if ours[above:] == theirs:
+                self.notes.add("A pane made narrower showed lines above tmux's screen, as Ghostel wraps it")
+                return None
         row = next((i for i, (a, b) in enumerate(zip(ours, theirs)) if a != b), min(len(ours), len(theirs)))
         return "%s shows other than tmux's pane %s, from row %d: %r, where tmux has %r" % (
             window["buffer"], window["pane"], row + 1, (ours[row:row + 1] or [""])[0][:50],
@@ -804,7 +795,7 @@ li.known { color: #888; }
                    + (" with changes" if self.git(CHECKOUT, "status", "--porcelain") else "")),
        "".join("<p><em>%s.</em></p>" % html.escape(note) for note in sorted(self.notes)),
        "\n".join(rows) + (
-           "<h2>Commands no journey ran</h2><p>%d of Roost's and tmux-control's: %s</p>" % (
+           "<h2>Commands no journey ran</h2><p>%d of Roost's: %s</p>" % (
                len(self.not_run), html.escape(", ".join(self.not_run)))
            if self.not_run else "")))
         return failed
@@ -1898,165 +1889,13 @@ def open_task(qa, name):
                    and selected_terminal(s))
 
 
-@journey("Panes and windows across tasks")
-def panes(qa, repo):
-    """Each task keeps its own panes and windows, in its own terminal."""
-    first = start_task(qa, "Count to three", "count-three")
-    second = start_task(qa, "Count to five", "count-five")
-    screen = open_task(qa, first)
-    own = screen["task"]["terminal"]
-    qa.keys("C-c |")
-    qa.step("Split in two", expect=[
-        ("two panes of its own", lambda s: len(terminals(s, own)) == 2),
-        ("its tabs over them", lambda s: tabs_shown(s)),
-        ("each naming the task", lambda s: all(first in w["mode-line"] for w in terminals(s, own)))])
-    qa.keys("M-x")
-    qa.type("tmux-control-new-window\r")
-    qa.wait("the name prompt", lambda s: s["prompt"])
-    qa.keys("RET")
-    session = own.split("/")[-1]
-    qa.wait("a second window", lambda s: len(qa.tmux("list-windows", "-t", session)) == 2)
-    # As tmux numbers them: your configuration may start at 1.
-    window_a, window_b = qa.tmux("list-windows", "-t", session, "-F", "#{window_index}")
-    qa.step("A second tmux window", expect=[
-        ("its tab is the highlighted one", lambda s: "[%s:" % window_b in tabs_shown(s))])
-    qa.keys("C-c C-p")
-    qa.step("Back to the first window", expect=[
-        ("its tab is the highlighted one", lambda s: "[%s:" % window_a in tabs_shown(s)),
-        ("with both its panes", lambda s: len(terminals(s, own)) == 2),
-        ("each naming the task", lambda s: all(first in w["mode-line"] for w in terminals(s, own)))])
-    qa.keys("C-c C-w")
-    qa.wait("the window chooser", lambda s: any("chooser" in w["buffer"] for w in s["windows"]))
-    qa.step("Choosing a window", expect=[
-        ("it offers the task's two windows and no others",
-         lambda s: [l.split(":")[0] for l in next(w for w in s["windows"] if "chooser" in w["buffer"])["text"]
-                    .split("\n") if re.match(r"\s*\d+:", l)] == [window_a, window_b])])
-    qa.keys("q")
-    screen = open_task(qa, second)
-    qa.step("The other task", expect=[
-        ("only its own terminal", lambda s: terminals(s)
-         and all(w["terminal"] == s["task"]["terminal"] for w in terminals(s))),
-        ("its panel beside it", lambda s: panel_text(qa, s).startswith(second))])
-    qa.keys("C-c C-s")
-    qa.wait("the session prompt", lambda s: s["prompt"])
-    # Showing the session chosen, as vertico chooses the first at once.
-    qa.step("Choosing a session", previewing=True)
-    qa.type(session + "\r")
-    qa.wait(first + " again", lambda s: (s.get("task") or {}).get("name") == first)
-    qa.step("Back to the first task", expect=[
-        ("its two panes, as it left them", lambda s: len(terminals(s, own)) == 2),
-        ("and nothing of the other task's", lambda s: all(w["terminal"] == own for w in terminals(s)))])
-    to_shell(qa)
-    qa.type("exit\r")
-    qa.wait("the shell to go", lambda s: len(terminals(s, own)) == 1)
-    qa.step("One pane again", expect=[
-        ("its panel back beside it", lambda s: panel_text(qa, s).startswith(first)),
-        ("its tabs back, its window highlighted", lambda s: "[%s:" % window_a in tabs_shown(s))])
-
-
-def listed_terminals(qa):
-    """The names of the terminal buffers the current perspective lists, or,
-    without perspectives, of every terminal buffer."""
-    return qa.emacs.json('(json-encode (seq-filter (lambda (name) (string-prefix-p "*tmux" name))'
-                         ' (if (eq (roost--workspace-backend) (quote perspective)) (persp-get-buffer-names)'
-                         ' (mapcar (function buffer-name) (buffer-list)))))')
-
-
-def window_buffer(qa, window, expression):
-    """EXPRESSION, as Lisp in the buffer of the tmux window named WINDOW,
-    or "nil" without one."""
-    return qa.emacs.eval('(when-let* ((buffer (seq-find (lambda (b) (string-suffix-p %s (buffer-name b)))'
-                         ' (buffer-list)))) (with-current-buffer buffer %s))' % (lisp(":" + window + "*"), expression))
-
-
-@journey("Every window of a task in its buffer list")
-def window_buffers(qa, repo):
-    """With tmux-control-window-buffers set to all, every tmux window of a
-    task's session has a buffer from the start, named as its tab reads, and
-    its task's perspective lists it, even one that came while you were in
-    another task's."""
-    qa.emacs.eval("(setq tmux-control-window-buffers 'all tmux-control-window-buffer-names 'tab)")
-    perspective = qa.emacs.eval("(roost--workspace-backend)") == "perspective"
-    try:
-        # Names no other journey's tasks have: a task named as one already
-        # listed would not be told apart from it.
-        first = start_task(qa, "Keep notes beside the agent")
-        second = start_task(qa, "Keep a log beside the agent")
-        session = open_task(qa, first)["task"]["terminal"].split("/")[-1]
-        qa.tmux("new-window", "-d", "-t", session + ":", "-n", "notes", "printf 'notes ready\\n'; exec sleep 3600")
-        # Its screen follows its buffer a round trip later, which over
-        # --remote is after the buffer is listed.
-        qa.wait("the notes window's screen", lambda s: any(n.endswith(":notes*") for n in listed_terminals(qa))
-                and "notes ready" in window_buffer(qa, "notes", "(buffer-string)"))
-        qa.step("A window you haven't visited", expect=[
-            ("its task lists it by its name", lambda s: any(n.endswith(":notes*") for n in listed_terminals(qa))),
-            ("it shows the window's screen", lambda s: "notes ready" in window_buffer(qa, "notes", "(buffer-string)")),
-            ("no window of Emacs shows it",
-             lambda s: window_buffer(qa, "notes", "(get-buffer-window (current-buffer) t)") == "nil")])
-        open_task(qa, second)
-        qa.tmux("new-window", "-d", "-t", session + ":", "-n", "later", "exec sleep 3600")
-        qa.wait("the later window's buffer", lambda s: window_buffer(qa, "later", "t") == "t")
-        qa.step("A window of the first task's, added while you are in the second", expect=[
-            ("the second task lists none of the first's windows", lambda s: not perspective or not any(
-                n.endswith((":notes*", ":later*")) for n in listed_terminals(qa)))])
-        open_task(qa, first)
-        qa.step("Back to the first task", expect=[
-            ("it lists both windows", lambda s: {":notes*", ":later*"} <= {
-                n[n.rfind(":"):] for n in listed_terminals(qa)})])
-        qa.tmux("rename-window", "-t", session + ":notes", "todo")
-        qa.wait("the buffer's new name", lambda s: any(n.endswith(":todo*") for n in listed_terminals(qa)))
-        qa.step("The window renamed in tmux", expect=[
-            ("its buffer has the new name", lambda s: not any(n.endswith(":notes*") for n in listed_terminals(qa)))])
-    finally:
-        qa.emacs.eval("(setq tmux-control-window-buffers t tmux-control-window-buffer-names 'id)")
-
-
-def terminal_of(session):
-    """Lisp for the buffer holding the connection to tmux session SESSION."""
-    return ('(seq-find (lambda (b) (and (get-buffer-process b) (with-current-buffer b'
-            ' (equal (tmux-control-buffer-session) %s)))) (buffer-list))' % lisp(session))
-
-
-@journey("A terminal reconnecting while you are in another task")
-def reconnect_away(qa, repo):
-    """With tmux-control-auto-reconnect on, a task's terminal whose
-    connection dropped comes back by itself, even while you are in another
-    task. It stays out of that task's buffer list, and is in its own's when
-    you go back."""
-    qa.emacs.eval("(setq tmux-control-auto-reconnect t)")
-    perspective = qa.emacs.eval("(roost--workspace-backend)") == "perspective"
-    try:
-        first = start_task(qa, "Drop the line and come back")
-        second = start_task(qa, "Stay on the line")
-        away = open_task(qa, first)["task"]["terminal"].split("/")[-1]
-        here = open_task(qa, second)["task"]["terminal"].split("/")[-1]
-        dropped = qa.emacs.eval("(process-id (get-buffer-process %s))" % terminal_of(away))
-        # As a closed lid or a dropped link does, not C-c C-k.
-        qa.emacs.eval("(signal-process (get-buffer-process %s) 'KILL)" % terminal_of(away))
-        qa.wait("the first task's terminal to reconnect", lambda s: qa.emacs.eval(
-            "(when-let* ((b %s)) (process-id (get-buffer-process b)))" % terminal_of(away)) not in ("nil", dropped))
-        qa.step("The first task's terminal back, while you are in the second", expect=[
-            ("the second task lists none of the first's terminals",
-             lambda s: not perspective or not any(away in n for n in listed_terminals(qa))),
-            ("it lists its own", lambda s: any(here in n for n in listed_terminals(qa))),
-            ("the second task's terminal is still on screen",
-             lambda s: (selected_terminal(s) or {}).get("terminal", "").endswith("/" + here))])
-        open_task(qa, first)
-        qa.step("Back to the first task", expect=[
-            ("it lists its terminal", lambda s: any(away in n for n in listed_terminals(qa))),
-            ("the terminal is live", lambda s: qa.emacs.eval(
-                "(and (process-live-p (get-buffer-process %s)) t)" % terminal_of(away)) == "t")])
-    finally:
-        qa.emacs.eval("(setq tmux-control-auto-reconnect nil)")
-
-
 def to_shell(qa):
     """Move to the shell pane beside the agent, wherever the view has put you:
     what is typed next must not reach the agent."""
     screen = qa.screen()
     if (selected_terminal(screen) or {}).get("pane") == (screen.get("task") or {}).get("pane"):
-        # Each package's own key for the next pane.
-        qa.keys("C-t o" if qa.args.backend == "ghostel-tmux" else "C-c C-o")
+        # ghostel-tmux's key for the next pane.
+        qa.keys("C-t o")
 
 
 def answer_yes(qa, name):
@@ -2766,19 +2605,6 @@ def leave_discard_question(qa, tasks):
     qa.leave_question()
 
 
-def leave_mouse_press(qa, tasks):
-    # In a terminal whose program takes the mouse, a press whose release
-    # the terminal never gets, as when tmux wasn't replying.  It was Eat
-    # that then held every click after it, so only tmux-control's terminals.
-    if qa.args.backend != "tmux-control":
-        raise NotApplicable()
-    qa.type("mouse\r")
-    qa.wait("the terminal to take the mouse", lambda s: qa.emacs.eval("(qa-terminal-takes-mouse)") == "t")
-    if qa.emacs.eval("(qa-press-terminal)") != "t":
-        raise Stuck("No terminal selected to press in")
-    qa.settle()
-
-
 WALK_STARTERS = [
     ("M-x left open", leave_question),
     ("M-x left behind in the terminal", leave_question_behind),
@@ -2787,7 +2613,6 @@ WALK_STARTERS = [
     ("a draft half written", leave_draft),
     ("a prompt's file to attach not yet chosen", leave_attaching),
     ("another task still opening", leave_opening),
-    ("a mouse press in the terminal never let go", leave_mouse_press),
     ("a review note half written", leave_note_box),
     ("Roost's question before discarding a task left open", leave_discard_question),
 ]
@@ -3383,8 +3208,8 @@ def own_workspace(qa, repo):
         qa.step("Yours again", expect=[("no sidebar", lambda s: not qa_sidebar(s))])
         qa.plain_terminals.add(plain)
         qa.tmux("new-session", "-d", "-s", "plain")
-        qa.emacs.eval("(%s %%s %%s \"plain\")" % ("roost--tmux-connect-or-switch" if qa.args.backend == "ghostel-tmux"
-                                                  else "tmux-control-connect") % (lisp(qa.host) if qa.host else "nil", lisp(qa.name)))
+        qa.emacs.eval("(roost--tmux-connect-or-switch %s %s \"plain\")"
+                      % (lisp(qa.host) if qa.host else "nil", lisp(qa.name)))
         mine = lambda s: [w for w in s["windows"] if w.get("terminal") == plain and w.get("pane")]
         screen = qa.wait("your terminal", mine)
         mine_terminal = mine(screen)[0]["buffer"]
@@ -4407,43 +4232,6 @@ def doctor(qa, repo):
     qa.step("q puts it away", expect=[("it is gone", lambda s: not qa.window(s, "roost-doctor-mode"))])
 
 
-def pager(screen):
-    """The window of tmux-control's scrollback pager, or None."""
-    return next((w for w in screen["windows"] if w["mode"] == "tmux-control-scrollback-mode"), None)
-
-
-@journey("Scrollback through a long reply")
-def scrollback(qa, repo):
-    """Read back through an agent's long reply, colors, links and all, in
-    tmux-control's pager, and return: Emacs must answer all the while."""
-    # Within the 2000 lines of history tmux keeps by default.
-    name = start_task(qa, "long 1500")
-    open_task(qa, name)
-    qa.keys("C-c C-e")
-    qa.wait("the pager", lambda s: "LONG DONE" in (pager(s) or {}).get("text", ""))
-    qa.step("Its history, in a pager", expect=[
-        ("at the end of the reply", lambda s: "LONG 1500" in pager(s)["text"]),
-        ("in place of the terminal", lambda s: pager(s)["selected"] and not terminals(s))])
-    # The pager loads more as you near its top, until there is no more.
-    for _ in range(20):
-        text = (pager(qa.screen()) or {}).get("text", "")
-        if "LONG 0001" in text:
-            break
-        qa.keys("M-<")
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and (pager(qa.screen()) or {}).get("text", "") == text:
-            time.sleep(0.3)
-        if (pager(qa.screen()) or {}).get("text", "") == text:
-            break
-    qa.step("The top of its history", expect=[
-        ("the reply's first line", lambda s: "LONG 0001" in pager(s)["text"])])
-    qa.keys("q")
-    qa.wait("the terminal again", lambda s: selected_terminal(s))
-    qa.step("Back to the live terminal", expect=[
-        ("the pager gone", lambda s: not pager(s)),
-        ("the reply's end on screen", lambda s: "LONG DONE" in selected_terminal(s)["text"])])
-
-
 @journey("A busy fleet")
 def fleet(qa, repo):
     """Agents print at once while you move between their terminals: each
@@ -4469,29 +4257,6 @@ def fleet(qa, repo):
         qa.wait(name + "'s last line", lambda s: "STREAM %s DONE" % label in (selected_terminal(s) or {}).get("text", ""))
     qa.step("Each done, its terminal as tmux has it", expect=[
         ("the last one's end", lambda s: "STREAM %s DONE" % labels[-1] in selected_terminal(s)["text"])])
-
-
-@journey("A terminal whose connection drops")
-def dropped(qa, repo):
-    """The connection to a task's tmux goes, as when the network does or a
-    laptop sleeps: the terminal says so, and C-c C-r brings it back."""
-    name = start_task(qa, "Hold the line")
-    open_task(qa, name)
-    # A terminal in use, not one still connecting.
-    qa.wait("the agent's screen", lambda s: "PROMPT Hold the line" in (selected_terminal(s) or {}).get("text", ""))
-    os.kill(int(qa.emacs.eval("(qa-terminal-pid)")), signal.SIGKILL)
-    qa.wait("word of it", lambda s: "C-c C-r" in (s["echo"] or ""))
-    qa.step("The connection gone", expect=[
-        ("the echo area says how to reconnect", lambda s: "C-c C-r reconnects" in (s["echo"] or ""))])
-    qa.keys("C-c C-r")
-    qa.wait("the agent's screen again",
-            lambda s: "PROMPT Hold the line" in (selected_terminal(s) or {}).get("text", ""))
-    qa.step("Reconnected", expect=[
-        ("the agent's screen", lambda s: "FAKE_CLAUDE_READY" in selected_terminal(s)["text"])])
-    qa.type("After the drop\r")
-    qa.wait("its reply", lambda s: "PROMPT After the drop" in (selected_terminal(s) or {}).get("text", ""))
-    qa.step("It takes what you type", expect=[
-        ("the agent replied", lambda s: "PROMPT After the drop" in selected_terminal(s)["text"])])
 
 
 @journey("Resume the agents that crashed together")
@@ -4650,11 +4415,6 @@ def show_page(qa, repo):
         ("the panel names the image", lambda s: "Image  chart.png" in qa.window(s, "roost-task-info-mode")["text"])])
 
 
-# Journeys that press tmux-control's own commands, which ghostel-tmux has
-# under other keys or not at all: a whole run takes them only with
-# --backend tmux-control.
-TMUX_CONTROL_ONLY = {"panes", "window_buffers", "reconnect_away", "scrollback", "dropped"}
-
 @journey("A page as its agent writes it")
 def page_as_written(qa, repo):
     """What a task on this machine has written of a page shows as it
@@ -4773,10 +4533,6 @@ def main():
                         % ", ".join(j.__name__ for j in JOURNEYS))
     parser.add_argument("--emacs", default=os.environ.get("EMACS", "emacs"))
     parser.add_argument("-L", dest="load_path", action="append", default=[], help="Add to load-path")
-    parser.add_argument("--backend", default="ghostel-tmux", choices=["ghostel-tmux", "tmux-control"],
-                        help="The package that shows terminals (roost-terminal-backend). The journeys "
-                        "of tmux-control's own commands (%s) are left out without it"
-                        % ", ".join(sorted(TMUX_CONTROL_ONLY)))
     parser.add_argument("--package-dir", action="append", default=[],
                         help="Activate the packages in this directory, without writing to it")
     parser.add_argument("--load", action="append", default=[], metavar="FILE",
@@ -4790,7 +4546,7 @@ def main():
                         help="With --remote, the delay each way (default 0.15)")
     parser.add_argument("--tuned", action="store_true",
                         help="With settings many configurations have: pixel scrolling, a large GC "
-                        "threshold and, with tmux-control, its idle collection and pane directories")
+                        "threshold")
     parser.add_argument("--popular", action="store_true",
                         help="With packages many configurations have: vertico in a posframe, "
                         "recursive minibuffers and a perspective per task, from -L or --package-dir")
@@ -4799,9 +4555,7 @@ def main():
     unknown = [name for name in args.journeys if name not in known]
     if unknown:
         parser.error("no journey %s; there are %s" % (", ".join(unknown), ", ".join(known)))
-    chosen = [known[name] for name in args.journeys] or [
-        journey for journey in JOURNEYS
-        if args.backend == "tmux-control" or journey.__name__ not in TMUX_CONTROL_ONLY]
+    chosen = [known[name] for name in args.journeys] or JOURNEYS
     qa = Run(args)
     print("Roost QA in %s" % qa.out)
     others = qa.processes(own=False)
@@ -4843,7 +4597,7 @@ def main():
     for note in sorted(qa.notes):
         print(note)
     if getattr(qa, "not_run", None):
-        print("%d of Roost's and tmux-control's commands no journey ran; the report lists them"
+        print("%d of Roost's commands no journey ran; the report lists them"
               % len(qa.not_run))
     print("%d steps, %d with problems: %s" % (len(qa.steps), len(failed), qa.out / "report.html"))
     sys.exit(1 if failed else 0)

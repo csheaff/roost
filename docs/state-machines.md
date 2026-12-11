@@ -1903,7 +1903,7 @@ Notes:
 - Roost sets no `ServerAlive` option. After a network change, requests sharing a
   control connection may attach to a master whose TCP is dead and time out one by
   one until the master gives up, minutes later. Known ssh behaviour; not proved
-  here, so not a finding. `tmux-control-ssh-options` can set it.
+  here, so not a finding. `~/.ssh/config` can set it.
 
 ### Cached task
 
@@ -3514,7 +3514,7 @@ Open: none.
 
 ### A terminal's connection
 
-Kind: implicit. Lives in: tmux-control's process and `tmux-control--session`;
+Kind: implicit. Lives in: ghostel-tmux's controller and its tmux client;
 `terminals` in `roost--act`.
 
 | State | Meaning | How you can tell |
@@ -3550,7 +3550,7 @@ controller; `roost-ghostel-tmux--stands-in-for` on a stand-in;
 `roost-ghostel-tmux--lost`; and, in ghostel-tmux, the controller's tmux client and its
 pane buffers. Mapped and modelled on 2026-11-17. [A terminal's
 connection](#a-terminals-connection) is what Roost does to a terminal ahead of an
-action, with either package; this is what the terminal does by itself.
+action; this is what the terminal does by itself.
 
 | State | Meaning | How you can tell |
 |---|---|---|
@@ -3738,7 +3738,7 @@ Invariants:
 
 `roost--display-task` sets these before it connects, so a failing connect leaves them
 naming a task whose terminal didn't show. Only a redraw notices, and only for a task
-gone. Reachable only through a tmux-control error; no finding.
+gone. Reachable only through a terminal package's error; no finding.
 
 Open: none.
 

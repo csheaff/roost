@@ -35,8 +35,8 @@
 ;;
 ;; The outside world is stubbed at `roost--run', so `roost--request' is
 ;; Roost's own, and windows, buffers, timers and minibuffers are real.
-;; A terminal is tmux-control's, stubbed to show at once, but for the
-;; commands that say `:backend ghostel-tmux': theirs is Roost's own
+;; A terminal is stubbed to show at once, but for the commands that say
+;; `:backend ghostel-tmux': theirs is Roost's own
 ;; roost-ghostel-tmux.el on a ghostel-tmux stubbed at its public
 ;; functions, whose pane is one more reply held back: it comes, or its
 ;; tmux client ends first, with no such session or a connection dropped.
@@ -323,7 +323,7 @@ Those that repeat are left: nothing comes of them that a command waits for."
   (let ((name (format "*late terminal %s*" (substring id 0 6))))
     (or (get-buffer name)
         (with-current-buffer (get-buffer-create name)
-          (setq major-mode 'tmux-control-mode
+          (setq major-mode 'roost-test-terminal-mode
                 roost-test--tmux (list :host roost-sweep-late--host :socket "main"
                                        :session (concat "roost-" (substring id 0 6))
                                        :window (if (equal id roost-sweep-late--mine) "@1" "@2")
@@ -468,6 +468,14 @@ but for a reply's question."
       (apply (alist-get function roost-sweep-late--asking) prompt arguments)
     roost-sweep-late--answer-questions))
 
+(defvar roost-sweep-late--ghostel nil
+  "Non-nil for a command whose terminal is roost-ghostel-tmux.el's own.
+That is one whose spec says `:backend ghostel-tmux'.")
+
+(defun roost-sweep-late--stub (function stub)
+  "STUB, or FUNCTION's own definition for a command whose terminal is real."
+  (if roost-sweep-late--ghostel (symbol-function function) stub))
+
 (defmacro roost-sweep-late--world (&rest body)
   "Run BODY with a host held back, a code buffer, and the tasks on that host."
   (declare (indent 0))
@@ -476,7 +484,7 @@ but for a reply's question."
   `(dlet ((native-comp-enable-subr-trampolines nil))
     (roost-test--isolated
     (roost-test--with-tmux-buffers
-     (dlet ((features (append '(tmux-control magit) features))
+     (dlet ((features (cons 'magit features))
             (inhibit-message t)
             (message-log-max t)
             (roost-sweep-late--requests nil) (roost-sweep-late--records nil) (roost-sweep-late--found nil)
@@ -498,15 +506,16 @@ but for a reply's question."
                  ((symbol-function 'roost--write-json-list) #'ignore)
                  ((symbol-function 'roost--magit-setup) #'ignore)
                  ((symbol-function 'roost--notify) #'ignore)
-                 ((symbol-function 'tmux-control-connect-or-switch) #'roost-sweep-late--connect)
-                 ((symbol-function 'tmux-control-send-command) #'ignore)
-                 ((symbol-function 'tmux-control-select-pane) #'ignore)
-                 ((symbol-function 'tmux-control-tiled-p) #'ignore)
-                 ((symbol-function 'tmux-control-tile) #'ignore)
-                 ((symbol-function 'tmux-control-disconnect) #'ignore)
-                 ((symbol-function 'tmux-control-reconnect) #'ignore)
-                 ((symbol-function 'tmux-control-query)
-                  (lambda (_command callback) (funcall callback "")))
+                 ((symbol-function 'roost-ghostel-tmux-connect-or-switch) (roost-sweep-late--stub 'roost-ghostel-tmux-connect-or-switch #'roost-sweep-late--connect))
+                 ((symbol-function 'roost-ghostel-tmux-send-command) (roost-sweep-late--stub 'roost-ghostel-tmux-send-command #'ignore))
+                 ((symbol-function 'roost-ghostel-tmux-select-pane) (roost-sweep-late--stub 'roost-ghostel-tmux-select-pane #'ignore))
+                 ((symbol-function 'roost-ghostel-tmux-tiled-p) (roost-sweep-late--stub 'roost-ghostel-tmux-tiled-p #'ignore))
+                 ((symbol-function 'roost-ghostel-tmux-tile) (roost-sweep-late--stub 'roost-ghostel-tmux-tile #'ignore))
+                 ((symbol-function 'roost-ghostel-tmux-disconnect) (roost-sweep-late--stub 'roost-ghostel-tmux-disconnect #'ignore))
+                 ((symbol-function 'roost-ghostel-tmux-reconnect) (roost-sweep-late--stub 'roost-ghostel-tmux-reconnect #'ignore))
+                 ((symbol-function 'roost-ghostel-tmux-query)
+                  (roost-sweep-late--stub 'roost-ghostel-tmux-query
+                                          (lambda (_command callback) (funcall callback ""))))
                  ((symbol-function 'ghostel-tmux-attach) #'roost-sweep-late--attach)
                  ((symbol-function 'ghostel-tmux-detach) #'roost-sweep-late--detach)
                  ((symbol-function 'ghostel-tmux-controller) #'roost-sweep-late--controller-of)
@@ -1244,8 +1253,8 @@ that it makes a task of its own, and uses its host, so remembers it.
 shows what a run of it found, so that a late reply to an older run must
 change nothing.  :list that it asks for the tasks.  :sides-only that it
 starts from the sidebar, so needs one.  :not names interrupters that
-can't follow it.  :backend is the package that draws its terminals,
-tmux-control unless it says `ghostel-tmux', whose pane is held as the
+can't follow it.  :backend `ghostel-tmux' says its terminals are
+roost-ghostel-tmux.el's own, not stubbed, whose pane is held as the
 reply to \"tmux attach\"; and :forms the forms its reply can come in,
 when not those of a host's.")
 
@@ -1373,7 +1382,7 @@ the reply came."
       (when (or roost--send-sending roost--pr-sending roost--compose-submitting)
         (roost-sweep-late--problem 'left-behind "%s says it is still sending" (buffer-name buffer)))
       ;; Every tmux client has brought its pane, or ended.
-      (when (and (eq roost-terminal-backend 'ghostel-tmux) (roost--tmux-buffer-p)
+      (when (and roost-sweep-late--ghostel (roost--tmux-buffer-p)
                  (string-search "Connecting to" (buffer-string)))
         (roost-sweep-late--problem 'left-behind "%s says it is still connecting" (buffer-name buffer))))))
 
@@ -1584,13 +1593,11 @@ for replies."
   "Run SPEC's command with its reply held, then INTERRUPTER, then its reply in FORM.
 ANSWER answers the questions asked after it.  Return what broke, a list
 of (RULE . TEXT), and whether a question was asked, as a cons."
-  ;; Loaded before the world, which forgets the features it gains.
-  (when (eq (plist-get spec :backend) 'ghostel-tmux)
-    (roost-test--ghostel-backend))
-  (if (not (plist-get interrupter :frame))
-      (roost-sweep-late--case-here spec interrupter form answer)
-    (roost-sweep-late--in-frame
-     (lambda () (roost-sweep-late--case-here spec interrupter form answer)))))
+  (dlet ((roost-sweep-late--ghostel (eq (plist-get spec :backend) 'ghostel-tmux)))
+    (if (not (plist-get interrupter :frame))
+        (roost-sweep-late--case-here spec interrupter form answer)
+      (roost-sweep-late--in-frame
+       (lambda () (roost-sweep-late--case-here spec interrupter form answer))))))
 
 (defun roost-sweep-late--case-here (spec interrupter form answer)
   "Run a case, as for `roost-sweep-late--case', in the selected frame."
@@ -1600,7 +1607,6 @@ of (RULE . TEXT), and whether a question was asked, as a cons."
           (roost-sweep-late--origin-buffer nil)
           (roost-sweep-late--spec spec)
           (roost-sweep-late--view nil)
-          (roost-terminal-backend (or (plist-get spec :backend) roost-terminal-backend))
           (from nil) other)
       (roost-sweep-late--populate (plist-get spec :fields) (plist-get spec :others))
       (roost-watch-mode 1)
@@ -2708,7 +2714,7 @@ A name of its own keeps the fields as long as they are."
 With STOPPED, it stops while you answer there, and its host says so when
 asked again."
   (let (connected)
-    (cl-letf (((symbol-function 'tmux-control-connect-or-switch)
+    (cl-letf (((symbol-function 'roost-ghostel-tmux-connect-or-switch)
                (lambda (host socket session)
                  (push session connected)
                  (roost-sweep-late--connect host socket session))))
@@ -2723,7 +2729,7 @@ asked again."
     connected))
 
 (ert-deftest roost-sweep-late-a-task-stopped-while-you-answer-opens-no-session ()
-  ;; tmux-control connects with `new-session -A', which would make one.
+  ;; A connect runs `new-session -A', which would make one.
   (dolist (stopped '(t nil))
     (roost-sweep-late--world
       (roost-sweep-late--populate nil nil)

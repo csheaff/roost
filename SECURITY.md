@@ -56,7 +56,7 @@ worth scrutiny:
   and issues, come from `gh`. An issue's text becomes a task's prompt as
   written; Roost shows it in the draft before the agent gets it.
 - **Pane content.** An agent's terminal output reaches Emacs through
-  [tmux-control](https://github.com/csheaff/tmux-control) and the Eat
+  [ghostel-tmux](https://github.com/dakra/ghostel-tmux) and the Ghostel
   terminal emulator.
 
 In scope: a way for any of these to run code, inject a command or its

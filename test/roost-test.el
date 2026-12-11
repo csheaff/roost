@@ -92,11 +92,10 @@ ROOST_TEST_MATCH, a regexp, keeps to the tests whose names match it."
 
 (defmacro roost-test--isolated-in (scratch &rest body)
   "Run BODY with Roost's state isolated, its files in the directories SCRATCH.
-Terminals are tmux-control's, whose functions most tests stub; those of
-ghostel-tmux, the default, choose it themselves."
+Terminals are ghostel-tmux's, whose functions most tests stub; a
+buffer in `roost-test-terminal-mode' passes for one."
   `(let ((roost--tasks (make-hash-table :test 'equal))
          (roost--offers-being-created nil)
-         (roost-terminal-backend 'tmux-control)
          (roost-hosts-file (expand-file-name "hosts.json" (nth 0 ,scratch)))
          (roost-projects-file (expand-file-name "projects.json" (nth 0 ,scratch)))
          (roost--file-stamps (make-hash-table :test 'equal))
@@ -183,10 +182,10 @@ osascript and terminal-notifier notify; osascript also reads an image
 on the clipboard.")
 
 (defconst roost-test--delegates
-  "\\`\\(vc-\\|magit-\\|with-editor-\\|tmux-control-\\|browse-url\\|compilation-\\)"
+  "\\`\\(vc-\\|magit-\\|with-editor-\\|ghostel-tmux-\\|browse-url\\|compilation-\\)"
   "Packages that start what you set them to when Roost calls them.
 VC, finding a checkout, loads the backends in `vc-handled-backends',
-which may run theirs; tmux-control starts tmux, Magit Git, and
+which may run theirs; ghostel-tmux starts tmux, Magit Git, and
 `browse-url' your browser.  Loading Magit loads with-editor, which
 runs each emacsclient it finds to learn its version: no function of
 Magit's is on the stack while a file loads.  `compilation-start' runs
@@ -281,15 +280,23 @@ seconds, and goes when BODY calls `roost-test--a-minute-on'."
            ,@body)))))
 
 (defvar-local roost-test--tmux nil
-  "Plist of the stubbed tmux-control identity of the current buffer.")
+  "Plist of the stubbed terminal identity of the current buffer.")
+
+(defun roost-test--tmux-reader (key original)
+  "A stand-in for ORIGINAL that reads KEY of `roost-test--tmux', where set.
+A buffer with none is one of ghostel-tmux's own, which ORIGINAL reads."
+  (lambda (&rest args)
+    (if roost-test--tmux (plist-get roost-test--tmux key) (apply original args))))
 
 (defmacro roost-test--with-tmux-buffers (&rest body)
-  "Run BODY with tmux-control's buffer accessors reading `roost-test--tmux'."
-  `(cl-letf (((symbol-function 'tmux-control-buffer-host) (lambda () (plist-get roost-test--tmux :host)))
-             ((symbol-function 'tmux-control-buffer-socket-name) (lambda () (plist-get roost-test--tmux :socket)))
-             ((symbol-function 'tmux-control-buffer-session) (lambda () (plist-get roost-test--tmux :session)))
-             ((symbol-function 'tmux-control-active-pane) (lambda () (plist-get roost-test--tmux :pane)))
-             ((symbol-function 'tmux-control-window-id) (lambda () (plist-get roost-test--tmux :window))))
+  "Run BODY with the terminal's buffer accessors reading `roost-test--tmux'."
+  `(cl-letf ,(mapcar (lambda (accessor)
+                       `((symbol-function ',(intern (format "roost-ghostel-tmux-%s" (car accessor))))
+                         (roost-test--tmux-reader
+                          ,(cdr accessor)
+                          (symbol-function ',(intern (format "roost-ghostel-tmux-%s" (car accessor)))))))
+                     '((buffer-host . :host) (buffer-socket-name . :socket) (buffer-session . :session)
+                       (active-pane . :pane) (window-id . :window)))
      ,@body))
 
 (defmacro roost-test--with-perspectives (&rest body)
@@ -1234,8 +1241,8 @@ terminal's, on a pty.  Skips the test where it can't be made."
          (another (generate-new-buffer " another draft"))
          (tiled t))
      (unwind-protect
-         (cl-letf (((symbol-function 'tmux-control-tiled-p) (lambda () tiled)))
-           (with-current-buffer pane (setq major-mode 'tmux-control-mode))
+         (cl-letf (((symbol-function 'roost-ghostel-tmux-tiled-p) (lambda () tiled)))
+           (with-current-buffer pane (setq major-mode 'roost-test-terminal-mode))
            (save-window-excursion
              (delete-other-windows)
              (let ((top (selected-window))
@@ -1282,7 +1289,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
           (save-window-excursion
             (delete-other-windows)
             (with-current-buffer terminal
-              (setq major-mode 'tmux-control-mode
+              (setq major-mode 'roost-test-terminal-mode
                     roost-test--tmux (list :host "dev" :socket "main" :session (roost--field shown 'session))))
             (let ((top (selected-window))
                   (bottom (split-window)))
@@ -1292,7 +1299,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
               (should (eq (roost--terminal-window-for opened) top))
               ;; The task's own panes, tiled, keep their grid.
               (with-current-buffer terminal
-                (setq major-mode 'tmux-control-mode
+                (setq major-mode 'roost-test-terminal-mode
                       roost-test--tmux (list :host "dev" :socket "main" :session "roost-other")))
               (should-not (roost--terminal-window-for opened))
               ;; With no task's terminal on screen, the selected window it is.
@@ -1314,10 +1321,10 @@ terminal's, on a pty.  Skips the test where it can't be made."
                 (another (roost--cache-task "dev" (append '((session . "roost-another"))
                                                           (roost-test--task "2222222222222222")))))
             (with-current-buffer ended
-              (setq major-mode 'tmux-control-mode
+              (setq major-mode 'roost-test-terminal-mode
                     roost-test--tmux (list :host "dev" :socket "main" :session (roost--field task 'session))))
             (with-current-buffer other
-              (setq major-mode 'tmux-control-mode
+              (setq major-mode 'roost-test-terminal-mode
                     roost-test--tmux (list :host "dev" :socket "main" :session (roost--field another 'session))))
             (save-window-excursion
               (delete-other-windows)
@@ -1388,7 +1395,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
               (setq roost--buffer-task-key (roost--key task))
               (set-window-buffer (selected-window) terminal)
               (set-window-buffer (split-window nil nil 'right) (current-buffer))
-              (with-current-buffer terminal (setq major-mode 'tmux-control-mode))
+              (with-current-buffer terminal (setq major-mode 'roost-test-terminal-mode))
               (pcase-dolist (`(,pane . ,reply) '((nil . nil) ("%12" . nil) ("%99" . t)))
                 (with-current-buffer terminal
                   (setq roost-test--tmux (list :host "dev" :socket "main"
@@ -1559,7 +1566,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
          (roost-test--with-tmux-buffers
           (let ((one (roost--cache-task "dev" (roost-test--task "1111111111111111"))))
             (with-current-buffer terminal
-              (setq major-mode 'tmux-control-mode
+              (setq major-mode 'roost-test-terminal-mode
                     roost-test--tmux (list :host "dev" :socket "main" :session (roost--field one 'session))))
             (should (eq (roost--terminal-task terminal) one))
             (roost--cache-task "dev" (roost-test--task "2222222222222222"))
@@ -1580,10 +1587,10 @@ terminal's, on a pty.  Skips the test where it can't be made."
                 (setf (alist-get 'session other) (format "other-%d" n))
                 (roost--cache-task "dev" other)))
             (with-current-buffer terminal
-              (setq major-mode 'tmux-control-mode
+              (setq major-mode 'roost-test-terminal-mode
                     roost-test--tmux (list :host "dev" :socket "main" :session (roost--field one 'session))))
-            (cl-letf* ((host (symbol-function 'tmux-control-buffer-host))
-                       ((symbol-function 'tmux-control-buffer-host)
+            (cl-letf* ((host (symbol-function 'roost-ghostel-tmux-buffer-host))
+                       ((symbol-function 'roost-ghostel-tmux-buffer-host)
                         (lambda () (cl-incf asked) (funcall host))))
               (should (eq (roost--terminal-task terminal) one)))
             (should (= asked 1))))
@@ -1600,7 +1607,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
           (save-window-excursion
             (delete-other-windows)
             (with-current-buffer terminal
-              (setq major-mode 'tmux-control-mode
+              (setq major-mode 'roost-test-terminal-mode
                     roost-test--tmux (list :host "dev" :socket "main" :session (roost--field shown 'session))))
             (set-window-buffer (selected-window) terminal)
             (set-frame-parameter nil 'roost-task '("dev" "2222222222222222"))
@@ -1647,7 +1654,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
           (save-window-excursion
             (delete-other-windows)
             (with-current-buffer terminal
-              (setq major-mode 'tmux-control-mode
+              (setq major-mode 'roost-test-terminal-mode
                     roost-test--tmux (list :host "dev" :socket "main" :session (roost--field shown 'session))))
             (set-window-buffer (selected-window) terminal)
             (cl-letf (((symbol-function 'roost--workspace-backend) (lambda () 'perspective))
@@ -2324,13 +2331,10 @@ terminal's, on a pty.  Skips the test where it can't be made."
     (should-error (roost--directory-host "/ssh:dev#2222:/repo/") :type 'user-error)))
 
 (ert-deftest roost-python-command-quotes-program-and-uses-stdin-for-data ()
-  (cl-progv '(tmux-control-remote-tmux-socket-setup tmux-control-ssh-options roost-terminal-backend)
-      '("export TMUX_TMPDIR=/safe/socket" ("-o" "ProxyJump=jump") tmux-control)
-   (let* ((code "print('literal $() `ticks`')") (argv (roost--python-command "dev" code)))
+  (let* ((code "print('literal $() `ticks`')") (argv (roost--python-command "dev" code)))
     (should (equal (car argv) "ssh"))
-    (should (member "ProxyJump=jump" argv))
-    (should (equal (car (last argv)) (concat tmux-control-remote-tmux-socket-setup " && exec python3 -I -c " (shell-quote-argument code))))
-    (should (equal (roost--python-command nil code) (list "python3" "-I" "-c" code))))))
+    (should (equal (car (last argv)) (concat roost--remote-tmux-socket-setup " && exec python3 -I -c " (shell-quote-argument code))))
+    (should (equal (roost--python-command nil code) (list "python3" "-I" "-c" code)))))
 
 (ert-deftest roost-ssh-requests-share-a-connection-unless-disabled ()
   (let* ((root (make-temp-file "rs" t))
@@ -2420,7 +2424,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
    (roost-test--with-tmux-buffers
     (let* ((pane (lambda (name session)
                    (with-current-buffer (get-buffer-create name)
-                     (setq major-mode 'tmux-control-mode)
+                     (setq major-mode 'roost-test-terminal-mode)
                      (setq-local roost-test--tmux (list :host nil :socket "main" :session session))
                      (current-buffer))))
            (first (funcall pane " *tmux %0*" "roost-p-012345"))
@@ -2467,7 +2471,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
     (roost-test--with-another-frame other
      (let* ((pane (lambda (name)
                     (with-current-buffer (get-buffer-create name)
-                      (setq major-mode 'tmux-control-mode)
+                      (setq major-mode 'roost-test-terminal-mode)
                       (setq-local roost-test--tmux '(:socket "main" :session "roost-p-012345"))
                       (current-buffer))))
             (first (funcall pane " *tmux %0*"))
@@ -2609,7 +2613,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
   "Reconnect TERMINAL, a stand-in for a tmux-control buffer, to SESSION."
   (with-current-buffer terminal
     (kill-all-local-variables)
-    (setq major-mode 'tmux-control-mode)
+    (setq major-mode 'roost-test-terminal-mode)
     (let ((after-change-major-mode-hook (list #'roost--keep-terminal-in-its-workspace)))
       (run-mode-hooks))
     (setq roost-test--tmux (list :socket "main" :session session)))
@@ -2639,7 +2643,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
                         (pcase-dolist (`(,function . ,args) (prog1 timers (setq timers nil)))
                           (apply function args))))
               (with-current-buffer beside
-                (setq major-mode 'tmux-control-mode roost-test--tmux (list :socket "main" :session "roost-b")))
+                (setq major-mode 'roost-test-terminal-mode roost-test--tmux (list :socket "main" :session "roost-b")))
               ;; In its own task's perspective, it stays.
               (roost--activate-workspace mine)
               (roost-test--reconnect terminal "roost-a")
@@ -2861,10 +2865,10 @@ terminal's, on a pty.  Skips the test where it can't be made."
      (unwind-protect
          (roost-test--with-tmux-buffers
           (with-current-buffer window
-            (setq major-mode 'tmux-control-mode
+            (setq major-mode 'roost-test-terminal-mode
                   roost-test--tmux (list :host "dev" :socket "main" :session "roost-a" :window "@2")))
           (with-current-buffer other
-            (setq major-mode 'tmux-control-mode
+            (setq major-mode 'roost-test-terminal-mode
                   roost-test--tmux (list :host "dev" :socket "main" :session "roost-b" :window "@2")))
           (cl-letf (((symbol-function 'persp-current-name) (lambda () current))
                     ((symbol-function 'persp-add-buffer) (lambda (buffer) (push buffer added))))
@@ -5878,22 +5882,6 @@ BODY gets the window and the last task's key."
          (push-button (1- (point))))
        (should (equal opened "/ssh:dev:/repo/.claude/worktrees/probe/"))))))
 
-(ert-deftest roost-switching-to-a-tasks-session-opens-the-task ()
-  ;; tmux-control's session switcher showed it inside the workspace you were in.
-  (roost-test--isolated
-   (let (opened)
-     (roost--cache-task "dev" (append '((session . "roost-p-111111")) (roost-test--task "1111111111111111")))
-     (roost--cache-task "dev" (append '((session . "roost-shared")) (roost-test--task "2222222222222222")))
-     (roost--cache-task "dev" (append '((session . "roost-shared")) (roost-test--task "3333333333333333")))
-     (cl-letf (((symbol-function 'roost-open-task) (lambda (task &rest _) (setq opened (roost--field task 'id)))))
-       (should (roost--switch-session "dev" "main" "roost-p-111111"))
-       (should (equal opened "1111111111111111"))
-       ;; Not a task's own: tmux-control switches as usual.
-       (setq opened nil)
-       (should-not (roost--switch-session "dev" "main" "roost-shared"))
-       (should-not (roost--switch-session "dev" "main" "notes"))
-       (should-not (roost--switch-session nil "main" "roost-p-111111"))
-       (should-not opened)))))
 
 (ert-deftest roost-the-next-step-fits-how-the-agent-ended ()
   (roost-test--isolated
@@ -6410,7 +6398,7 @@ BODY gets the window and the last task's key."
         (save-window-excursion
           (with-temp-buffer
             (switch-to-buffer (current-buffer))
-            (setq major-mode 'tmux-control-mode)
+            (setq major-mode 'roost-test-terminal-mode)
             (setq-local roost-test--tmux '(:host "dev" :socket "main" :session "roost-123456" :pane "%3"))
             (should (equal (roost--key-to-press "K") "C-c ? K"))
             (should (equal (cadr (should-error (roost-retire running) :type 'user-error))
@@ -6460,7 +6448,7 @@ BODY gets the window and the last task's key."
    (roost-test--with-tmux-buffers
     (let ((roost-watch-mode t))
       (with-temp-buffer
-        (setq major-mode 'tmux-control-mode)
+        (setq major-mode 'roost-test-terminal-mode)
         (setq-local roost-test--tmux '(:host "dev" :socket "main" :session "roost-123456" :pane "%3"))
         (should (eq (key-binding (kbd "C-c ?")) #'roost-dispatch))
         ;; Not in the terminal of a tmux session of your own, nor elsewhere.
@@ -6935,7 +6923,7 @@ the stubbed requests, `roost--display-task' and `dired' were asked."
            (save-window-excursion
              (delete-other-windows)
              (with-current-buffer terminal
-               (setq major-mode 'tmux-control-mode
+               (setq major-mode 'roost-test-terminal-mode
                      roost-test--tmux (list :host "dev" :socket "main" :session (roost--field x 'session))))
              (switch-to-buffer code)
              (switch-to-buffer terminal)
@@ -7021,7 +7009,7 @@ the stubbed requests, `roost--display-task' and `dired' were asked."
      (unwind-protect
          (roost-test--with-tmux-buffers
           (with-current-buffer terminal
-            (setq major-mode 'tmux-control-mode
+            (setq major-mode 'roost-test-terminal-mode
                   roost-test--tmux (list :host "dev" :socket "main" :session (roost--field x 'session))))
           (cl-letf (((symbol-function 'roost--request)
                      (lambda (_host _action _params success &optional _failure) (setq reply success)))
@@ -7167,13 +7155,13 @@ the stubbed requests, `roost--display-task' and `dired' were asked."
              (with-current-buffer terminal
                (setq-local roost-test--tmux '(:socket "main" :session "roost-123456" :window "@9" :pane "%12")))
              (set-window-buffer origin code) (set-window-buffer other terminal)
-             (dlet ((features (cons 'tmux-control features)))
+             (progn
                (roost-test--with-tmux-buffers
                 (cl-letf (((symbol-function 'roost--activate-workspace) #'ignore)
-                          ((symbol-function 'tmux-control-tiled-p) (lambda () tiled))
-                          ((symbol-function 'tmux-control-connect-or-switch) #'ignore)
-                          ((symbol-function 'tmux-control-send-command) (lambda (command) (push command sent)))
-                          ((symbol-function 'tmux-control-select-pane) #'ignore))
+                          ((symbol-function 'roost-ghostel-tmux-tiled-p) (lambda () tiled))
+                          ((symbol-function 'roost-ghostel-tmux-connect-or-switch) #'ignore)
+                          ((symbol-function 'roost-ghostel-tmux-send-command) (lambda (command) (push command sent)))
+                          ((symbol-function 'roost-ghostel-tmux-select-pane) #'ignore))
                   ;; A tiled pane of the task's window stays in its grid.
                   (setq tiled t)
                   (roost--display-task task)
@@ -7187,12 +7175,12 @@ the stubbed requests, `roost--display-task' and `dired' were asked."
 (ert-deftest roost-opening-a-docked-panel-fetches-git-statistics ()
   (roost-test--isolated
    (let ((task (roost--cache-task "dev" (roost-test--task))) visible refreshes)
-     (dlet ((features (cons 'tmux-control features)))
+     (progn
        (cl-letf (((symbol-function 'roost--activate-workspace) #'ignore)
-                 ((symbol-function 'tmux-control-window-id) (lambda () nil))
-                 ((symbol-function 'tmux-control-connect-or-switch) #'ignore)
-                 ((symbol-function 'tmux-control-send-command) #'ignore)
-                 ((symbol-function 'tmux-control-select-pane) #'ignore)
+                 ((symbol-function 'roost-ghostel-tmux-window-id) (lambda () nil))
+                 ((symbol-function 'roost-ghostel-tmux-connect-or-switch) #'ignore)
+                 ((symbol-function 'roost-ghostel-tmux-send-command) #'ignore)
+                 ((symbol-function 'roost-ghostel-tmux-select-pane) #'ignore)
                  ((symbol-function 'roost--sync-side-windows) (lambda (&rest _) (setq visible t)))
                  ((symbol-function 'roost--task-panel-window) (lambda () (when visible (selected-window))))
                  ((symbol-function 'roost--refresh-host) (lambda (host quiet) (push (list host quiet) refreshes))))
@@ -7219,8 +7207,8 @@ the stubbed requests, `roost--display-task' and `dired' were asked."
      (cl-letf (((symbol-function 'roost--act) (lambda (task _action _params cb) (funcall cb task)))
                ((symbol-function 'roost--display-task) #'ignore)
                ((symbol-function 'roost--focus-shell) #'ignore)
-               ((symbol-function 'tmux-control-tiled-p) (lambda () tiled))
-               ((symbol-function 'tmux-control-tile) (lambda () (setq tiled t) (cl-incf tiles))))
+               ((symbol-function 'roost-ghostel-tmux-tiled-p) (lambda () tiled))
+               ((symbol-function 'roost-ghostel-tmux-tile) (lambda () (setq tiled t) (cl-incf tiles))))
        (roost-shell (roost-test--task)) (should (= tiles 1))
        (roost-shell (roost-test--task)) (should (= tiles 1))))))
 
@@ -7233,7 +7221,7 @@ the stubbed requests, `roost--display-task' and `dired' were asked."
                       (lambda (task _action _params cb) (with-temp-buffer (funcall cb task))))
                      ((symbol-function 'roost--display-task)
                       (lambda (&rest _) (set-window-buffer (selected-window) terminal)))
-                     ((symbol-function 'tmux-control-tiled-p) (lambda () t))
+                     ((symbol-function 'roost-ghostel-tmux-tiled-p) (lambda () t))
                      ((symbol-function 'roost--focus-shell) (lambda (&rest _) (setq seen (current-buffer)))))
              (roost-shell (roost-test--task)) (should (eq seen terminal)))
          (kill-buffer terminal))))))
@@ -7256,7 +7244,7 @@ the stubbed requests, `roost--display-task' and `dired' were asked."
                  (setq-local roost-test--tmux `(:host "dev" :socket "main" :pane ,(cdr entry)))))
              (set-window-buffer origin agent) (set-window-buffer target shell)
              (roost-test--with-tmux-buffers
-              (cl-letf (((symbol-function 'tmux-control-query) (lambda (_command cb) (funcall cb "@9")))
+              (cl-letf (((symbol-function 'roost-ghostel-tmux-query) (lambda (_command cb) (funcall cb "@9")))
                         ((symbol-function 'run-at-time) (lambda (_delay _repeat cb &rest _) (setq callback cb)))
                         ((symbol-function 'persp-current-name) (lambda () perspective)))
                 (roost--focus-shell task 1)
@@ -13966,79 +13954,42 @@ CachedTasks.tla found it; CachedTasks.NoNewerBranch.cfg is its trace."
                                 "      ")))))
          (kill-buffer "*roost doctor*"))))))
 
-(ert-deftest roost-doctor-requires-tmux-control-public-api ()
-  (roost-test--isolated
-   (dolist (case '((nil nil "Install tmux-control") ("0.6.0" nil "0.8.2 or newer")
-                   ("installed" nil "0.8.2 or newer") ("0.8.1" nil "0.8.2 or newer")
-                   ("0.8.2" t nil) ("0.10.1" t nil)))
-     (cl-letf (((symbol-function 'roost--library-version)
-                (lambda (library) (and (equal library "tmux-control") (car case)))))
-       (let ((check (assoc "tmux-control" (roost--doctor-local-checks))))
-         (should (eq (and (nth 1 check) t) (nth 1 case)))
-         (should (equal (nth 2 check) (car case)))
-         (when (nth 2 case) (should (string-match-p (nth 2 case) (nth 3 check)))))))))
 
 ;;; The package that shows a terminal
 
-(ert-deftest roost-terminal-backend-names-whose-functions-roost-calls ()
-  ;; Each call Roost makes of a terminal goes to the package the option
-  ;; names, and to no other.
+(ert-deftest roost-terminal-functions-are-roost-ghostel-tmuxs ()
+  ;; Each call Roost makes of a terminal goes to roost-ghostel-tmux.el.
   (roost-test--isolated
    (let (called)
-     (cl-letf (((symbol-function 'tmux-control-buffer-session)
-                (lambda () (push 'tmux-control called) "one"))
-               ((symbol-function 'roost-ghostel-tmux-buffer-session)
-                (lambda () (push 'ghostel-tmux called) "two"))
-               ((symbol-function 'tmux-control-select-pane)
-                (lambda (&optional pane) (push (list 'tmux-control pane) called)))
+     (cl-letf (((symbol-function 'roost-ghostel-tmux-buffer-session)
+                (lambda () (push 'session called) "two"))
                ((symbol-function 'roost-ghostel-tmux-select-pane)
-                (lambda (&optional pane) (push (list 'ghostel-tmux pane) called))))
-       (let ((roost-terminal-backend 'tmux-control))
-         (should (equal (roost--tmux-buffer-session) "one"))
-         (roost--tmux-select-pane "%1")
-         (should (roost--tmux-bound-p "buffer-session")))
-       (should (equal called '((tmux-control "%1") tmux-control)))
-       (setq called nil)
-       (let ((roost-terminal-backend 'ghostel-tmux))
-         (should (equal (roost--tmux-buffer-session) "two"))
-         (roost--tmux-select-pane "%2")
-         (should (roost--tmux-bound-p "buffer-session"))
-         (should-not (roost--tmux-bound-p "no-such-function")))
-       (should (equal called '((ghostel-tmux "%2") ghostel-tmux)))))))
+                (lambda (&optional pane) (push (list 'select pane) called))))
+       (should (equal (roost--tmux-buffer-session) "two"))
+       (roost--tmux-select-pane "%2")
+       (should (roost--tmux-bound-p "buffer-session"))
+       (should-not (roost--tmux-bound-p "no-such-function"))
+       (should (equal called '((select "%2") session)))))))
 
-(ert-deftest roost-terminal-backend-says-which-buffers-are-terminals ()
+(ert-deftest roost-says-which-buffers-are-terminals ()
   (roost-test--isolated
    (with-temp-buffer
-     (setq major-mode 'tmux-control-mode)
-     (let ((roost-terminal-backend 'tmux-control))
-       (should (roost--tmux-buffer-p))
-       (should (roost--tmux-buffer-p (current-buffer))))
-     (let ((roost-terminal-backend 'ghostel-tmux))
-       ;; Not loaded, no buffer is one of its terminals.
-       (should-not (roost--tmux-buffer-p))
-       (cl-letf (((symbol-function 'roost-ghostel-tmux-buffer-p) (lambda () 'yes)))
-         (should (eq (roost--tmux-buffer-p) 'yes)))))
+     (setq major-mode 'roost-test-terminal-mode)
+     (should (roost--tmux-buffer-p))
+     (should (roost--tmux-buffer-p (current-buffer))))
    (with-temp-buffer
-     (let ((roost-terminal-backend 'tmux-control))
-       (should-not (roost--tmux-buffer-p))))))
+     (should-not (roost--tmux-buffer-p))
+     (cl-letf (((symbol-function 'roost-ghostel-tmux-buffer-p) (lambda () 'yes)))
+       (should (eq (roost--tmux-buffer-p) 'yes))))))
 
-(ert-deftest roost-terminal-backend-sets-up-a-host-as-its-package-does ()
-  ;; The helper has to find the tmux server the terminal package attaches,
-  ;; even where that package cannot be loaded.
+(ert-deftest roost-sets-up-a-host-as-ghostel-tmux-does ()
+  ;; The helper has to find the tmux server ghostel-tmux attaches.
   (roost-test--isolated
-   (cl-progv '(tmux-control-remote-tmux-socket-setup tmux-control-ssh-options)
-       '("export CONTROL=1" ("-o" "ConnectTimeout=3"))
-     (let* ((roost-terminal-backend 'tmux-control)
-            (argv (roost--python-command "far" "code")))
-       (should (string-prefix-p "export CONTROL=1 && exec python3" (car (last argv))))
-       (should (member "ConnectTimeout=3" argv)))
-     (let* ((roost-terminal-backend 'ghostel-tmux)
-            (argv (roost--python-command "far" "code")))
-       (should (string-prefix-p (concat roost--remote-tmux-socket-setup " && exec python3")
-                                (car (last argv))))
-       (should (string-search "export TMUX_TMPDIR=" roost--remote-tmux-socket-setup))
-       ;; tmux-control's SSH options are for its own connections.
-       (should (member "ConnectTimeout=8" argv))))))
+   (let ((argv (roost--python-command "far" "code")))
+     (should (string-prefix-p (concat roost--remote-tmux-socket-setup " && exec python3")
+                              (car (last argv))))
+     (should (string-search "export TMUX_TMPDIR=" roost--remote-tmux-socket-setup))
+     (should (member "ConnectTimeout=8" argv)))))
 
 (defun roost-test--ghostel-backend ()
   "Load roost-ghostel-tmux.el, on a ghostel-tmux in name only if none is found.
@@ -14048,7 +13999,12 @@ A test stubs the functions of ghostel-tmux it reaches."
       (provide 'ghostel-tmux)
       (defvar ghostel-tmux-pane-mode nil)
       (make-variable-buffer-local 'ghostel-tmux-pane-mode))
-    (require 'roost-ghostel-tmux)))
+    (require 'roost-ghostel-tmux)
+    ;; Its functions find no controller and no pane, until a test says.
+    (unless (locate-library "ghostel-tmux")
+      (dolist (function '(ghostel-tmux-controller ghostel-tmux-controllers ghostel-tmux-pane-id
+                          ghostel-tmux-window-id ghostel-tmux-active-pane ghostel-tmux-panes))
+        (unless (fboundp function) (defalias function #'ignore))))))
 
 (defvar roost-test--one-controller nil
   "Non-nil in a test of how Roost asks one controller whether it is attached.")
@@ -14063,6 +14019,16 @@ answer.  It is asked only under `roost-test--one-controller'."
     (and (memq controller (ghostel-tmux-controllers)) t)))
 
 (advice-add 'roost-ghostel-tmux--attached-p :around #'roost-test--attached-p)
+;; Every test has roost-ghostel-tmux.el loaded, as Roost loads it once it
+;; shows a terminal.  A buffer in `roost-test-terminal-mode' passes for one
+;; of its terminals, and a test stubs what that terminal says of itself.
+(roost-test--ghostel-backend)
+
+(defun roost-test--terminal-p (buffer-p)
+  "Whether the current buffer passes for a terminal, or BUFFER-P says it is one."
+  (or (eq major-mode 'roost-test-terminal-mode) (funcall buffer-p)))
+
+(advice-add 'roost-ghostel-tmux-buffer-p :around #'roost-test--terminal-p)
 
 (defvar roost-ghostel-tmux--prepared-hosts)
 (defvar roost-ghostel-tmux--place)
@@ -15358,19 +15324,13 @@ nil), it is discarded."
        (should swept))
      (roost-test--kill-stand-ins))))
 
-(ert-deftest roost-terminal-images-are-what-the-terminal-package-draws ()
+(ert-deftest roost-terminal-images-are-what-ghostel-draws ()
   ;; A task's host hears it when the task starts and when it resumes, so
   ;; an agent that sends images only when told, as Pi under tmux, is told.
   (roost-test--isolated
    (let ((task (roost--cache-task "dev" (roost-test--task))))
-    (cl-letf (((symbol-function 'roost--terminal-size) #'ignore))
-     (let ((roost-terminal-backend 'ghostel-tmux))
-       (should (equal (roost--terminal-images) "kitty"))
-       (should (equal (alist-get 'terminalImages (roost--resume-parameters task)) "kitty")))
-     ;; Eat draws none that tmux passes on.
-     (let ((roost-terminal-backend 'tmux-control))
-       (should (eq (roost--terminal-images) :false))
-       (should (eq (alist-get 'terminalImages (roost--resume-parameters task)) :false)))))))
+     (cl-letf (((symbol-function 'roost--terminal-size) #'ignore))
+       (should (equal (alist-get 'terminalImages (roost--resume-parameters task)) "kitty"))))))
 
 (ert-deftest roost-ghostel-tmux-names-a-terminal-by-its-host-and-task ()
   (roost-test--isolated
@@ -15379,7 +15339,7 @@ nil), it is discarded."
              ((symbol-function 'ghostel-tmux-controllers) #'ignore))
      (with-temp-buffer
        (rename-buffer "*ghostel-tmux:roost-notes-123456:export%0*" t)
-       (let ((roost-terminal-backend 'ghostel-tmux))
+       (progn
          (cl-flet ((name () (substring-no-properties (roost-ghostel-tmux--mode-line-name)))
                    (task (host name)
                      (roost--cache-task host (append `((id . ,name) (name . ,name) (socket . "main")
@@ -15415,29 +15375,23 @@ nil), it is discarded."
      (should-not (roost-ghostel-tmux-buffer-p))
      (setq-local ghostel-tmux-pane-mode t)
      (should (roost-ghostel-tmux-buffer-p))
-     (let ((roost-terminal-backend 'ghostel-tmux))
+     (progn
        (should (roost--tmux-buffer-p))
        (setq roost-ghostel-tmux--place '("far" "main" "one"))
        (should (equal (roost--tmux-buffer-session) "one"))
        (should (equal (roost--tmux-buffer-host) "far")))))))
 
-(ert-deftest roost-doctor-checks-the-terminal-backend-it-is-set-to ()
+(ert-deftest roost-doctor-checks-ghostel-tmux-and-ghostel ()
   (roost-test--isolated
    (cl-letf (((symbol-function 'roost--library-version)
               (lambda (library)
                 (pcase library ("ghostel-tmux" "0.4.0") ("ghostel" "0.64.0") ("tmux-control" "0.8.2")))))
-     (let* ((roost-terminal-backend 'ghostel-tmux)
-            (checks (roost--doctor-local-checks)))
+     (let ((checks (roost--doctor-local-checks)))
        (should (nth 1 (assoc "ghostel-tmux" checks)))
        (should-not (nth 1 (assoc "Ghostel" checks)))
        (should (string-match-p "0.68.0 or newer" (nth 3 (assoc "Ghostel" checks))))
        (should-not (assoc "tmux-control" checks))
-       (should-not (assoc "Eat" checks)))
-     (let* ((roost-terminal-backend 'tmux-control)
-            (checks (roost--doctor-local-checks)))
-       (should (nth 1 (assoc "tmux-control" checks)))
-       (should (assoc "Eat" checks))
-       (should-not (assoc "ghostel-tmux" checks))))))
+       (should-not (assoc "Eat" checks))))))
 
 (ert-deftest roost-doctor-wants-the-terminal-packages-package-requires-names ()
   ;; Package managers install what Package-Requires names; the doctor
@@ -15448,7 +15402,6 @@ nil), it is discarded."
      (let ((requires (read (lm-header "Package-Requires"))))
        (should (equal (cadr (assq 'ghostel-tmux requires)) roost--ghostel-tmux-version))
        (should (equal (cadr (assq 'ghostel requires)) roost--ghostel-version))
-       ;; tmux-control is yours to install, if you choose it.
        (should-not (assq 'tmux-control requires))))))
 
 (ert-deftest roost-a-view-opens-beside-a-split-of-panes-with-ghostel-tmux ()
@@ -15456,18 +15409,15 @@ nil), it is discarded."
   ;; loses the selection to a pane a moment later.
   (roost-test--isolated
    (let (how)
-     (cl-flet ((shown (backend tiled)
-                 (let ((roost-terminal-backend backend))
-                   (cl-letf (((symbol-function 'roost--tiled-pane-window-p) (lambda (_window) tiled)))
-                     (funcall (roost--beside-panes
-                               (lambda () (setq how display-buffer-overriding-action)))))
-                   how)))
-       (should (equal (shown 'ghostel-tmux t)
+     (cl-flet ((shown (tiled)
+                 (cl-letf (((symbol-function 'roost--tiled-pane-window-p) (lambda (_window) tiled)))
+                   (funcall (roost--beside-panes
+                             (lambda () (setq how display-buffer-overriding-action)))))
+                 how))
+       (should (equal (shown t)
                       '((display-buffer-reuse-window roost--display-beside-tiles))))
        ;; A terminal of one pane shows the view where it always did.
-       (should-not (car (shown 'ghostel-tmux nil)))
-       ;; tmux-control arranges its tiles around the view itself.
-       (should-not (car (shown 'tmux-control t)))))))
+       (should-not (car (shown nil)))))))
 
 (ert-deftest roost-a-terminal-ghostel-tmux-puts-in-your-window-is-not-you-leaving ()
   ;; A change of a split's layout that tmux reports late builds the split
@@ -15482,19 +15432,18 @@ nil), it is discarded."
          (cl-letf (((symbol-function 'roost--tmux-buffer-p)
                     (lambda (&optional buffer) (eq (or buffer (current-buffer)) terminal)))
                    ((symbol-function 'roost--terminal-place) #'ignore))
-           (cl-flet ((stayed (backend now)
-                       (let ((roost-terminal-backend backend))
-                         (set-window-buffer window plain)
-                         (let ((shown (window-buffer window)))
-                           (set-window-buffer window now)
-                           (roost--still-there-p window shown nil (selected-frame) num-input-keys)))))
-             (should (stayed 'ghostel-tmux plain))
+           (cl-flet ((stayed (now)
+                       (set-window-buffer window plain)
+                       (let ((shown (window-buffer window)))
+                         (set-window-buffer window now)
+                         (roost--still-there-p window shown nil (selected-frame) num-input-keys))))
+             (should (stayed plain))
              ;; The split came back where you were: you asked for the task still.
-             (should (stayed 'ghostel-tmux terminal))
+             (should (stayed terminal))
              ;; A buffer of your own choosing is you going elsewhere.
-             (should-not (stayed 'ghostel-tmux other))
+             (should-not (stayed other))
              ;; So is another session's terminal in place of a terminal.
-             (let ((roost-terminal-backend 'ghostel-tmux))
+             (progn
                (set-window-buffer window terminal)
                (should-not (roost--still-there-p window plain '("far" "main" "one") (selected-frame)
                                                  num-input-keys))
@@ -15504,10 +15453,8 @@ nil), it is discarded."
                (should-not (roost--still-there-p window plain nil (selected-frame) (1- num-input-keys)))
                ;; A caller that notes no keys keeps the rule it had.
                (should-not (roost--still-there-p window plain nil (selected-frame))))
-             ;; tmux-control keeps a split's windows another way.
-             (should-not (stayed 'tmux-control terminal))
              ;; Nor in another window than the one you asked from.
-             (let ((roost-terminal-backend 'ghostel-tmux))
+             (progn
                (set-window-buffer window plain)
                (let ((second (split-window)))
                  (unwind-protect
@@ -15518,19 +15465,46 @@ nil), it is discarded."
                    (delete-window second))))))
        (mapc #'kill-buffer (list plain other terminal))))))
 
-(ert-deftest roost-terminal-backend-is-ghostel-tmux-unless-you-choose ()
-  (should (eq (eval (car (get 'roost-terminal-backend 'standard-value)) t) 'ghostel-tmux))
-  ;; With its package missing, opening a task says what to install, and
-  ;; what else can show the terminals.
+(ert-deftest roost-says-to-install-ghostel-tmux-and-to-drop-the-old-option ()
+  ;; With ghostel-tmux missing, opening a task says what to install.
   (roost-test--isolated
-   (dolist (backend '(ghostel-tmux tmux-control))
-     (let ((roost-terminal-backend backend)
-           (text-quoting-style 'grave))
-       (cl-letf (((symbol-function 'roost--tmux-installed-p) #'ignore))
-         (let ((said (cadr (should-error (roost--tmux-load) :type 'user-error))))
-           (should (string-search (format "with %s, which is not installed" backend) said))
-           (should (string-search (format "to `%s'" (if (eq backend 'ghostel-tmux) 'tmux-control 'ghostel-tmux))
-                                  said))))))))
+   (cl-letf (((symbol-function 'roost--ghostel-tmux-installed-p) #'ignore))
+     (should (string-search "with ghostel-tmux, which is not installed"
+                            (cadr (should-error (roost--tmux-load) :type 'user-error))))))
+  ;; Still set to the package Roost no longer uses, the option is named
+  ;; once, as it changes nothing.
+  (roost-test--isolated
+   (dlet ((roost-terminal-backend 'tmux-control) (warned nil))
+     (put 'roost-terminal-backend 'roost-warned nil)
+     (unwind-protect
+         (cl-letf (((symbol-function 'display-warning)
+                    (lambda (_type message &rest _) (push message warned)))
+                   ((symbol-function 'require) #'ignore))
+           (roost--tmux-load)
+           (roost--tmux-load)
+           (should (= (length warned) 1))
+           (should (string-search "`roost-terminal-backend' is gone" (car warned)))
+           ;; And says where tmux-control's own settings go.
+           (should (string-search "~/.ssh/config" (car warned)))
+           (should (string-search "`roost-socket-name'" (car warned))))
+       (put 'roost-terminal-backend 'roost-warned nil))))
+  ;; Saved by Customize, which leaves a variable with no defcustom unset,
+  ;; it is named too, and before ghostel-tmux's absence stops the load.
+  (unless (boundp 'roost-terminal-backend)
+    (roost-test--isolated
+     (let ((warned nil))
+       (put 'roost-terminal-backend 'roost-warned nil)
+       (put 'roost-terminal-backend 'saved-value '('tmux-control))
+       (unwind-protect
+           (cl-letf (((symbol-function 'display-warning)
+                      (lambda (_type message &rest _) (push message warned)))
+                     ((symbol-function 'roost--ghostel-tmux-installed-p) #'ignore))
+             (should-error (roost--tmux-load) :type 'user-error)
+             (should (= (length warned) 1))
+             (should (string-search "`roost-terminal-backend' is gone" (car warned))))
+         (put 'roost-terminal-backend 'saved-value nil)
+         (put 'roost-terminal-backend 'roost-warned nil)))))
+  (should (get 'roost-terminal-backend 'byte-obsolete-variable)))
 
 (ert-deftest roost-evil-users-get-working-keys ()
   (let (states)
@@ -15758,9 +15732,9 @@ ssh: connect to host dev port 22: Operation timed out"
           disconnected actions)
      (unwind-protect
          (roost-test--with-tmux-buffers
-          (cl-letf (((symbol-function 'tmux-control-buffer-session)
+          (cl-letf (((symbol-function 'roost-ghostel-tmux-buffer-session)
                      (lambda () (plist-get roost-test--tmux :session)))
-                    ((symbol-function 'tmux-control-disconnect)
+                    ((symbol-function 'roost-ghostel-tmux-disconnect)
                      (lambda () (when (get-buffer-process (current-buffer))
                                   (push (plist-get roost-test--tmux :session) disconnected))))
                     ((symbol-function 'roost--request)
@@ -15794,10 +15768,10 @@ ssh: connect to host dev port 22: Operation timed out"
                     (current-buffer))))
           (answer nil) window-gone reconnected refusal)
      (roost-test--with-tmux-buffers
-      (cl-letf (((symbol-function 'tmux-control-buffer-session)
+      (cl-letf (((symbol-function 'roost-ghostel-tmux-buffer-session)
                  (lambda () (plist-get roost-test--tmux :session)))
-                ((symbol-function 'tmux-control-disconnect) #'ignore)
-                ((symbol-function 'tmux-control-reconnect)
+                ((symbol-function 'roost-ghostel-tmux-disconnect) #'ignore)
+                ((symbol-function 'roost-ghostel-tmux-reconnect)
                  (lambda () (push (current-buffer) reconnected)))
                 ((symbol-function 'roost--request)
                  (lambda (_host action _parameters success failure)
@@ -15837,10 +15811,10 @@ ssh: connect to host dev port 22: Operation timed out"
                       (current-buffer)))
           reconnected refusal)
      (roost-test--with-tmux-buffers
-      (cl-letf (((symbol-function 'tmux-control-buffer-session)
+      (cl-letf (((symbol-function 'roost-ghostel-tmux-buffer-session)
                  (lambda () (plist-get roost-test--tmux :session)))
-                ((symbol-function 'tmux-control-disconnect) #'ignore)
-                ((symbol-function 'tmux-control-reconnect)
+                ((symbol-function 'roost-ghostel-tmux-disconnect) #'ignore)
+                ((symbol-function 'roost-ghostel-tmux-reconnect)
                  (lambda () (push (current-buffer) reconnected)))
                 ((symbol-function 'roost--request)
                  (lambda (_host action _parameters success failure)
@@ -16242,37 +16216,6 @@ answered with `answer'."
          (should-not held)
          (should-not roost--resuming))))))
 
-(ert-deftest roost-task-sessions-stay-out-of-tmux-controls-activity-corner ()
-  ;; The corner named every other task whose agent printed anything, and
-  ;; clicking it showed that terminal without switching task.
-  (roost-test--isolated
-   (let* ((task (roost--cache-task "dev" (append '((session . "roost-p-012345"))
-                                                 (roost-test--task "0123456789abcdef" "ready"))))
-          (buffers
-           (mapcar (lambda (spec)
-                     (with-current-buffer (generate-new-buffer " *terminal*")
-                       (setq-local roost-test--tmux (car spec))
-                       (when (cdr spec)
-                         (make-process :name "roost-test-connection" :buffer (current-buffer)
-                                       :command '("sleep" "30") :noquery t))
-                       (current-buffer)))
-                   ;; The task's connection, a window buffer of it, another session.
-                   '(((:host "dev" :socket "main" :session "roost-p-012345") . t)
-                     ((:host "dev" :socket "main" :session "roost-p-012345"))
-                     ((:host "dev" :socket "main" :session "notes") . t)))))
-     (unwind-protect
-         (roost-test--with-tmux-buffers
-          (cl-letf (((symbol-function 'tmux-control-buffer-session)
-                     (lambda () (plist-get roost-test--tmux :session))))
-            (roost--quiet-session-activity task)
-            (should (equal (mapcar (lambda (buffer)
-                                     (local-variable-p 'tmux-control-session-activity buffer))
-                                   buffers)
-                           '(t nil nil)))
-            (should-not (buffer-local-value 'tmux-control-session-activity (car buffers)))))
-       (dolist (buffer buffers)
-         (when (get-buffer-process buffer) (delete-process (get-buffer-process buffer)))
-         (kill-buffer buffer))))))
 
 ;;;; From a hands-on design review
 
@@ -21067,7 +21010,6 @@ With TILED, the terminal is a pane of a tiled tmux window."
   `(roost-test--with-magit-task
     (let* ((key (roost--key task))
            (buffer (generate-new-buffer "*roost image: budget*"))
-           (roost-terminal-backend (if ,tiled 'ghostel-tmux roost-terminal-backend))
            terminal)
       (unwind-protect
           (cl-letf (((symbol-function 'roost--shown-size) (lambda (_buffer) '(30 . 4)))
@@ -21112,8 +21054,7 @@ With TILED, the terminal is a pane of a tiled tmux window."
   ;; before the pane comes, and come back by perspective.el's own switch.
   (roost-test--with-perspectives
    (roost-test--ghostel-backend)
-   (let* ((roost-terminal-backend 'ghostel-tmux)
-          (mine (roost--cache-task nil (append '((session . "roost-notes-123456"))
+   (let* ((mine (roost--cache-task nil (append '((session . "roost-notes-123456"))
                                                (roost-test--task "1111111111111111"))))
           (other (roost--cache-task nil (append '((session . "roost-b")) (roost-test--task "2222222222222222"))))
           (before (generate-new-buffer "before"))
