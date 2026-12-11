@@ -100,6 +100,9 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
     ("running" (status . "running") (live . t) (task . ,roost-sweep--long-prompt)
      (activity . "Running python3 -m unittest discover -s test -p 'test_*.py'")
      (diff . "") (ahead . 0))
+    ;; Its agent last heard from long before any other's: see `roost-sweep--populate'.
+    ("quiet" (status . "running") (live . t) (updatedAt . "2019-06-01T09:00:00+00:00")
+     (activity . "Running ./gradlew test") (diff . "") (ahead . 0))
     ("in the background, under a name longer than a narrow sidebar" (status . "background") (live . t)
      (diff . "") (ahead . 0))
     ("permission" (status . "permission") (live . t) (request . "Asks to run python3 -m unittest")
@@ -356,6 +359,9 @@ size of its changes, unless its state says otherwise."
   (puthash (roost--risky-paths-key "dev" "/home/user/ledger") '((".github/workflows/" "auth/"))
            roost--risky-paths-read)
   (puthash "gone" "ssh: connect to host gone: Connection refused" roost--errors)
+  ;; Working agents quiet since before 2020, which only the quiet state's is:
+  ;; the others' events are fixed in time, since then.
+  (setq roost-quiet-after (floor (float-time (time-subtract nil (date-to-time "2020-01-01T00:00:00+00:00")))))
   ;; A project with no tasks, which the sidebar offers for a new one.
   (setq roost--remembered-projects (list (expand-file-name "~/code/budget/")))
   (setq roost--notes
@@ -1621,7 +1627,7 @@ Return them as (PROBLEM . PLACES), PLACES naming the view, state and width."
            (ert-info ((format "%s at %d: %S" state width row))
              (should (<= (string-width row) width))
              (if mark
-                 (should (or (string-suffix-p (concat " " (roost--display-status task)) row)
+                 (should (or (string-suffix-p (concat " " (roost--quieted task (roost--display-status task))) row)
                              (string-suffix-p (concat " " mark) row)))
                ;; Only what neither needs you nor works goes without.
                (should (member attention '("idle" "stopped" "merged" "offline" "exited")))

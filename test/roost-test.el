@@ -134,6 +134,11 @@ ghostel-tmux, the default, choose it themselves."
          (roost--next-run nil)
          (roost--held-notices nil) (roost--notice-timer nil) (roost--resuming nil)
          (roost--side-widths nil)
+         (roost--quiet-notes (make-hash-table :test 'equal))
+         (roost--host-clocks (make-hash-table :test 'equal))
+         ;; Tests' events are fixed in time, long past: a test of quiet
+         ;; agents says so.
+         (roost-quiet-after nil)
          (roost--risky-paths-read (make-hash-table :test 'equal))
          (roost--risky-files-found (make-hash-table :test 'eq :weakness 'key))
          (roost--perspectives (make-hash-table :test 'equal)))
@@ -322,6 +327,132 @@ terminal's, on a pty.  Skips the test where it can't be made."
     (worktree . "/home/user/work/fix auth") (branch . "codex/roost/fix-auth-123456")
     (socket . "main") (session . "roost-123456") (windowId . "@9") (paneId . "%12")
     (updatedAt . "2026-10-03T20:00:00+00:00") (task . "fix authentication"))))
+
+(defun roost-test--ago (seconds)
+  "The time SECONDS ago, as hosts write it."
+  (format-time-string "%FT%T+00:00" (time-subtract nil seconds) t))
+
+(ert-deftest roost-a-working-agent-long-without-an-event-is-quiet ()
+  (roost-test--isolated
+   (let* ((roost-quiet-after 900)
+          (task (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200)))
+                                               (roost-test--task "1111111111111111" "running"))))
+          (busy (roost--cache-task nil (append `((name . "busy") (updatedAt . ,(roost-test--ago 60)))
+                                               (roost-test--task "2222222222222222" "running")))))
+     ;; Twenty minutes without an event: quiet, dim, and not waiting.
+     (should (roost--quiet-p task))
+     (should-not (roost--quiet-p busy))
+     (should (equal (roost--row-word task) "quiet"))
+     (should (equal (roost--row-word busy) "running"))
+     (should-not (roost--waiting-p task))
+     (let ((row (roost--sidebar-row task 40)))
+       (should (string-match-p "\\` fix auth +quiet\\'" row))
+       (should (eq (get-text-property (string-search "quiet" row) 'face row) 'roost-dim)))
+     (should (string-match-p " running\\'" (roost--sidebar-row busy 40)))
+     (should (string-match-p "  quiet  " (roost--dashboard-row task (roost--dashboard-layout (list task busy) 120)
+                                                              120)))
+     (should (string-match-p "1 quiet" (substring-no-properties (roost--summary (list task busy)))))
+     ;; Only a working agent is.
+     (should-not (roost--quiet-p (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200)))
+                                                                (roost-test--task "3333333333333333" "ready")))))
+     (let ((roost-quiet-after nil))
+       (should-not (roost--quiet-p task)))
+     ;; Nor 0, which would call every working agent quiet at once.
+     (let ((roost-quiet-after 0))
+       (should-not (roost--quiet-p busy))))))
+
+(ert-deftest roost-a-working-agent-is-quiet-by-its-events-and-its-hosts-clock ()
+  (roost-test--isolated
+   (let ((roost-quiet-after 900))
+     ;; With its status from its reports, a turn's events move `eventAt'
+     ;; alone: one a minute ago, in a turn twenty minutes old, isn't quiet.
+     (let ((task (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 1200))
+                                                  (eventAt . ,(roost-test--ago 60)))
+                                                (roost-test--task "1111111111111111" "running")))))
+       (should-not (roost--quiet-p task))
+       (should (equal (roost--row-word task) "running"))
+       ;; A reply read before that event takes it back no more.
+       (roost--cache-task nil (append `((updatedAt . ,(roost--field task 'updatedAt))
+                                        (eventAt . ,(roost-test--ago 1000)))
+                                      (roost-test--task "1111111111111111" "running")))
+       (should-not (roost--quiet-p (gethash '(nil "1111111111111111") roost--tasks))))
+     ;; A host whose clock is twenty minutes behind: an event a minute ago
+     ;; by its clock isn't quiet, and one 16 minutes ago is.
+     (let ((behind (lambda (id seconds-ago)
+                     (roost--cache-task "slow" (append `((repliedAt . ,(roost-test--ago 1200))
+                                                         (updatedAt . ,(roost-test--ago (+ 1200 seconds-ago))))
+                                                       (roost-test--task id "running"))))))
+       (should-not (roost--quiet-p (funcall behind "2222222222222222" 60)))
+       (should (roost--quiet-p (funcall behind "3333333333333333" 1000)))
+       ;; Its stamp says nothing more of the task, and isn't kept.
+       (should-not (roost--field (gethash '("slow" "3333333333333333") roost--tasks) 'repliedAt))))))
+
+(ert-deftest roost-a-task-whose-events-come-far-apart-is-quiet-later ()
+  (roost-test--isolated
+   (let* ((roost-quiet-after 600)
+          (real (symbol-function 'float-time))
+          (now (float (floor (float-time))))
+          (id "1111111111111111")
+          (key (list nil id))
+          ;; Listed now, its agent's last event SECONDS-AGO.
+          (poll (lambda (seconds-ago &optional status)
+                  (roost--cache-task nil (append `((updatedAt . ,(format-time-string "%FT%T+00:00"
+                                                                                     (- now seconds-ago) t)))
+                                                 (roost-test--task id (or status "running"))))))
+          ;; Listed every three seconds while its agent works for SECONDS,
+          ;; then with its next event.
+          (work (lambda (seconds)
+                  (dotimes (poll-number (1- (/ seconds 3)))
+                    (setq now (+ now 3))
+                    (funcall poll (* 3 (1+ poll-number))))
+                  (setq now (+ now 3))
+                  (funcall poll 0))))
+     (cl-letf (((symbol-function 'float-time) (lambda (&optional time) (if time (funcall real time) now))))
+       ;; Its tests take ten minutes between events, and Roost keeps
+       ;; the longest.
+       (funcall poll 0)
+       (funcall work 600)
+       (funcall work 300)
+       (should (equal (nth 3 (gethash key roost--quiet-notes)) 600.0))
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; This machine slept for two hours, or its host was out of reach,
+       ;; and the agent's latest event came a minute and a half ago: what
+       ;; Roost didn't see is no gap, which would stop it ever saying quiet.
+       (setq now (+ now 7200))
+       (funcall poll 90)
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; Nor is it when the gap that holds it ends lists later.
+       (setq now (+ now 7200))
+       (funcall poll 7290)
+       (funcall work 30)
+       (should (= (roost--quiet-threshold (gethash key roost--tasks)) 1800.0))
+       ;; So it is quiet only past three times its longest gap, half an hour.
+       (setq now (+ now 1700))
+       (should-not (roost--quiet-p (funcall poll 1700)))
+       (setq now (+ now 200))
+       (should (roost--quiet-p (funcall poll 1900)))
+       ;; Pi and OpenCode say only when a turn starts and ends.
+       (should-not (roost--quiet-p (roost--cache-task nil (cons '(agent . "pi") (gethash key roost--tasks)))))
+       (should (roost--quiet-p (roost--cache-task nil (cons '(agent . "codex") (gethash key roost--tasks)))))
+       ;; A gap after it stopped working isn't one of its own.
+       (let ((other "2222222222222222"))
+         (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 9000))) (roost-test--task other "ready")))
+         (setq now (+ now 3))
+         (roost--cache-task nil (append `((updatedAt . ,(roost-test--ago 60))) (roost-test--task other "running")))
+         (should-not (nth 3 (gethash (list nil other) roost--quiet-notes)))
+         ;; A list without it drops what Roost noted of it, as one that
+         ;; forgets its host.
+         (roost--apply-snapshot nil (list (gethash key roost--tasks)))
+         (should-not (gethash (list nil other) roost--quiet-notes))
+         (should (gethash key roost--quiet-notes)))
+       (roost--stop-watching nil)
+       (should-not (gethash key roost--quiet-notes))
+       ;; Retired, its gaps go with it.
+       (funcall work 30)
+       (funcall work 30)
+       (should (nth 3 (gethash key roost--quiet-notes)))
+       (funcall poll 0 "retired")
+       (should-not (gethash key roost--quiet-notes))))))
 
 (ert-deftest roost-qualified-task-identity ()
   (roost-test--isolated

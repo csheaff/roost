@@ -379,6 +379,16 @@ What each release changes, and what to do when upgrading. Newest first.
   could read `ready` through its whole first turn, so a prompt sent to it
   went through unasked. It reads `running` now. Nothing to do when
   upgrading.
+- A working agent that has sent no event for 15 minutes, and for three
+  times the longest gap between its events this session, says `quiet`,
+  dim, in place of `running` in the sidebar, dashboard and task panel: it
+  may hang or loop. It doesn't count as waiting. Each tool the agent
+  uses counts as an event, with `roost-program-status` on too, and time is
+  measured by its host's clock; time Roost couldn't see, as while this
+  machine slept, counts in no gap. Claude Code and Codex only, as Pi and
+  OpenCode say only when a turn starts and ends. `roost-quiet-after`
+  sets the 15 minutes, or nil or 0 to turn it off. Nothing to do when
+  upgrading.
 
 ## 0.13.0
 
