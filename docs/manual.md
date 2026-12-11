@@ -287,8 +287,16 @@ own status is as it would be without it.
   `Do this task here: “TITLE”`, as `e` sends a prompt, and the offer no
   longer waits. The agent wrote the brief, so the title is enough.
 - `x` on it, **Dismiss** from its right-click menu, or **Dismiss offer** in
-  its draft, drops it. Roost can't tell whether an offer still stands, as
-  when its agent did the work since: ask the agent, or dismiss it.
+  its draft, drops it.
+- An offer that no longer stands, as when its agent did the work itself
+  since, or found it wrong, the agent withdraws, and says so in its reply:
+  the offer's row goes. It can withdraw only its own task's offers, and only
+  while they wait; a task you are starting from one goes on. A draft
+  you opened from it stays yours, and its header says *The offer no longer
+  waits*: create it, and the task shows under the one that offered it, or
+  cancel it, which asks first, as its brief is in the draft alone. How
+  often an agent withdraws rests on the model; when one hasn't and you
+  wonder, ask it, or dismiss the offer.
 
 A task keeps at most three offers waiting, and one offered again by its
 title changes its brief. A title has at most 32 characters, a few words that
@@ -299,8 +307,8 @@ while you read that question keeps the task, and Roost says which: ask again,
 and the question names it. A new task starts
 without the offering task's changes, and the agent is told so.
 
-Roost gives the agent a tool, `propose_task`, from an MCP server of the
-helper's, with a few sentences on when to use it, which cost tokens on each
+Roost gives the agent a tool, `propose_task`, and one to take an offer back,
+`withdraw_offer`, from an MCP server of the helper's, with a few sentences on when to use it, which cost tokens on each
 of its requests; `roost-agent-offers` set to nil starts tasks without
 Roost's tools. Claude Code, Codex, OpenCode and Pi each take it for the one
 task, with nothing written to the agent's own settings, and run it without
@@ -1641,9 +1649,11 @@ What runs where:
   `show_image` can name any file
   the helper can read, so an agent learns whether a path is such an image,
   and no more: every refusal reads the same. Its tool `propose_task` writes an offer
-  into the record of the task whose agent called it, and nothing else, and
+  into the record of the task whose agent called it, and nothing else;
+  `withdraw_offer` takes one of that task's own offers out of it, while it
+  waits, and nothing else; and
   `list_projects` names the projects that host has run tasks in: none of
-  the three runs a program or reaches another task. The task's own Claude
+  the four runs a program or reaches another task. The task's own Claude
   settings allow them without asking. An offer may name another project,
   by the folder of a Git repository there, which you read in its draft; a
   conversation's must, and its Claude settings also let it read, and only

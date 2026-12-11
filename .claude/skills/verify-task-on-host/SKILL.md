@@ -122,7 +122,7 @@ none of what this table names is theirs.
 | `YouRetarget` | `retarget`, and `rpc`'s `require_not_removing` before it |
 | `SourceBegins`, `SourceEnds` | `discard` of the task this one was forked from: its count, its `removing` mark while its worktree goes, its `delete_branch` |
 | `ForkBegins`, `ForkReads` | `conversation_to_fork` and the `snapshot` after it in `make_task` |
-| `AgentOffers` | `propose_task`; what goes with the record is `task_offers` |
+| `AgentOffers` | `propose_task`; what goes with the record is `task_offers`. `withdraw_offer` has no step: it only takes an offer away, which `OffersTold` can't be broken by, and refuses a stopped task as `propose_task` does |
 | `YouStop`, `YouResume` | `stop` and `resume` as requests of their own, and `rpc`'s `require_not_removing` before each; `roost-retire` and `roost-forget` in roost.el, which send `stop` first, after the question. `stop` ends a run making the worktree, and what the pane left running (`end_left_running`); `resume` takes a task whose record says its worktree is yet to be made (`unmade`), whatever is there |
 | `RunHolds`, `RunLooks`, `RunGitDone`, `RunSaves` | `runner` up to its agent, and `make_worktree`: its shared hold (`holding_worktree`), the record read again, `initializing`, `git worktree add`, what it takes as made, `worktreeComplete` saved |
 | `RunCutShort`, `Poll` | the host restarting as Git makes the worktree; `list_tasks` reading a task whose pane is gone as `crashed` |

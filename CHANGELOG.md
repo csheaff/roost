@@ -4,6 +4,17 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- An agent withdraws an offer of its own that no longer stands, as when it
+  did the work itself or found it wrong, with Roost's new tool
+  `withdraw_offer`, and says so in its reply: the offer's row goes. It can
+  withdraw only its own task's offers, and only while they wait; a task you
+  are starting from one goes on. A draft you opened from one it
+  withdrew stays yours: its header says "The offer no longer waits", Create
+  still makes its task under the one that offered it, and Cancel asks
+  first. Tasks started before get the tool once their agent starts again;
+  Claude Code tasks run it without asking, as they do `propose_task`.
+  Nothing to do when upgrading.
+
 - A task's conversation set to read (`V`) shows Roost's menu for its task
   on `?` or `C-c ?`, as its panel and its terminal do; with Evil, `?`
   keeps its meaning there and `C-c ?` shows the menu. It had only `q`,

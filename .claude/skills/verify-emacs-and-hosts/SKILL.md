@@ -111,7 +111,7 @@ and its place in `roost--cache-task`, which came with this line.
 | `roost--take-offer` (asked only of a task listed: Do it here, and Dismiss from its row or its draft), the helper's `take_offer` | `AskAct` (take), `HostRun` (take), `Succeed` (take) |
 | `make_task`'s take of the offer a task was made from, under the lock it saves the task with | `HostRun` (create, of a task in `FromOffer`); run in `CachedTasksOffer` |
 | `roost-compose-submit`'s callback for the draft of an offer: `roost--refresh-host`, not quiet, called by `roost--task-made` once you are out of the minibuffer | `Succeed` (create) owes it, `RefreshForOffer`; run in `CachedTasksOffer` |
-| `propose_task`, `taken_offers` in `list_tasks` | No step of their own: each moves `offersAt` with no reply about it, as a take that Emacs gave up on and `HostRun` ran all the same |
+| `propose_task`, `withdraw_offer`, `taken_offers` in `list_tasks` | No step of their own: each moves `offersAt` with no reply about it, as a take that Emacs gave up on and `HostRun` ran all the same |
 | `keep_shown` (`show_image`, `show_widget`): `shown.at` moves, no `updatedAt`; nothing else writes `shown` or takes it out of a record | `AgentShows`; run in `CachedTasksShown` |
 | `roost--newer-shown` | `NewerShown` |
 | `leave`, `tell` (`roost-leave-pull-request`, `roost--tell-agent` from within `roost--cache-task`), `roost--newer-left` | As a take here, by `roost--act`; their clock, `prLeftAt`, is in `pull_request_left` |
