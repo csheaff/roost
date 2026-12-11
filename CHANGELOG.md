@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A task's conversation set to read (`V`) shows Roost's menu for its task
+  on `?` or `C-c ?`, as its panel and its terminal do; with Evil, `?`
+  keeps its meaning there and `C-c ?` shows the menu. It had only `q`,
+  `V` and `g`, and `C-c ?` did nothing there. In the menu, `V` reads
+  *Back from conversation* while the page shows. Nothing to do when
+  upgrading.
 - Questions and messages read more plainly. Deleting the branch a pull
   request merged asks "Its pull request #12 merged all of feat. Delete
   feat too?", the question last. Forgetting a task says "Forgot NAME"
