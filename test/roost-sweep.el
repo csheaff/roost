@@ -83,6 +83,12 @@ KIND is `committed', `uncommitted', `untracked' or `binary'."
 (defconst roost-sweep--recent "2999-01-01T00:00:00+00:00"
   "An update time no task has outgrown.")
 
+(defconst roost-sweep--now (date-to-time "2026-12-01T12:00:00+00:00")
+  "The time it is in the sweep's world, which stands still there.
+A view shows how long ago things happened, by the minute and the day, so
+drawn twice across a minute or a day it would read otherwise, and the
+sweep would take a view that only aged for one a key changed.")
+
 (defvar roost-sweep--gallery
   `(("starting" (status . "starting") (updatedAt . ,roost-sweep--recent) (live . t))
     ("stuck starting" (status . "starting") (live . t))
@@ -370,11 +376,11 @@ size of its changes, unless its state says otherwise."
   (puthash (roost-sweep--key "checked here")
            (list :command "make test" :status 'failed :message "exited abnormally with code 2"
                  :buffer (get-buffer-create "*roost check: checked here on dev (0000000000000000)*")
-                 :started (current-time) :finished (current-time) :state nil :updated nil)
+                 :started roost-sweep--now :finished roost-sweep--now :state nil :updated nil)
            roost--checks)
   ;; Working agents quiet since before 2020, which only the quiet state's is:
   ;; the others' events are fixed in time, since then.
-  (setq roost-quiet-after (floor (float-time (time-subtract nil (date-to-time "2020-01-01T00:00:00+00:00")))))
+  (setq roost-quiet-after (floor (float-time (time-subtract roost-sweep--now (date-to-time "2020-01-01T00:00:00+00:00")))))
   ;; A project with no tasks, which the sidebar offers for a new one.
   (setq roost--remembered-projects (list (expand-file-name "~/code/budget/")))
   (setq roost--notes
@@ -513,6 +519,11 @@ Under perspective.el, in the perspectives it started with."
                                     (push (cons ',f args) roost-sweep--effects)
                                     (signal 'quit nil))))
                               roost-sweep--questions)
+                    ;; The clock stands still, at `roost-sweep--now'.
+                    ((symbol-function 'current-time) (lambda () roost-sweep--now))
+                    ((symbol-function 'float-time)
+                     (let ((float-time (symbol-function 'float-time)))
+                       (lambda (&optional time) (funcall float-time (or time roost-sweep--now)))))
                     ;; Global modes have tests of their own; here they are only noted.
                     ((symbol-function 'roost-watch-mode)
                      (lambda (&rest args) (push (cons 'roost-watch-mode args) roost-sweep--effects))))
