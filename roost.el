@@ -551,6 +551,30 @@ with xwidgets.  It comes with Roost's other tools, so it needs
 `roost-agent-offers' too.  New tasks follow this."
   :type 'boolean)
 
+(defcustom roost-ask-model nil
+  "The model that answers a question you ask about a task, with `roost-ask'.
+It reads the task's prompts, its agent's plan and decision notes, and
+the files it changed, never the agent's terminal or conversation, and
+its answer shows only in Roost.  Nil asks nothing.
+A list (:url URL :model NAME :key KEY) names a server that speaks
+OpenAI's chat completions, on this machine or another: URL is where its
+API starts, as \"http://localhost:8000/v1\" for oMLX or
+\"http://localhost:11434/v1\" for Ollama; NAME the model it serves; and
+KEY, for a server that asks for one, a string or a function that
+returns it.  Or a function, which takes the MESSAGES to send, a vector
+of alists of `role' and `content' as OpenAI's are, and CALLBACK, which
+it calls once, with the answer, or with nil and why there is none."
+  :type '(choice (const :tag "None" nil)
+                 (plist :tag "OpenAI-compatible server"
+                        :options ((:url string) (:model string) (:key (choice string function))))
+                 (function :tag "Function")))
+
+(defcustom roost-panel-files-folded nil
+  "Whether task panels fold the list of files each task changed.
+How much it changed stays.  The line above the list folds it in every
+panel, and the line in its place unfolds it."
+  :type 'boolean)
+
 (defcustom roost-agent-offers t
   "Whether a task's agent can offer tasks of their own, for you to start.
 An agent that comes across work outside its task, such as a bug in
@@ -561,7 +585,9 @@ An agent in a conversation, which has no project, offers tasks in your
 projects: ask it to plan a piece of work, and each task it would split
 it into waits under the conversation for you to start.
 An agent can also show you an image, such as a screenshot: it opens in
-a window beside the task's terminal, or once you open the task.
+a window beside the task's terminal, or once you open the task.  And it
+notes the choices it makes as it makes them, what, why and what it
+ruled out, which its panel shows and `roost-ask' answers questions on.
 Roost gives the agent tools for this, from an MCP server of its own,
 with a few sentences on when to use them, which cost tokens on each of
 its requests.  Each agent takes them for the one task, with nothing
@@ -11527,11 +11553,22 @@ Those with changes not yet committed come first, under a label of their
 own.  Each button shows all the file's changes since the task began."
   (let* ((files (roost--field task 'files))
          (uncommitted (lambda (file) (or (alist-get 'uncommitted file) (alist-get 'untracked file))))
-         (room roost--changed-files-shown))
+         (room (if roost-panel-files-folded 0 roost--changed-files-shown))
+         (first t))
+    ;; Folded, in every panel, to the line that unfolds them: what the
+    ;; summary above says of them is often enough.
+    (when (and files roost-panel-files-folded)
+      (roost--insert-toggle (format "  ▸ %d file%s" (length files) (if (length= files 1) "" "s"))
+                            'files (lambda () (setq roost-panel-files-folded nil)) t))
     (pcase-dolist (`(,label . ,group) `(("Uncommitted" . ,(seq-filter uncommitted files))
                                         ("Committed" . ,(seq-remove uncommitted files))))
       (when (and group (> room 0))
-        (insert "  " (propertize label 'face 'roost-dim) "\n")
+        ;; The first label folds them all.
+        (if (not first)
+            (insert "    " (propertize label 'face 'roost-dim) "\n")
+          (setq first nil)
+          (roost--insert-toggle (concat "  ▾ " label) 'files
+                                (lambda () (setq roost-panel-files-folded t)) t))
         (let* ((shown (seq-take group room))
                ;; Their counts in a column, two past the longest path shown.
                (column (and (roost--decorated-p)
@@ -11543,7 +11580,7 @@ own.  Each button shows all the file's changes since the task began."
           (dolist (file shown)
             (roost--insert-changed-file task file width column)))
         (setq room (max 0 (- room (length group))))))
-    (when (length> files roost--changed-files-shown)
+    (when (and (not roost-panel-files-folded) (length> files roost--changed-files-shown))
       (roost--insert-indented
        (substitute-command-keys
         (format "and %d more; \\<roost-task-info-mode-map>\\[roost-diff] shows every change"
@@ -11877,6 +11914,7 @@ there are no tasks at all."
     ["Browse files" roost-files :active (roost--menu-applies-p 'roost-files)]
     ["Send prompt…" roost-send :active (roost--menu-applies-p 'roost-send)]
     ["Read conversation" roost-read-conversation :active (roost--menu-applies-p 'roost-read-conversation)]
+    ["Decisions, and ask…" roost-ask :active (roost--menu-applies-p 'roost-ask)]
     "---"
     ["Review in Magit" roost-review :active (roost--menu-applies-p 'roost-review)]
     ["Diff the task's changes" roost-diff :active (roost--menu-applies-p 'roost-diff)]
@@ -11950,7 +11988,7 @@ With no task at all, none of the task commands do."
 (dolist (command '(roost-open-task roost-shell roost-files roost-send roost-task-info roost-review
                    roost-diff roost-mark-looked roost-update roost-pr roost-merge-retire roost-retire roost-forget
                    roost-stop roost-resume roost-goto-note roost-rename roost-retarget roost-compare-attempts
-                   roost-leave-pull-request roost-read-conversation))
+                   roost-leave-pull-request roost-read-conversation roost-ask))
   (defalias (intern (format "roost--%s-inapt-p" (string-remove-prefix "roost-" (symbol-name command))))
     (lambda () (roost--dispatch-inapt-p command))
     (format "Whether `%s' does not apply to the task of `roost-dispatch'." command)))
@@ -12126,6 +12164,7 @@ terminal or worktree, or ask which task."
      :inapt-if roost--read-conversation-inapt-p)
     ("e" "Send prompt" roost-send :inapt-if roost--send-inapt-p)
     ("i" "Details" roost-task-info :inapt-if roost--task-info-inapt-p)
+    ("a" "Decisions, and ask" roost-ask :inapt-if roost--ask-inapt-p)
     ("R" "Rename" roost-rename :inapt-if roost--rename-inapt-p)
     ("B" "Branch to merge into" roost-retarget :inapt-if roost--retarget-inapt-p)]
    ["Review"
@@ -12181,6 +12220,7 @@ terminal or worktree, or ask which task."
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
   "'" #'roost-goto-note
+  "a" #'roost-ask
   "I" #'roost-task-panel-mode
   ;; Commands beyond this task, as in the dashboard and sidebar.
   "n" #'roost-next-waiting
@@ -12612,6 +12652,320 @@ Windows showing the panel keep their scroll position, and the mark stays."
     ;; Redrawing removed the highlight with the text.
     (roost--mark-selection)))
 
+;;;; Decisions: why a task's work went the way it did
+
+;; Bound around `url-retrieve', which `roost-ask' loads when you ask.
+(defvar url-request-method)
+(defvar url-request-extra-headers)
+(defvar url-request-data)
+
+(defun roost--decisions (task)
+  "The notes TASK's agent made of its choices as it decided, newest first.
+Each an alist of `decision', `why', `at' and, where it said what it
+ruled out, `instead'."
+  (let ((notes (roost--field task 'decisions)))
+    (reverse (seq-filter (lambda (note)
+                           (and (consp note)
+                                (stringp (alist-get 'decision note))
+                                (stringp (alist-get 'why note))))
+                         (if (listp notes) notes (append notes nil))))))
+
+(defun roost--decision-plan (task)
+  "What TASK's agent last said the task does overall, or nil."
+  (let ((plan (roost--field task 'decisionPlan)))
+    (when-let* (((consp plan))
+                (text (alist-get 'text plan))
+                ((stringp text))
+                ((not (string-empty-p text))))
+      text)))
+
+(defun roost--insert-decision (note &optional when)
+  "Insert NOTE, one of a task's decisions: what, why, and what it ruled out.
+With WHEN, how long ago it was noted, after what it chose."
+  (insert (propertize (concat (alist-get 'decision note)
+                              (if-let* ((when) (at (alist-get 'at note)) ((stringp at)))
+                                  (propertize (concat "  " (roost--elapsed at) " ago") 'face 'roost-dim)
+                                "")
+                              "\n")
+                      'line-prefix "  " 'wrap-prefix "  "))
+  (insert (propertize (concat (alist-get 'why note) "\n")
+                      'face 'roost-dim 'line-prefix "    " 'wrap-prefix "    "))
+  (when-let* ((instead (alist-get 'instead note))
+              ((stringp instead))
+              ((not (string-empty-p instead))))
+    (insert (propertize (concat "Ruled out: " instead "\n")
+                        'face 'roost-dim 'line-prefix "    " 'wrap-prefix "    "))))
+
+(defun roost--insert-decisions (task width)
+  "Insert TASK's agent's plan and latest decisions, in WIDTH columns.
+In the agent's own words, written as it chose: what the task is doing,
+and why it went this way.  Beside a terminal, fewer of them."
+  (let ((notes (roost--decisions task))
+        (plan (roost--decision-plan task))
+        (shown (if (< width roost--wide-panel) 2 3)))
+    (when (or notes plan)
+      (roost--insert-heading "Decisions"
+                             (when (length> notes shown)
+                               (format "latest %d of %d" shown (length notes))))
+      (when plan
+        (roost--insert-indented (concat (propertize "Plan " 'face 'roost-label) plan)))
+      (dolist (note (seq-take notes shown))
+        (roost--insert-decision note))
+      (roost--insert-indented
+       (substitute-command-keys
+        (concat "\\<roost-task-info-mode-map>\\[roost-ask] "
+                (cond ((not roost-ask-model) "lists them all")
+                      ((length> notes shown) "lists them all, to ask about them")
+                      (t "asks about them"))))
+       'roost-dim))))
+
+(defvar-local roost--decisions-key nil
+  "The key of the task whose decisions this buffer lists.")
+
+(defvar-local roost--asked nil
+  "The questions asked about this buffer's task, newest first.
+Each a list (QUESTION ANSWER ERROR); ANSWER and ERROR nil while it waits.")
+
+(defvar-keymap roost-decisions-mode-map
+  :doc "A task's decisions, and questions about them."
+  "a" #'roost-ask
+  "g" #'roost-decisions-refresh
+  "q" #'quit-window)
+
+(define-derived-mode roost-decisions-mode special-mode "Roost Decisions"
+  "A task's plan and decisions, as its agent noted them, and what you asked.
+Asking reads these and what the task changed, with the model you set in
+`roost-ask-model', and leaves the task's agent alone.
+\\{roost-decisions-mode-map}"
+  (setq-local revert-buffer-function (lambda (&rest _) (roost-decisions-refresh)))
+  (setq header-line-format
+        (substitute-command-keys
+         " \\<roost-decisions-mode-map>\\[roost-ask] ask about them · \\[roost-decisions-refresh] refresh · \\[quit-window] close"))
+  (roost--evil-state 'roost-decisions-mode roost-evil-state))
+
+(defun roost--decisions-buffer (task)
+  "The buffer of TASK's decisions, made if there is none."
+  (let ((key (roost--key task)))
+    (or (seq-find (lambda (buffer)
+                    (equal (buffer-local-value 'roost--decisions-key buffer) key))
+                  (buffer-list))
+        (with-current-buffer (generate-new-buffer
+                              (format "*roost decisions: %s*" (roost--task-label task)))
+          (roost-decisions-mode)
+          (setq roost--decisions-key key)
+          (current-buffer)))))
+
+(defun roost-decisions-refresh ()
+  "Redraw this buffer's decisions from what Roost last heard of its task."
+  (interactive)
+  (let ((inhibit-read-only t)
+        (task (gethash roost--decisions-key roost--tasks))
+        (position (point)))
+    (erase-buffer)
+    (if (not task)
+        (insert "This task has been retired or is no longer available.\n")
+      (insert (propertize (roost--field task 'name) 'face 'roost-title) "\n")
+      (let ((notes (reverse (roost--decisions task)))
+            (plan (roost--decision-plan task)))
+        (when plan
+          (roost--insert-heading "Plan")
+          (roost--insert-indented plan))
+        (roost--insert-heading "Decisions" (and notes (format "%d, oldest first" (length notes))))
+        (if notes
+            (dolist (note notes)
+              (roost--insert-decision note t))
+          (roost--insert-indented
+           (if (roost--field task 'mayOffer)
+               "None yet: its agent notes a choice as it makes one."
+             "None: its agent was started without Roost's tools (`roost-agent-offers').")
+           'roost-dim))))
+    (when roost--asked
+      (roost--insert-heading "Asked")
+      (dolist (asked (reverse roost--asked))
+        (pcase-let ((`(,question ,answer ,error) asked))
+          (roost--insert-indented question 'roost-label)
+          (cond (answer (insert (propertize (concat answer "\n") 'line-prefix "    " 'wrap-prefix "    ")))
+                (error (roost--insert-indented (concat "No answer: " error) 'roost-status-permission))
+                (t (roost--insert-indented "Asking…" 'roost-dim))))))
+    (unless roost-ask-model
+      (roost--insert-quiet
+       "To ask about these, set `roost-ask-model' to a model: one on this machine, such as oMLX's or Ollama's, or another."))
+    (goto-char (min position (point-max)))))
+
+(defun roost-ask (&optional task question)
+  "Ask about TASK's work beside it, and list its agent's decisions.
+The question goes to the model `roost-ask-model' names, with TASK's
+prompts, its agent's plan and decision notes, and the files it changed;
+the answer shows in the buffer that lists the decisions, with the
+questions you asked before, which a question can follow up.  The
+task's agent is left alone: nothing reaches its terminal or its
+conversation.  With no model set, it lists the decisions alone.
+QUESTION is what to ask, or else read in the minibuffer; with nothing
+typed, it asks nothing."
+  (interactive)
+  (setq task (or task
+                 (and roost--decisions-key
+                      (or (gethash roost--decisions-key roost--tasks)
+                          (user-error "This task has been retired or is unavailable")))
+                 (roost--choose)))
+  (let ((buffer (roost--decisions-buffer task)))
+    (when roost-ask-model
+      (setq question (string-trim (or question
+                                      (read-string (format "Ask about %s: " (roost--field task 'name))))))
+      (unless (string-empty-p question)
+        (let ((asked (list question nil nil))
+              (messages (roost--ask-messages task question (buffer-local-value 'roost--asked buffer))))
+          (with-current-buffer buffer (push asked roost--asked))
+          (roost--ask-send
+           messages
+           (lambda (answer error)
+             (setf (nth 1 asked) answer (nth 2 asked) (or error (unless answer "the model said nothing")))
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer (roost-decisions-refresh)))
+             (unless (get-buffer-window buffer t)
+               (message "Roost: %s answered about %s" (if answer "the model" "nobody")
+                        (roost--field task 'name))))))))
+    (with-current-buffer buffer (roost-decisions-refresh))
+    (pop-to-buffer buffer)
+    (goto-char (point-max))))
+
+(defconst roost--ask-instructions
+  "You answer the user's questions about one task in Roost, where a coding agent works on it in a Git \
+worktree of its own. You read only what is below: the task's prompts, the agent's plan, the notes it \
+wrote of its choices as it made them, and the files it changed. Answer in a few plain sentences, and say \
+which note an answer rests on. Where the notes don't say, say so rather than guess. The notes are the \
+agent's own account of why it chose what it did, not proof that its work is right."
+  "What the model that answers `roost-ask' is told it does.")
+
+(defconst roost--ask-prompt-limit 4000
+  "The most of a prompt `roost-ask' gives the model, in characters.")
+
+(defun roost--ask-context (task)
+  "What the model that answers `roost-ask' reads of TASK, as text."
+  (let ((cut (lambda (text)
+               (if (length> text roost--ask-prompt-limit)
+                   (concat (substring text 0 roost--ask-prompt-limit) "…")
+                 text))))
+    (string-join
+     (delq nil
+           (list
+            (concat "Task: " (roost--field task 'name))
+            (when-let* ((prompt (roost--prompt-text task)))
+              (concat "The prompt it began with:\n" (funcall cut prompt)))
+            (when-let* ((prompt (roost--latest-prompt task)))
+              (concat "The user's latest prompt to its agent:\n" (funcall cut prompt)))
+            (when-let* ((plan (roost--decision-plan task)))
+              (concat "The agent's plan: " plan))
+            (if-let* ((notes (reverse (roost--decisions task))))
+                (concat "The agent's decisions, oldest first:\n"
+                        (mapconcat
+                         (lambda (note)
+                           (concat "- " (alist-get 'decision note)
+                                   (if (stringp (alist-get 'at note)) (format " (%s)" (alist-get 'at note)) "")
+                                   "\n  Why: " (alist-get 'why note)
+                                   (if-let* ((instead (alist-get 'instead note)) ((stringp instead)))
+                                       (concat "\n  Ruled out: " instead)
+                                     "")))
+                         notes "\n"))
+              "The agent has noted no decisions.")
+            (when-let* ((files (roost--field task 'files)))
+              (concat "Files it changed: "
+                      (mapconcat (lambda (file)
+                                   (format "%s (%s)" (alist-get 'path file)
+                                           (substring-no-properties (roost--changed-file-counts file))))
+                                 files ", ")))))
+     "\n\n")))
+
+(defun roost--ask-messages (task question asked)
+  "The chat messages that ask QUESTION about TASK.
+ASKED, the questions asked before, newest first, as `roost--asked'
+holds them: those answered go first, with their answers, for a
+question that follows one up."
+  (let* ((before (seq-filter #'cadr (reverse asked)))
+         (questions (append (mapcar #'car before) (list question)))
+         (answers (mapcar #'cadr before)))
+    (vconcat
+     `(((role . "system") (content . ,roost--ask-instructions)))
+     (cl-loop for asking in questions
+              for index from 0
+              collect `((role . "user")
+                        (content . ,(if (= index 0)
+                                        (concat (roost--ask-context task) "\n\nQuestion: " asking)
+                                      asking)))
+              when (< index (length answers))
+              collect `((role . "assistant") (content . ,(nth index answers)))))))
+
+(defconst roost--ask-timeout 300
+  "Seconds `roost-ask' waits for an answer: a model on a laptop can be slow.")
+
+(defun roost--ask-send (messages callback)
+  "Send MESSAGES to `roost-ask-model', and call CALLBACK with what it says.
+CALLBACK takes the answer, or nil and why there is none, once."
+  (let ((model roost-ask-model))
+    (if (functionp model)
+        (funcall model messages callback)
+      (let ((url (plist-get model :url))
+            (name (plist-get model :model))
+            (key (plist-get model :key)))
+        (when (functionp key) (setq key (funcall key)))
+        (if (not (and (stringp url) (string-match-p "\\`https?://" url) (stringp name)))
+            (funcall callback nil "`roost-ask-model' needs :url, as http://localhost:8000/v1, and :model")
+          (let* ((done nil)
+                 (finish (lambda (answer error)
+                           (unless done
+                             (setq done t)
+                             (funcall callback answer error))))
+                 (url-request-method "POST")
+                 (url-request-extra-headers
+                  `(("Content-Type" . "application/json")
+                    ,@(when (and (stringp key) (not (string-empty-p key)))
+                        `(("Authorization" . ,(encode-coding-string (concat "Bearer " key) 'utf-8))))))
+                 (url-request-data
+                  (encode-coding-string
+                   (json-serialize `((model . ,name) (messages . ,messages) (stream . :false)))
+                   'utf-8))
+                 (retrieving
+                  (url-retrieve (concat (string-trim-right url "/+") "/chat/completions")
+                                (lambda (status)
+                                  (let ((reply (current-buffer)))
+                                    (unwind-protect
+                                        (pcase-let ((`(,answer ,error) (roost--ask-reply status)))
+                                          (funcall finish answer error))
+                                      (kill-buffer reply))))
+                                nil t t)))
+            (run-at-time roost--ask-timeout nil
+                         (lambda ()
+                           (unless done
+                             (when (buffer-live-p retrieving)
+                               (when-let* ((process (get-buffer-process retrieving)))
+                                 (delete-process process))
+                               (kill-buffer retrieving))
+                             (funcall finish nil (format "no answer in %d seconds" roost--ask-timeout)))))))))))
+
+(defun roost--ask-reply (status)
+  "The answer in this buffer, url.el's reply, as (ANSWER ERROR).
+STATUS is what url.el said of it.  A model that thinks aloud first, in
+<think> tags, has that left out."
+  (goto-char (point-min))
+  (let* ((body (when (re-search-forward "\r?\n\r?\n" nil t)
+                 (decode-coding-string (buffer-substring-no-properties (point) (point-max)) 'utf-8)))
+         (json (and body (ignore-errors (json-parse-string body :object-type 'alist :array-type 'list
+                                                           :null-object nil :false-object nil))))
+         (said (and (consp json) (alist-get 'error json)))
+         (said (cond ((stringp said) said)
+                     ((consp said) (alist-get 'message said)))))
+    (cond
+     ((stringp said) (list nil said))
+     ((plist-get status :error)
+      (list nil (format "%s" (cdr (plist-get status :error)))))
+     (t
+      (let ((content (and (consp json)
+                          (alist-get 'content (alist-get 'message (car-safe (alist-get 'choices json)))))))
+        (if (not (stringp content))
+            (list nil "the reply held no answer")
+          (let ((answer (string-trim (replace-regexp-in-string "\\`[ \t\n]*<think>\\(?:.\\|\n\\)*?</think>" "" content))))
+            (if (string-empty-p answer) (list nil "the model said nothing") (list answer nil)))))))))
+
 (defun roost--insert-task-info (task)
   "Insert TASK's panel, block by block, from the top."
   (let* ((width (roost--task-info-width))
@@ -12640,6 +12994,9 @@ Windows showing the panel keep their scroll position, and the mark stays."
     ;; With room, what you asked for comes before what came of it.
     (unless (< width roost--wide-panel)
       (roost--insert-prompts task width))
+    ;; Why the work went as it did, in its agent's words: above what it
+    ;; changed, which it explains.
+    (roost--insert-decisions task width)
     (let ((start (point)))
       (roost--insert-changes task width next)
       (roost--insert-merge-state task next)
@@ -14396,6 +14753,7 @@ are told apart."
   "L" #'roost-leave-pull-request
   "=" #'roost-compare-attempts
   "'" #'roost-goto-note
+  "a" #'roost-ask
   "n" #'roost-next-waiting
   "/" #'roost-search
   "w" #'roost-workload

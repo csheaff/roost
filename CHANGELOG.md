@@ -4,6 +4,21 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A task's agent notes the choices it makes as it makes them, with why
+  and what it ruled out, through a new tool of Roost's, `note_decision`,
+  for every agent that has Roost's tools (`roost-agent-offers`). The
+  task's panel shows its plan and latest decisions, below its prompts.
+  `a`, on the dashboard, the sidebar and a task's panel, lists them all,
+  and asks a question about them of the model you set in
+  `roost-ask-model`: one on your own machine, such as oMLX's or
+  Ollama's, or any that speaks OpenAI's chat completions. The task's
+  agent is left alone, and with no model set `a` lists the decisions
+  alone. Every note is also kept, one line of JSON each, in
+  `decisions/` under the helper's state folder. Tasks started before
+  upgrading get the tool when they next start. Nothing to do when
+  upgrading.
+- The list of a task's changed files folds to one line in every panel,
+  from its first label, or with `roost-panel-files-folded`.
 - `roost-terminal-backend` is gone: Roost shows terminals with
   ghostel-tmux alone, as it has by default since 0.13.0, and no longer
   has a way to show them through tmux-control and Eat. If you still set

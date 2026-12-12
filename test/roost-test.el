@@ -140,6 +140,8 @@ buffer in `roost-test-terminal-mode' passes for one."
          ;; Tests' events are fixed in time, long past: a test of quiet
          ;; agents says so.
          (roost-quiet-after nil)
+         ;; Folded by a test, a list of files would stay folded for the next.
+         (roost-panel-files-folded nil) (roost-ask-model nil)
          (roost--risky-paths-read (make-hash-table :test 'equal))
          (roost--risky-files-found (make-hash-table :test 'eq :weakness 'key))
          (roost--perspectives (make-hash-table :test 'equal)))
@@ -235,10 +237,15 @@ is its own."
                    (member (file-name-nondirectory (car command)) roost-test--programs))
         (mapconcat (lambda (part) (format "%s" part)) (take 3 command) " ")))))
 
+(defconst roost-test--connecting '(roost--ask-send)
+  "Roost's functions that may connect where you set them to.
+`roost-ask' sends your question to `roost-ask-model', when you ask.")
+
 (defun roost-test--note-start (function args)
   "Note what FUNCTION, called by Roost with ARGS, starts, if it shouldn't."
   (when-let* ((forbidden (roost-test--forbidden-start function args))
-              (caller (roost-test--caller)))
+              (caller (roost-test--caller))
+              ((not (and (eq function 'make-network-process) (memq caller roost-test--connecting)))))
     (push (cons forbidden caller) roost-test--forbidden)))
 
 (defun roost-test--check-programs ()
@@ -987,7 +994,7 @@ terminal's, on a pty.  Skips the test where it can't be made."
                  (should-not (string-match-p "^Prompt$" text))
                  ;; The labels say what is uncommitted.  Where notes are
                  ;; written is for a wide panel, as room here goes to changes.
-                 (should (string-match-p "^  Committed\n  login\\.py  \\+1 −0$" text))
+                 (should (string-match-p "^  ▾ Committed\n  login\\.py  \\+1 −0$" text))
                  (should-not (string-match-p "writes a note" text))
                  (should-not (string-match-p "Actions" text))
                  ;; No CI results, without a pull request, stand beside a
@@ -5500,6 +5507,175 @@ BODY gets the window and the last task's key."
                             (cadr (should-error (roost--visit-review-thread task '((path . "notes.py")))
                                                 :type 'user-error)))))))
 
+(ert-deftest roost-task-panel-folds-changed-files-in-every-panel ()
+  (roost-test--isolated
+   (let ((roost-panel-files-folded nil)
+         (task (roost--cache-task nil (append '((files ((path . "notes.py") (added . 10) (deleted . 3))
+                                                       ((path . "notes.md") (untracked . t))))
+                                              (roost-test--task)))))
+     (with-temp-buffer
+       (roost-task-info-mode)
+       (setq roost--buffer-task-key (roost--key task))
+       (roost--render-task-info)
+       (should (string-search "notes.py" (buffer-string)))
+       (goto-char (point-min))
+       (search-forward "▾ Uncommitted")
+       (push-button (match-beginning 0))
+       ;; Folded to one line, which unfolds them, with point on it.
+       (should roost-panel-files-folded)
+       (should-not (string-search "notes.py" (buffer-string)))
+       (should (looking-at "  ▸ 2 files"))
+       (push-button)
+       (should-not roost-panel-files-folded)
+       (should (string-search "notes.py" (buffer-string)))))))
+
+(ert-deftest roost-task-panel-shows-its-agents-decisions ()
+  (let* ((notes '(((id . "a1") (at . "2026-10-03T20:00:00+00:00") (decision . "Keep notes in the record")
+                   (why . "Emacs reads it at each refresh") (instead . "A file in the worktree, which Git shows"))
+                  ((id . "a2") (at . "2026-10-03T20:01:00+00:00") (decision . "Cap each part")
+                   (why . "The record goes to Emacs whole"))
+                  ((id . "a3") (at . "2026-10-03T20:02:00+00:00") (decision . "Newest first")
+                   (why . "Where you left off comes first"))
+                  ((id . "a4") (at . "2026-10-03T20:03:00+00:00") (decision . "Fold the files")
+                   (why . "You read the summary"))
+                  "not a note"))
+         (task (append `((decisions . ,notes) (decisionPlan (text . "Show the agent's choices") (at . "x")))
+                       (roost-test--task))))
+    (with-temp-buffer
+      (let ((roost-ask-model nil))
+        (roost--insert-decisions task 80))
+      (let ((text (buffer-string)))
+        ;; The plan, then the latest, newest first, each with why and
+        ;; what it ruled out where it said.
+        (should (string-match-p "\\`\n?Decisions  latest 3 of 4\nPlan Show the agent's choices\nFold the files\nYou read the summary\nNewest first\n" text))
+        (should-not (string-search "Keep notes" text))
+        (should (string-match-p "a lists them all\n\\'" text))))
+    (with-temp-buffer
+      (let ((roost-ask-model '(:url "http://localhost:8000/v1" :model "m")))
+        ;; Beside a terminal, fewer.
+        (roost--insert-decisions task 44))
+      (should (string-search "latest 2 of 4" (buffer-string)))
+      (should-not (string-search "Cap each part" (buffer-string)))
+      (should (string-search "a lists them all, to ask about them" (buffer-string))))
+    (with-temp-buffer
+      (roost--insert-decisions (roost-test--task) 80)
+      (should (equal (buffer-string) "")))
+    ;; What it ruled out shows under why.
+    (with-temp-buffer
+      (roost--insert-decision (car notes))
+      (should (equal (buffer-string) "Keep notes in the record\nEmacs reads it at each refresh\nRuled out: A file in the worktree, which Git shows\n")))))
+
+(defun roost-test--model-server (replies bodies)
+  "Start a server on this machine that answers as OpenAI's chat completions do.
+Each request gets the next of REPLIES, JSON as a string; the body of
+each request is pushed onto the car of the cons BODIES.  Return the server, whose
+port is its `:service'."
+  (make-network-process
+   :name "roost-test-model" :server t :host 'local :service t :coding 'binary :noquery t
+   :filter (lambda (connection chunk)
+             (let ((so-far (concat (or (process-get connection 'read) "") chunk)))
+               (process-put connection 'read so-far)
+               (when-let* ((end (string-search "\r\n\r\n" so-far))
+                           ((string-match "Content-Length: \\([0-9]+\\)" so-far))
+                           (length (string-to-number (match-string 1 so-far)))
+                           ((>= (- (length so-far) end 4) length)))
+                 (push (decode-coding-string (substring so-far (+ end 4)) 'utf-8) (car bodies))
+                 (let ((reply (encode-coding-string (or (pop (car replies)) "{}") 'utf-8)))
+                   (process-send-string
+                    connection (format "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+                                       (length reply) reply))
+                   (process-send-eof connection)))))))
+
+(ert-deftest roost-ask-answers-from-a-model-and-leaves-the-agent-alone ()
+  (roost-test--isolated
+   (let* ((box (list nil))
+          (replies (list (list "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"<think>hmm</think>\\nBecause Emacs reads the record.\"}}]}"
+                               "{\"choices\":[{\"message\":{\"content\":\"No: the notes don't say.\"}}]}"
+                               "{\"error\":{\"message\":\"model not loaded\"}}")))
+          (server (roost-test--model-server replies box))
+          (roost-ask-model (list :url (format "http://127.0.0.1:%d/v1/" (process-contact server :service))
+                                 :model "mlx-community/Qwen3-8B-4bit" :key "secret"))
+          (task (roost--cache-task nil (append '((decisions ((id . "a1") (at . "2026-10-03T20:00:00+00:00")
+                                                              (decision . "Keep notes in the record")
+                                                              (why . "Emacs reads it at each refresh")))
+                                                 (files ((path . "notes.py") (added . 2) (deleted . 1))))
+                                               (roost-test--task))))
+          (sent nil)
+          (wait (lambda (count)
+                  (with-timeout (20 (error "No answer"))
+                    (while (seq-some (lambda (asked) (not (or (nth 1 asked) (nth 2 asked))))
+                                     (buffer-local-value 'roost--asked (roost--decisions-buffer task)))
+                      (accept-process-output nil 0.05)))
+                  (should (length= (car box) count)))))
+     (unwind-protect
+         ;; Nothing reaches the agent's terminal.
+         (cl-letf (((symbol-function 'roost--request) (lambda (&rest args) (push args sent))))
+           (roost-ask task "Why the record?")
+           (funcall wait 1)
+           (let ((body (json-parse-string (car (car box)) :object-type 'alist :array-type 'list)))
+             (should (equal (alist-get 'model body) "mlx-community/Qwen3-8B-4bit"))
+             (should (eq (alist-get 'stream body) :false))
+             (let ((messages (alist-get 'messages body)))
+               (should (equal (mapcar (lambda (m) (alist-get 'role m)) messages) '("system" "user")))
+               (should (string-search "Keep notes in the record" (alist-get 'content (nth 1 messages))))
+               (should (string-search "Why: Emacs reads it at each refresh" (alist-get 'content (nth 1 messages))))
+               (should (string-search "notes.py (+2 −1)" (alist-get 'content (nth 1 messages))))
+               (should (string-search "fix authentication" (alist-get 'content (nth 1 messages))))
+               (should (string-suffix-p "Question: Why the record?" (alist-get 'content (nth 1 messages))))))
+           (with-current-buffer (roost--decisions-buffer task)
+             (should (derived-mode-p 'roost-decisions-mode))
+             (should (string-search "Keep notes in the record" (buffer-string)))
+             ;; Without what the model thought aloud.
+             (should (string-search "Why the record?\nBecause Emacs reads the record.\n" (buffer-string)))
+             (should-not (string-search "hmm" (buffer-string))))
+           ;; A question that follows one up has it, and its answer, before it.
+           (roost-ask task "Did it weigh a database?")
+           (funcall wait 2)
+           (let ((messages (alist-get 'messages (json-parse-string (car (car box)) :object-type 'alist :array-type 'list))))
+             (should (equal (mapcar (lambda (m) (alist-get 'role m)) messages) '("system" "user" "assistant" "user")))
+             (should (equal (alist-get 'content (nth 2 messages)) "Because Emacs reads the record."))
+             (should (equal (alist-get 'content (nth 3 messages)) "Did it weigh a database?")))
+           ;; What the server says is wrong shows in place of an answer.
+           (roost-ask task "And now?")
+           (funcall wait 3)
+           (with-current-buffer (roost--decisions-buffer task)
+             (should (string-search "No answer: model not loaded" (buffer-string))))
+           ;; Nothing typed asks nothing.
+           (roost-ask task "  ")
+           (should (length= (car box) 3))
+           (should-not sent))
+       (delete-process server)
+       (kill-buffer (roost--decisions-buffer task))))))
+
+(ert-deftest roost-ask-with-no-model-lists-the-decisions-alone ()
+  (roost-test--isolated
+   (let ((roost-ask-model nil)
+         (task (roost--cache-task nil (append '((mayOffer . t)) (roost-test--task)))))
+     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (error "Asked"))))
+       (roost-ask task))
+     (with-current-buffer (roost--decisions-buffer task)
+       (should (string-search "None yet: its agent notes a choice as it makes one." (buffer-string)))
+       (should (string-search "set `roost-ask-model'" (buffer-string)))
+       (kill-buffer)))))
+
+(ert-deftest roost-ask-takes-a-function-for-its-model ()
+  (roost-test--isolated
+   (let* ((given nil)
+          (roost-ask-model (lambda (messages callback) (setq given messages) (funcall callback nil "offline")))
+          (task (roost--cache-task nil (roost-test--task))))
+     (roost-ask task "Why?")
+     (should (vectorp given))
+     (should (string-search "The agent has noted no decisions." (alist-get 'content (aref given 1))))
+     (with-current-buffer (roost--decisions-buffer task)
+       (should (string-search "No answer: offline" (buffer-string)))
+       (kill-buffer))
+     ;; A list that names no server says what it lacks.
+     (let ((roost-ask-model '(:model "m")))
+       (roost-ask task "Why?")
+       (with-current-buffer (roost--decisions-buffer task)
+         (should (string-search "needs :url" (buffer-string)))
+         (kill-buffer))))))
+
 (ert-deftest roost-task-panel-lists-changed-files-that-open-their-diffs ()
   (let* ((files '(((path . "notes.py") (added . 10) (deleted . 3) (uncommitted . t))
                   ((path . "docs/a/very/long/path/to/the/guide.md") (added . 1) (deleted . 0))
@@ -5511,8 +5687,9 @@ BODY gets the window and the last task's key."
       (roost--insert-changed-files task 40)
       (let ((lines (split-string (buffer-string) "\n" t)))
         ;; Files with changes not yet committed, new ones too, come first.
-        (should (equal (seq-take lines 4) '("  Uncommitted" "  notes.py  +10 −3" "  notes.md  new"
-                                            "  Committed")))
+        ;; The first label folds the list, in every panel.
+        (should (equal (seq-take lines 4) '("  ▾ Uncommitted" "  notes.py  +10 −3" "  notes.md  new"
+                                            "    Committed")))
         (should (member "  logo.png  binary" lines))
         ;; A long path keeps its end and fits.
         (should (seq-some (lambda (line) (and (string-match-p "….*guide\\.md  \\+1 −0" line)
@@ -10217,7 +10394,7 @@ the host records, and the host what each sends."
        (roost-task-info-mode)
        (setq roost--buffer-task-key (roost--key task))
        (roost--render-task-info)
-       (should (string-match-p "\n\n± 12 files \\+520 −40 · 3 ahead\nIn docs/, scripts/, test/ and the top level\n  Uncommitted\n"
+       (should (string-match-p "\n\n± 12 files \\+520 −40 · 3 ahead\nIn docs/, scripts/, test/ and the top level\n  ▾ Uncommitted\n"
                                (buffer-string)))))))
 
 (ert-deftest roost-review-fixes-for-paths-layout-and-drafts ()

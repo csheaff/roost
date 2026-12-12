@@ -445,6 +445,23 @@ Larger, or undecided.
   when the commit it is made at moves; and a setup that fails ahead left
   to the task's terminal, where you see it.
 
+- **Reading decision notes across tasks.** Each task's notes are kept,
+  one line of JSON each, under the helper's state folder
+  (`decisions/<task>.jsonl`), also after the task is gone, each with its
+  task, project and branch. A run that only reads them could say which
+  tasks wait or wander from their plan, warn that two tasks chose
+  differently or touch the same files before you merge either, recall
+  why an approach was dropped in an earlier task, and sum up the day. It
+  would act on nothing: one agent acts in each task, and everything else
+  reads.
+- **A task's work as a page, made when you ask.** Like a student's weekly
+  presentation to the head of a lab: a page made on demand from a
+  task's notes, prompts and results, shown beside its terminal as an
+  agent's page is (`show_widget`), with `a` to ask about it. A one-off
+  run would make it from what is kept, and only new plots or analysis
+  would go to the task's agent. Made each time something changed, it
+  would cost more than it gives.
+
 ## Toward 2027
 
 A direction rather than a list, written on 2026-11-28. By late 2026, talk
@@ -686,6 +703,11 @@ last, if at all.
   accounts of their own work are often wrong: claiming a success that
   didn't happen was nearly a quarter of the misbehaviour found in 20,574
   sessions ([How Coding Agents Fail Their Users](https://arxiv.org/abs/2605.29442)).
+  What Roost does keep is narrower: the agent notes a choice as it makes
+  it, what and why and what it ruled out (`note_decision`), and is told
+  never to say there that something works; the panel shows the latest
+  below its reply, and `a` asks a model of yours about them only when you
+  ask. Neither is a summary of what the agent did, or the main view.
 - **A "safe to merge" verdict, or merging on green.** Roost shows what a
   merge would rest on and leaves the decision, and the merge, to you. Aids
   that choose an action cost most when they're wrong, more than aids that

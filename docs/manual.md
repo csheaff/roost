@@ -387,6 +387,35 @@ is written (LM Studio sends it whole, and the page then fills in at once).
 Other agents' pages, and a Pi task's on another host, show once they are
 whole.
 
+**Remember why a task went as it did.** Coming back to a task, you may not
+recall what it set out to do, or why it chose one way over another. Its
+agent notes a choice as it makes one: what it chose and roughly how, why,
+and what it ruled out, and now and then what the task does overall. It
+notes choices, not results: it is told never to say there that something
+works, so you still judge that from its work. The task's panel shows the
+plan and the latest notes below your prompts, two beside its terminal and
+three wider. `a` lists them all, oldest first, and asks about them: type a
+question, such as "why not a database?", and a model of yours answers
+from the task's prompts, its notes and the files it changed, below the
+list. A question that follows asks with the ones before it. The task's
+agent is left alone, so nothing reaches its terminal or its
+conversation, and its work goes on. Set the model in `roost-ask-model`:
+
+```elisp
+;; oMLX, or any server on this machine that speaks OpenAI's chat completions
+(setq roost-ask-model '(:url "http://localhost:8000/v1" :model "Qwen3-8B-4bit"))
+;; Ollama
+(setq roost-ask-model '(:url "http://localhost:11434/v1" :model "qwen3:8b"))
+```
+
+`:key` adds a key for a server that wants one. With none set, `a` lists
+the notes alone. The tool is `note_decision`, in tasks of any agent
+started with `roost-agent-offers` on. Roost also keeps every note, one
+line of JSON each with its task, project and branch, in `decisions/` in
+the host's state directory, also after the task is gone. The list of
+files the task changed folds to one line from its first label, in every
+panel, and unfolds from that line (`roost-panel-files-folded`).
+
 **Keep them in view.** `b` in the dashboard, or `M-x roost-sidebar-mode`, keeps a
 compact task list at the left of the frame, through `C-x 1`. With
 perspectives or tabs, it shows in a task's workspace, and in one of your own,
@@ -892,6 +921,7 @@ redraws the panel and `q` closes it:
 | `v` | `roost-mark-looked` | Record that you've looked at the task as it stands now, opening nothing, so what changed since you looked starts from here |
 | `'` | `roost-goto-note` | Go to one of the task's review notes, chosen in the minibuffer, in Magit |
 | `e` | `roost-send` | Paste a prompt into the agent and press Enter |
+| `a` | `roost-ask` | List the decisions the task's agent noted, and ask a model of yours about them, leaving the agent alone ([above](#a-day-with-roost)) |
 | `i` | `roost-task-info` | The task's next step, prompt, your latest prompt, changes, checks, open review threads, the agent's latest reply and details |
 | `R` | `roost-rename` | Rename the task, in Roost, its tab or perspective, and its agent's tmux window; its branch and worktree keep the name it started with |
 | `B` | `roost-retarget` | Change the branch the task starts from and merges into, as after you rebased its branch onto another: `m`, `u` and its counts follow; no commit moves, and a pull request already open keeps its base |
@@ -1193,7 +1223,8 @@ header line. A failed creation keeps the draft.
   which wait under its task for you to take
   ([Take the tasks an agent offers](#a-day-with-roost)), and a
   conversation's agent offer tasks in your projects, and either show you
-  an image beside its terminal. For every agent. Nil
+  an image beside its terminal, and a task's agent note its decisions
+  for its panel and `a`. For every agent. Nil
   gives agents no tools of Roost's, for tasks started after you change it.
 - `roost-agent-pages` (nil): with `roost-agent-offers`, let a task's agent
   show you a page it writes, such as a diagram you can click
@@ -1201,6 +1232,13 @@ header line. A failed creation keeps the draft.
   tool adds to each request the agent makes, and a page shows only in a
   graphical Emacs built with xwidgets. For tasks started after you turn it
   on.
+- `roost-ask-model` (nil): the model `a` asks about a task's decisions:
+  a list of `:url`, the address of a server that speaks OpenAI's chat
+  completions, such as oMLX's or Ollama's on this machine, `:model` and
+  optionally `:key`; or a function of the messages and a callback. Nil
+  lists the decisions alone.
+- `roost-panel-files-folded` (nil): fold the list of a task's changed
+  files to one line in its panel. Its first label sets it from any panel.
 - `roost-check-command` (nil): what `M-x roost-check` offers to run in a
   task's worktree; a project can set its own in `.dir-locals.el`
   ([What a merge rests on](#what-a-merge-rests-on)).
@@ -1636,7 +1674,11 @@ What runs where:
   `default_tools_approval_mode`, OpenCode by a rule Roost's plugin adds
   after yours, and Pi asks about no tool unless an extension of yours does.
   Nothing is written to `~/.claude`, `~/.codex`, `~/.config/opencode` or
-  `~/.pi`. Its tool `show_image` copies an image file the
+  `~/.pi`. Its tool `note_decision` keeps the agent's note, one paragraph
+  of plain text in parts of at most 500 characters, refused if it holds a
+  character that doesn't show as itself, in the task's record, which keeps
+  the latest 24, and in the task's file in `decisions/`, in the state
+  directory only you can read. Its tool `show_image` copies an image file the
   agent names into Roost's state directory, if its first bytes say it is a
   PNG, JPEG, GIF or WebP and it is at most 8 MB, and notes it in the task's
   record; Emacs draws that copy and nothing else. It copies up to six
@@ -1715,6 +1757,11 @@ The network:
   issues, pull requests, their checks and comments; and `twg` on this machine, when it is installed, for the
   Jira work items a draft can start from, as you press `C-c C-t`. It sends
   nothing anywhere else: no telemetry and no update checks. Agents reach their own services as they would without Roost.
+- With `roost-ask-model` set, `a` sends the question you type to that
+  model's address, from this machine, with the task's name, its prompts,
+  its agent's decision notes and the names of the files it changed. It
+  sends nothing else, and nothing until you ask. A model on this machine,
+  such as oMLX's or Ollama's, keeps all of it here.
 - Roost listens on no socket of its own. Hooks report by running the
   helper, which writes the task's record. The sockets involved are tmux's
   server and, with `roost-ssh-share-connections` on, ssh's shared

@@ -123,6 +123,23 @@ sweep would take a view that only aged for one a key changed.")
      (lastPrompt . "Now flag the categories that are over.\n\nThen run the tests again.")
      (lastMessage . "Added the totals; the tests pass.") (diff . "1 file +12 −3") (ahead . 1)
      (files . ,(roost-sweep--files '("report.py" . committed))))
+    ;; Its agent noted why its work went as it did, more than the panel shows.
+    ("with decisions" (status . "ready") (live . t) (mayOffer . t) (lastMessage . "Done. Tests pass.")
+     (diff . "2 files +40 −6") (ahead . 1)
+     (files . ,(roost-sweep--files '("ledger.py" . committed) '("test_ledger.py" . committed)))
+     (decisionPlan (text . "Flag each category over its budget in the monthly report, with a test for each rule")
+                   (at . "2026-10-03T20:00:00+00:00"))
+     (decisions ((id . "d1") (at . "2026-10-03T20:00:00+00:00") (decision . "Compare totals in cents")
+                 (why . "The ledger keeps floats, and a total of 99.999999 would read as under 100")
+                 (instead . "Rounding at display, which still flags the wrong rows"))
+                ((id . "d2") (at . "2026-10-03T20:05:00+00:00") (decision . "Flag at the budget, not past it")
+                 (why . "The issue says spending all of it should show"))
+                ((id . "d3") (at . "2026-10-03T20:10:00+00:00")
+                 (decision . "Keep the flag out of the CSV export, under a name longer than a narrow panel can show")
+                 (why . "Other tools read the CSV, and a new column would break them")
+                 (instead . "A new column, or a marker on the category's name"))
+                ((id . "d4") (at . "2026-10-03T20:12:00+00:00") (decision . "Test each rule on its own")
+                 (why . "A failure then names the rule"))))
     ("ready, committed" (status . "ready") (live . t) (lastMessage . "Done. Tests pass.")
      (diff . "1 file +12 −3") (ahead . 2) (files . ,(roost-sweep--files '("report.py" . committed))))
     ;; Started with the primary checkout on a detached HEAD: no branch to merge into.
@@ -544,6 +561,10 @@ With WIDTH nil, as wide as their windows."
   "Make the current buffer the task panel of STATE's task."
   (setq roost--buffer-task-key (roost-sweep--key state)))
 
+(defun roost-sweep--decisions-setup (state)
+  "Make the current buffer list the decisions of STATE's task."
+  (setq roost--decisions-key (roost-sweep--key state)))
+
 (defun roost-sweep--row (state)
   "Where STATE's task is in the current list of tasks, or nil."
   (roost--task-row (roost-sweep--key state)))
@@ -759,6 +780,10 @@ their order: an image that fills the frame changes only those."
           :goes (roost-sweep--task-goes roost-sweep--buffer-killed)
           :also ((key [?z] . roost-enlarge-image))
           :keys (roost-quit-image))
+    ;; Why a task's work went as it did, and what you asked about it.
+    (decisions :mode roost-decisions-mode :render roost-decisions-refresh
+               :layouts (selected none other both) :setup roost-sweep--decisions-setup
+               :keys (roost-ask roost-decisions-refresh))
     ;; A conversation set to read, as Emacs's HTML renderer sets it.
     (conversation :make roost-sweep--reading-make :render roost-sweep--reading-render
                   :layouts (selected none) :sized t

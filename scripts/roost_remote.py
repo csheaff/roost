@@ -359,6 +359,26 @@ def history_state(task):
     return state
 
 
+def append_json_line(path, entry):
+    """Add ENTRY, a dict, as a line of JSON at the end of PATH, making its
+    folder if need be. Return whether it was written: a failure to write it
+    fails nothing else."""
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
+        # One short line, written whole: hooks note changes at once.
+        with path.open("a+b") as log:
+            # A line cut short, as by a full disk, ends here, rather
+            # than taking this one with it.
+            if log.seek(0, os.SEEK_END):
+                log.seek(-1, os.SEEK_END)
+                if log.read(1) != b"\n":
+                    line = b"\n" + line
+            log.write(line)
+        return True
+    return False
+
+
 class History:
     """Each change to what `history_state` keeps of a task, as a line of
     JSON in a file for each day (UTC), with what it was before. Emacs
@@ -380,23 +400,10 @@ class History:
         # To the millisecond below, so never after a time read later.
         at = int(time.time() * 1000) / 1000
         day = time.strftime("%Y-%m-%d", time.gmtime(at))
-        entry = dict(at=at, **entry)
-        with contextlib.suppress(OSError):
-            self.folder.mkdir(mode=0o700, exist_ok=True)
-            path = self.folder / (day + ".jsonl")
-            new = not path.exists()
-            line = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
-            # One short line, written whole: hooks note changes at once.
-            with path.open("a+b") as log:
-                # A line cut short, as by a full disk, ends here, rather
-                # than taking this one with it.
-                if log.seek(0, os.SEEK_END):
-                    log.seek(-1, os.SEEK_END)
-                    if log.read(1) != b"\n":
-                        line = b"\n" + line
-                log.write(line)
-            if new:
-                self.prune(at)
+        path = self.folder / (day + ".jsonl")
+        new = not path.exists()
+        if append_json_line(path, dict(at=at, **entry)) and new:
+            self.prune(at)
 
     def days(self):
         """The history's files, oldest first, each (DAY . PATH)."""
@@ -543,6 +550,13 @@ class Store:
         holds its ignored files."""
         self.path(task_id)
         return self.root / "kept" / task_id
+
+    def decisions(self, task_id):
+        """Every choice the task's agent noted (`note_decision`), one line of
+        JSON each, oldest first. Its record keeps only the latest; this
+        stays when the task is gone, for reading across tasks later."""
+        self.path(task_id)
+        return self.root / "decisions" / (task_id + ".jsonl")
 
     def shown(self, task_id):
         """The folder of the image the task's agent last showed you."""
@@ -997,8 +1011,9 @@ def claude_hook_settings(store, task):
         # Roost for you to take it or leave it.
         # Nor does an image, which only shows beside the agent's terminal.
         # Nor taking back an offer of its own.
+        # Nor a note of a choice it made, which only shows in Roost.
         allow = ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image",
-                 "mcp__roost__withdraw_offer"]
+                 "mcp__roost__withdraw_offer", "mcp__roost__note_decision"]
         # Nor a page it writes, where you let it show one.
         if task.get("mayShowPages") is True:
             allow.append("mcp__roost__show_widget")
@@ -1944,7 +1959,7 @@ export default function (pi) {
     try {
       pi.registerMcpServer("roost", { command: process.env.ROOST_PYTHON,
         args: JSON.parse(process.env.ROOST_PI_TOOLS), exposure: "direct",
-        description: "Offer the user a task of its own, or show them an image, in Roost" });
+        description: "Offer the user a task of its own, show them an image, or note a choice, in Roost" });
     } catch {}
   }
 }
@@ -5864,6 +5879,14 @@ MCP_SHOWS = (
 MCP_WITHDRAWS = (
     " When an offer of yours that waits no longer stands, as when that work is done already, it turned out "
     "wrong, or another offer covers it, withdraw it with withdraw_offer, and say so in your reply.")
+# What either is told of noting its choices, which you read in Roost when
+# you come back to the task: why it went this way, in its own words as it
+# decided, rather than a summary written afterwards.
+MCP_DECIDES = (
+    " When you make a choice the user would want the reason for when they come back, such as an approach, "
+    "a design, a library or a trade-off, or when you rule a way out, note it with note_decision as you "
+    "decide: what you chose and roughly how, why, and what you ruled out. Note choices, not steps you "
+    "took or results: never say there that something works.")
 # And of showing a page, where the task may (`mayShowPages`).
 MCP_PAGES = (
     " For something to click or drag, or a diagram you would draw yourself, such as one of what you "
@@ -5877,7 +5900,7 @@ MCP_INSTRUCTIONS = (
     "or a guess, and never work the user turned down. A piece of what you were asked to do stays here, "
     "without an offer. A task you offer starts from the branch this task merges into, without this "
     "task's changes, so offer only work that doesn't need them. Say in your reply what you offered."
-    + MCP_WITHDRAWS + MCP_SHOWS)
+    + MCP_WITHDRAWS + MCP_SHOWS + MCP_DECIDES)
 # What a conversation's agent is told instead: it is in no project, so the
 # work it finds is always for a task of its own, in a project it names.
 MCP_CONVERSATION_INSTRUCTIONS = (
@@ -5892,7 +5915,7 @@ MCP_CONVERSATION_INSTRUCTIONS = (
     "and branch, which they review and merge; you can't start one yourself, nor do it here. Split a larger piece of "
     "work into tasks that can go on at the same time without changing the same files, and say in each "
     "brief what the others cover. Say in your reply what you offered."
-    + MCP_WITHDRAWS + MCP_SHOWS)
+    + MCP_WITHDRAWS + MCP_SHOWS + MCP_DECIDES)
 # Images shown together: how many, and their bytes in all, which Emacs
 # takes in one reply.
 SHOWN_MOST = 6
@@ -5906,6 +5929,11 @@ OFFER_LIMIT = 3
 CONVERSATION_OFFER_LIMIT = 8
 TITLE_LIMIT = 32
 
+# The decisions a task keeps, its latest, and the longest each part of
+# one can be: the record goes to Emacs whole, at each refresh.
+DECISIONS_KEPT = 24
+DECISION_LIMITS = dict(decision=240, why=500, instead=400, plan=400)
+
 MCP_TOOLS = {
     "list_projects": dict(
         description=(
@@ -5913,6 +5941,28 @@ MCP_TOOLS = {
             "checkout, as propose_task's project takes it."),
         inputSchema=dict(type="object", properties={}),
         annotations=dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False)),
+    "note_decision": dict(
+        description=(
+            "Note a choice you just made in this task, for the user to read in Roost beside your terminal "
+            "when they come back to it: what you chose and roughly how, why, and what you ruled out. It "
+            "returns at once and changes nothing else. Note real choices, such as an approach, a design, a "
+            "library or a trade-off, not each step, and never a result: say what you chose and why, not "
+            "that it works. Give plan as well when what this task is doing, overall, has changed: the "
+            "user reads it above your notes. Roost keeps the latest %d notes." % DECISIONS_KEPT),
+        inputSchema=dict(type="object", required=["decision", "why"], properties=dict(
+            decision=dict(type="string", maxLength=DECISION_LIMITS["decision"], description=(
+                "What you chose, and roughly how, in a sentence")),
+            why=dict(type="string", maxLength=DECISION_LIMITS["why"], description=(
+                "Why: what made this the way to go, in a sentence or two")),
+            instead=dict(type="string", maxLength=DECISION_LIMITS["instead"], description=(
+                "What you ruled out, and why not, if you weighed another way")),
+            plan=dict(type="string", maxLength=DECISION_LIMITS["plan"], description=(
+                "What this task is doing now, overall, and roughly how, when that has changed: it "
+                "replaces the plan you gave before")))),
+        # It only records a note for you to read, so an agent that asks
+        # before a tool that says nothing of itself, as Codex does,
+        # needn't ask.
+        annotations=dict(readOnlyHint=False, destructiveHint=False, openWorldHint=False)),
     "propose_task": dict(
         description=(
             "Offer the user a task of its own, with its own agent, Git worktree and branch, for work "
@@ -6103,6 +6153,9 @@ class McpServer:
                     said = "\n".join(known_projects(self.store)) or "Roost has run no task in a project here yet."
                 elif params.get("name") == "show_image":
                     said = show_image(self.store, self.task_id, arguments.get("path"), arguments.get("paths"))
+                elif params.get("name") == "note_decision":
+                    said = note_decision(self.store, self.task_id, arguments.get("decision"), arguments.get("why"),
+                                         arguments.get("instead"), arguments.get("plan"))
                 elif params.get("name") == "withdraw_offer":
                     said = withdraw_offer(self.store, self.task_id, arguments.get("title"))
                 elif params.get("name") == "show_widget":
@@ -6266,6 +6319,69 @@ def propose_task(store, task_id, title, brief, project=None):
     return ("Offered. It waits in Roost under this task, where the user can start it as a task of its own, "
             "have you do it here, or dismiss it. Say in your reply what you offered, and don't do the work "
             "unless the user asks.")
+
+
+def note_decision(store, task_id, decision, why, instead=None, plan=None):
+    """Note a choice TASK_ID's agent made, as it asks: DECISION, what it
+    chose, WHY, and what it ruled out INSTEAD, if anything, among the
+    task's latest notes; and PLAN, what the task does now overall, in place
+    of the plan before, if given. You read them in Roost when you come
+    back to the task. The agent's status and `updatedAt` stay as they were,
+    as a note is no event of its own."""
+    parts = {}
+    for field, value in (("decision", decision), ("why", why), ("instead", instead), ("plan", plan)):
+        # One paragraph each: what Emacs shows is a line or two.
+        value = " ".join((text(value) or "").split())
+        if not value:
+            continue
+        hidden = hidden_character(value)
+        if hidden:
+            raise RoostError("The %s holds U+%04X, a character that doesn't show as itself where the user "
+                             "reads it; write it as plain text" % (field, ord(hidden)))
+        if len(value) > DECISION_LIMITS[field]:
+            raise RoostError("The %s is %d characters; shorten it to at most %d, and note it again"
+                             % (field, len(value), DECISION_LIMITS[field]))
+        parts[field] = value
+    if "decision" not in parts or "why" not in parts:
+        raise RoostError("Give the decision and why you made it")
+    with store.locked():
+        task = store.read(task_id)
+        # Its agent may be on its way out, as when you stopped the task.
+        if task.get("status") in ("stopped", "retired"):
+            raise RoostError("This task is %s, so it notes nothing" % task["status"])
+        at = now()
+        note = dict(id=uuid.uuid4().hex[:8], at=at, decision=parts["decision"], why=parts["why"])
+        if "instead" in parts:
+            note["instead"] = parts["instead"]
+        task["decisions"] = (task_decisions(task) + [note])[-DECISIONS_KEPT:]
+        if "plan" in parts:
+            task["decisionPlan"] = dict(text=parts["plan"], at=at)
+        store.save(task)
+        # Each note whole, with what it was about, where one place holds
+        # them all: what's done across tasks can read it without Emacs.
+        append_json_line(store.decisions(task_id), dict(
+            task=task_id, name=task.get("name"), repo=task.get("repo"), branch=task.get("branch"),
+            **note, **({"plan": parts["plan"]} if "plan" in parts else {})))
+    return "Noted. The user reads it in Roost beside this terminal, with your other notes on this task."
+
+
+def task_decisions(task):
+    """The notes of choices TASK's agent made (`note_decision`), oldest
+    first: those this helper wrote, each with an ID, a time, a decision and
+    why, and what it ruled out if it said."""
+    decisions = task.get("decisions")
+    if not isinstance(decisions, list):
+        return []
+    return [note for note in decisions
+            if isinstance(note, dict) and all(text(note.get(key)) for key in ("id", "at", "decision", "why"))
+            and (note.get("instead") is None or text(note.get("instead")))][-DECISIONS_KEPT:]
+
+
+def decision_plan(task):
+    """What TASK's agent last said the task does overall, as
+    {"text", "at"}, if this helper wrote it, or None."""
+    plan = task.get("decisionPlan")
+    return plan if isinstance(plan, dict) and text(plan.get("text")) and text(plan.get("at")) else None
 
 
 def withdraw_offer(store, task_id, title):
@@ -11683,6 +11799,10 @@ def outgoing(result):
                 task["offers"] = task_offers(task)
             if "shown" in task and not shown_image(task):
                 del task["shown"]
+            if "decisions" in task:
+                task["decisions"] = task_decisions(task)
+            if "decisionPlan" in task and not decision_plan(task):
+                del task["decisionPlan"]
     return result
 
 

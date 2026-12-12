@@ -53,6 +53,13 @@ worth scrutiny:
   of the projects its host has run tasks in. Opened, the brief becomes a new task's prompt, after
   you read it in the draft; Do it here sends only a fixed line with the
   title.
+- **What agents note.** With `roost-agent-offers` on, an agent notes its
+  decisions through the same server's `note_decision`, allowed without
+  asking: plain text, capped in length, which Emacs shows in the task's
+  panel and its decisions buffer. Asked with `a`, Emacs sends the notes,
+  with the task's prompts and the names of its changed files, to the
+  model you set in `roost-ask-model`, and shows its answer as text. Nothing
+  of either reaches the task's agent.
 - **What GitHub says.** Pull request titles, checks and review comments,
   and issues, come from `gh`. An issue's text becomes a task's prompt as
   written; Roost shows it in the draft before the agent gets it.
