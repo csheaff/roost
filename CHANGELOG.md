@@ -17,6 +17,12 @@ What each release changes, and what to do when upgrading. Newest first.
   `decisions/` under the helper's state folder. Tasks started before
   upgrading get the tool when they next start. Nothing to do when
   upgrading.
+- A Pi task's agent is now told when to use Roost's tools: to offer a
+  task, show an image or note a decision. Pi gave its model the tools
+  but not what Roost's server says of them, so a Pi agent offered tasks
+  only when asked, and noted no decisions. Roost's extension now puts
+  those words in Pi's system prompt. Tasks started before upgrading get
+  them when they next start.
 - The list of a task's changed files folds to one line in every panel,
   from its first label, or with `roost-panel-files-folded`.
 - `roost-terminal-backend` is gone: Roost shows terminals with

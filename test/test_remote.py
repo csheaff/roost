@@ -4530,7 +4530,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(seen.read_text(), "none")
         self.create(name="other", terminalImages="kitty")
         # The one you set yourself stands.
-        none = dict(ROOST_PI_TOOLS="", ROOST_PI_LIVE="")
+        none = dict(ROOST_PI_TOOLS="", ROOST_PI_INSTRUCTIONS="", ROOST_PI_LIVE="")
         self.assertEqual(roost.PiAgent().environment(store, dict(terminalImages="kitty"), dict()),
                          dict(none, PI_IMAGE_PROTOCOL="kitty"))
         self.assertEqual(roost.PiAgent().environment(
@@ -12260,7 +12260,7 @@ print(json.dumps(dict(data=data)))
         # For Roost's extension to register; empty for a task that may not
         # offer, whatever its runner's environment came with.
         self.assertEqual(roost.PiAgent().environment(store, task, dict(ROOST_PI_TOOLS="[1]")),
-                         dict(ROOST_PI_TOOLS="", ROOST_PI_LIVE=""))
+                         dict(ROOST_PI_TOOLS="", ROOST_PI_INSTRUCTIONS="", ROOST_PI_LIVE=""))
         env = roost.PiAgent().environment(store, dict(task, mayOffer=True), {})
         self.assertEqual(json.loads(env["ROOST_PI_TOOLS"]), [str(SOURCE.resolve()), "mcp", str(store.root), task["id"]])
         # Its command line is as it was.
@@ -12497,6 +12497,64 @@ console.log(JSON.stringify(seen));
         self.assertEqual(registered("yes", "{"), [])
         # Nor with Pi's MCP client off for the run, which Pi would report as an error.
         self.assertEqual(registered("yes", json.dumps(arguments), "--no-mcp"), [])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_pi_hears_what_roosts_server_says_of_its_tools(self):
+        # Pi puts a server's instructions nowhere its model reads for tools
+        # it gives it directly, so Roost's extension puts them in the
+        # system prompt, each run.
+        store = roost.Store(str(self.state))
+        roost.PiAgent().launch(store, dict(id="0" * 16, command=["pi"], prompt=None), False)
+        extension = next(store.root.glob("pi-observer-*.mjs"))
+        driver = Path(self.temp.name) / "prompt.mjs"
+        driver.write_text(
+            "const { default: observe } = await import(%s);\n"
+            "const handlers = {};\n"
+            "const pi = { on: (name, handler) => { handlers[name] = handler; } };\n"
+            "if (process.env.PI_HAS_MCP === 'yes') pi.registerMcpServer = () => {};\n"
+            "if (process.env.PI_HAS_MCP === 'off') pi.registerMcpServer = () => { throw new Error('no MCP'); };\n"
+            "observe(pi);\n"
+            "const start = handlers.before_agent_start;\n"
+            "if (!start) { console.log('null'); process.exit(0); }\n"
+            "const sections = { context: 'yours' };\n"
+            "const now = await start({ systemPrompt: 'Pi.', systemPromptOptions: { sections } });\n"
+            "const before = await start({ systemPrompt: 'Pi.' });\n"
+            "const again = await start({ systemPrompt: 'Pi.\\n\\n' + process.env.ROOST_PI_INSTRUCTIONS });\n"
+            "console.log(JSON.stringify({ now: now ?? null, sections, before, again: again ?? null }));\n"
+            % json.dumps(extension.as_uri()))
+        task = dict(id="0" * 16, mayOffer=True, agent="pi")
+        said = roost.PiAgent().environment(store, task, {})["ROOST_PI_INSTRUCTIONS"]
+        self.assertEqual(said, roost.mcp_instructions(task))
+        self.assertIn("note it with note_decision", said)
+        self.assertIn("offer it with propose_task", said)
+        self.assertNotIn("show_widget", said)
+        # What a conversation is told, and of pages where it may show them.
+        self.assertIn("show_widget", roost.mcp_instructions(dict(task, mayShowPages=True)))
+        self.assertIn("belongs to no project", roost.mcp_instructions(dict(task, conversation=True)))
+        # Nothing where the task may not offer, which has no tools to hear of.
+        self.assertEqual(roost.PiAgent().environment(store, dict(task, mayOffer=False), {})["ROOST_PI_INSTRUCTIONS"],
+                         "")
+
+        def heard(has, instructions=said, tools=json.dumps(roost.mcp_arguments(store, task))):
+            env = dict(os.environ, ROOST_PYTHON=sys.executable, ROOST_HELPER="/dev/null", PI_HAS_MCP=has,
+                       ROOST_PI_TOOLS=tools, ROOST_PI_INSTRUCTIONS=instructions)
+            done = subprocess.run(["node", str(driver)], env=env, check=True, timeout=30,
+                                  capture_output=True, text=True)
+            return json.loads(done.stdout.splitlines()[-1])
+
+        # A section of its own, beside Pi's and other extensions'.
+        got = heard("yes")
+        self.assertIsNone(got["now"])
+        self.assertEqual(got["sections"], dict(context="yours", roost=said))
+        # A Pi whose prompt has no sections: at its end, once.
+        self.assertEqual(got["before"], dict(systemPrompt="Pi.\n\n" + said))
+        self.assertIsNone(got["again"])
+        # Without Roost's tools, nothing: no task tools, no MCP client, or
+        # one that refuses the server.
+        self.assertIsNone(heard("yes", tools=""))
+        self.assertIsNone(heard("no"))
+        self.assertIsNone(heard("off"))
+        self.assertIsNone(heard("yes", instructions=""))
 
     def test_every_agent_may_offer_and_only_when_asked(self):
         # Asked for: the task's record says so, and keeps it for a resume.

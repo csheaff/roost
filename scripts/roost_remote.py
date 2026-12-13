@@ -1960,7 +1960,21 @@ export default function (pi) {
       pi.registerMcpServer("roost", { command: process.env.ROOST_PYTHON,
         args: JSON.parse(process.env.ROOST_PI_TOOLS), exposure: "direct",
         description: "Offer the user a task of its own, show them an image, or note a choice, in Roost" });
-    } catch {}
+    } catch { return; }
+    // What Roost's server says of when to use its tools. Pi puts a
+    // server's own instructions only where its tools are found by
+    // searching, not beside tools it gives the model directly, as these.
+    // So it goes in the system prompt, as a section of its own each run;
+    // a Pi whose prompt has no sections gets it at the prompt's end.
+    const said = process.env.ROOST_PI_INSTRUCTIONS;
+    if (said) {
+      pi.on("before_agent_start", event => {
+        const sections = event?.systemPromptOptions?.sections;
+        if (sections && typeof sections === "object") { sections.roost = said; return; }
+        const prompt = event?.systemPrompt;
+        if (typeof prompt === "string" && !prompt.includes(said)) return { systemPrompt: prompt + "\n\n" + said };
+      });
+    }
   }
 }
 '''
@@ -2015,6 +2029,9 @@ class PiAgent:
         to register where the task may offer: empty otherwise, whatever the
         runner's own environment came with."""
         added = dict(ROOST_PI_TOOLS=json.dumps(mcp_arguments(store, task)) if task.get("mayOffer") is True else "")
+        # What Roost's server says of its tools, which Pi leaves out of
+        # what its model reads, for the extension to put in.
+        added["ROOST_PI_INSTRUCTIONS"] = mcp_instructions(task) if task.get("mayOffer") is True else ""
         # Where Roost's extension writes a page as the model writes it,
         # for an Emacs on this machine to show meanwhile: beside it, the
         # page that Emacs loads to show one in. Only for a task whose Emacs
@@ -6112,15 +6129,11 @@ class McpServer:
             self.write(dict(id=ident, result=result))
 
     def instructions(self):
-        """What the agent is told of Roost's tools: as a task's, or as a
-        conversation's, which has no project of its own."""
-        task, reads = {}, ""
+        """What the agent is told of Roost's tools (`mcp_instructions')."""
+        task = {}
         with contextlib.suppress(RoostError, OSError, ValueError):
             task = self.store.read(self.task_id)
-            # With what its agent reads them with, if that needs no asking.
-            reads = getattr(agent_for(task), "reads_projects", "")
-        return ((MCP_CONVERSATION_INSTRUCTIONS % reads if task.get("conversation") is True else MCP_INSTRUCTIONS)
-                + (MCP_PAGES if self.pages() else ""))
+        return mcp_instructions(task)
 
     def pages(self):
         """Whether this task's agent may show pages it writes, which you
@@ -6175,6 +6188,19 @@ class McpServer:
 def mcp_tool_names(task):
     """The names of the tools TASK's agent has, as the server lists them."""
     return [name for name in MCP_TOOLS if name != "show_widget" or task.get("mayShowPages") is True]
+
+
+def mcp_instructions(task):
+    """What TASK's agent is told of Roost's tools: as a task's, or as a
+    conversation's, which has no project of its own. Roost's MCP server
+    says it as it starts; Pi, which shows the model no server's words,
+    hears it from Roost's extension."""
+    reads = ""
+    with contextlib.suppress(RoostError):
+        # With what its agent reads them with, if that needs no asking.
+        reads = getattr(agent_for(task), "reads_projects", "")
+    return ((MCP_CONVERSATION_INSTRUCTIONS % reads if task.get("conversation") is True else MCP_INSTRUCTIONS)
+            + (MCP_PAGES if task.get("mayShowPages") is True else ""))
 
 
 def mcp_arguments(store, task):

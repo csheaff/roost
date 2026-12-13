@@ -50,7 +50,7 @@ CODEX_PAYLOAD_FIELDS = ("hook_event_name", "session_id", "cwd", "tool_name", "to
 # Pi extension events Roost does not listen to, and why each changes nothing.
 PI_IGNORED_EVENTS = dict(
     {event: "a step inside a run, which agent_start and agent_end bound" for event in (
-        "after_provider_response", "agent_before_settle", "before_agent_start", "before_provider_headers",
+        "after_provider_response", "agent_before_settle", "before_provider_headers",
         "before_provider_request", "cache_warming_decision", "context", "context_with_system",
         "message_start", "provider_stream_event", "tool_call",
         "tool_execution_end", "tool_execution_start", "tool_execution_update", "tool_result",
@@ -71,6 +71,9 @@ PI_API = (r"isIdle\(\): boolean", r"hasPendingMessages\(\): boolean", r"sessionM
           r"interface UIPromptStartEvent \{[^}]*\btitle\?: string",
           r"interface InputEvent \{[^}]*\btext: string[^}]*\bsource: InputSource",
           r"type InputSource = [^;]*\"extension\"",
+          # Where Roost's server's instructions go in the system prompt.
+          r"interface BeforeAgentStartEventBase \{[^}]*\bsystemPromptOptions: NormalizedBuildSystemPromptOptions",
+          r"interface BeforeAgentStartEventResult \{[^}]*\bsystemPrompt\?: string",
           # A tool call's input as the model writes it, for a page shown meanwhile.
           r"interface MessageUpdateEvent \{[^}]*\bassistantMessageEvent: AssistantMessageEvent")
 PI_FLAGS = ("--extension", "--session-dir", "--session")

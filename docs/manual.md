@@ -1669,7 +1669,8 @@ What runs where:
   with itself. Each is told of it for that one launch: Claude Code by
   `--mcp-config`, Codex by `-c mcp_servers.roost_task…` overrides, OpenCode in
   the inline config Roost already sets, and Pi by Roost's extension, which
-  registers it for the session. Each runs its tools without asking: Claude
+  registers it for the session and adds what the server says of its tools
+  to Pi's system prompt, as Pi doesn't. Each runs its tools without asking: Claude
   Code by an allow rule in the task's settings file, Codex by the server's
   `default_tools_approval_mode`, OpenCode by a rule Roost's plugin adds
   after yours, and Pi asks about no tool unless an extension of yours does.
