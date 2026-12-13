@@ -24,6 +24,7 @@ CONSTANTS
   MaxOver,  \* how far its offersAt can move, counted: 0 leaves offers out
   MaxBase,  \* how far its retargetedAt can move, counted: 0 leaves B out
   MaxShown, \* how far its shown.at can move, counted: 0 leaves what an agent shows out (CachedTasksShown has it)
+  MaxNoted, \* how far its decisionsAt can move, counted: 0 leaves decision notes out (CachedTasksNoted has them)
   FromOffer,\* the tasks you create from t1's offer, of News: the draft of an offer
   ActOn,    \* the tasks you stop, retire or inspect
   News      \* the tasks you create: none, one, or several, as a draft's attempts at one prompt
@@ -35,11 +36,13 @@ VARIABLES
   hover,           \* its offersAt as a count: an offer made or taken, no event of the agent's
   hbase,           \* its retargetedAt as a count: the branch it merges into changed, no event either
   hshown,          \* its shown.at as a count: its agent showed an image or a page, no event either
+  hnoted,          \* its decisionsAt as a count: its agent noted a decision, no event either
   cache,           \* roost--tasks: present or not, with the version of that news
   high,            \* ghost: the newest version of each task Emacs has held
   highOver,        \* ghost: the newest offersAt Emacs has held of each task listed
   highBase,        \* ghost: the newest retargetedAt Emacs has held of each task listed
   highShown,       \* ghost: the newest shown.at Emacs has held of each task listed
+  highNoted,       \* ghost: the newest decisionsAt Emacs has held of each task listed
   revision,        \* roost--revisions
   refreshing,      \* roost--refreshing
   pending,         \* roost--full-refresh-pending
@@ -52,22 +55,23 @@ VARIABLES
   rowExcused,      \* ghost: a list asked since then came to nothing, as one that failed
   madeOver         \* ghost: t1's offersAt once its host made a task from its offer
 
-vars == <<hpresent, hver, hover, hbase, hshown, cache, high, highOver, highBase, highShown, revision, refreshing,
+vars == <<hpresent, hver, hover, hbase, hshown, hnoted, cache, high, highOver, highBase, highShown, highNoted,
+          revision, refreshing,
           pending, reqs, inbox, asks, acts, created, rowOwed, rowDue, rowExcused, madeOver>>
 
-host == <<hpresent, hver, hover, hbase, hshown>>
-held == <<cache, high, highOver, highBase, highShown>>
+host == <<hpresent, hver, hover, hbase, hshown, hnoted>>
+held == <<cache, high, highOver, highBase, highShown, highNoted>>
 row == <<rowOwed, rowDue, rowExcused>>
 
 Max(a, b) == IF a >= b THEN a ELSE b
 
-NoRec == [present |-> FALSE, ver |-> 0, over |-> 0, base |-> 0, shown |-> 0]
+NoRec == [present |-> FALSE, ver |-> 0, over |-> 0, base |-> 0, shown |-> 0, noted |-> 0]
 NoSnap == [t \in Tasks |-> NoRec]
 NoAnswer == [tag |-> "none", snap |-> NoSnap, rec |-> NoRec]
 
 (* The host's record of a task, as a reply carries it. *)
 HostRec(t) == [present |-> hpresent[t], ver |-> hver[t], over |-> hover[t], base |-> hbase[t],
-               shown |-> hshown[t]]
+               shown |-> hshown[t], noted |-> hnoted[t]]
 
 (* What roost--act asks, of a task Emacs holds. *)
 Acts == {"stop", "retire", "inspect", "take", "retarget"}
@@ -123,16 +127,23 @@ NewerBranch(old, rec) ==
 NewerShown(old, rec) ==
   IF old.present /\ rec.shown < old.shown /\ Break # "NoNewerShown" THEN [rec EXCEPT !.shown = old.shown] ELSE rec
 
+(* roost--newer-decisions: a record with an older decisionsAt keeps the  *)
+(* decision notes and plan Emacs has, as noting one moves no updatedAt    *)
+(* either.  Notes only accrue, so one with none is the older.             *)
+NewerDecisions(old, rec) ==
+  IF old.present /\ rec.noted < old.noted /\ Break # "NoNewerDecisions" THEN [rec EXCEPT !.noted = old.noted] ELSE rec
+
 (* roost--cache-task: a record saying the task went takes it out. *)
 CacheTask(c, t, rec) ==
-  LET m == NewerShown(c[t], NewerBranch(c[t], NewerOffers(c[t], NewerEvents(c[t], rec))))
+  LET m == NewerShown(c[t], NewerBranch(c[t], NewerDecisions(c[t], NewerOffers(c[t], NewerEvents(c[t], rec)))))
   IN [c EXCEPT ![t] =
         IF m.present THEN m
         ELSE [present |-> FALSE,
               ver |-> IF c[t].present THEN m.ver ELSE Max(c[t].ver, m.ver),
               over |-> IF c[t].present THEN m.over ELSE Max(c[t].over, m.over),
               base |-> IF c[t].present THEN m.base ELSE Max(c[t].base, m.base),
-              shown |-> IF c[t].present THEN m.shown ELSE Max(c[t].shown, m.shown)]]
+              shown |-> IF c[t].present THEN m.shown ELSE Max(c[t].shown, m.shown),
+              noted |-> IF c[t].present THEN m.noted ELSE Max(c[t].noted, m.noted)]]
 
 (* roost--cache-reply: a task that went since the request began stays gone. *)
 CacheReply(c, t, rec, listed) ==
@@ -145,13 +156,15 @@ ApplySnapshot(c, snap) ==
      IF snap[t].present THEN CacheTask(c, t, snap[t])[t]
      ELSE IF c[t].present THEN snap[t]
      ELSE [present |-> FALSE, ver |-> Max(c[t].ver, snap[t].ver), over |-> Max(c[t].over, snap[t].over),
-           base |-> Max(c[t].base, snap[t].base), shown |-> Max(c[t].shown, snap[t].shown)]]
+           base |-> Max(c[t].base, snap[t].base), shown |-> Max(c[t].shown, snap[t].shown),
+           noted |-> Max(c[t].noted, snap[t].noted)]]
 
 (* Every step that changes the cache moves the ghosts with it. *)
 Cache(c) == /\ cache' = c /\ high' = [t \in Tasks |-> Max(high[t], c[t].ver)]
             /\ highOver' = [t \in Tasks |-> IF c[t].present THEN Max(highOver[t], c[t].over) ELSE highOver[t]]
             /\ highBase' = [t \in Tasks |-> IF c[t].present THEN Max(highBase[t], c[t].base) ELSE highBase[t]]
             /\ highShown' = [t \in Tasks |-> IF c[t].present THEN Max(highShown[t], c[t].shown) ELSE highShown[t]]
+            /\ highNoted' = [t \in Tasks |-> IF c[t].present THEN Max(highNoted[t], c[t].noted) ELSE highNoted[t]]
 
 (***************************************************************************)
 (* Emacs asks: roost--refresh-host, roost--act, roost--create-task.       *)
@@ -251,7 +264,7 @@ HostRun(i) ==
                      now == IF took THEN hover[t] + 1 ELSE hover[t]
                  IN /\ hover' = [hover EXCEPT ![t] = now]
                     /\ reqs' = Answer(i, Ok([HostRec(t) EXCEPT !.over = now]))
-                    /\ UNCHANGED <<hpresent, hver, hbase, hshown, madeOver>>
+                    /\ UNCHANGED <<hpresent, hver, hbase, hshown, hnoted, madeOver>>
             ELSE /\ reqs' = Answer(i, Refused)
                  /\ UNCHANGED <<host, madeOver>>
        \* retarget: the branch the record merges into changes, and
@@ -261,7 +274,7 @@ HostRun(i) ==
             IF hpresent[t] /\ hbase[t] < MaxBase
             THEN /\ hbase' = [hbase EXCEPT ![t] = @ + 1]
                  /\ reqs' = Answer(i, Ok([HostRec(t) EXCEPT !.base = @ + 1]))
-                 /\ UNCHANGED <<hpresent, hver, hover, hshown, madeOver>>
+                 /\ UNCHANGED <<hpresent, hver, hover, hshown, hnoted, madeOver>>
             ELSE /\ reqs' = Answer(i, Refused)
                  /\ UNCHANGED <<host, madeOver>>
        [] r.kind \in {"stop", "retire"} ->
@@ -271,7 +284,7 @@ HostRun(i) ==
             THEN /\ hver' = [hver EXCEPT ![t] = @ + 1]
                  /\ hpresent' = [hpresent EXCEPT ![t] = (r.kind = "stop")]
                  /\ reqs' = Answer(i, Ok([HostRec(t) EXCEPT !.present = (r.kind = "stop"), !.ver = @ + 1]))
-                 /\ UNCHANGED <<hover, hbase, hshown, madeOver>>
+                 /\ UNCHANGED <<hover, hbase, hshown, hnoted, madeOver>>
             ELSE /\ reqs' = Answer(i, Refused)
                  /\ UNCHANGED <<host, madeOver>>
        \* make_task, a conversation's too.  One that goes on with another
@@ -290,7 +303,7 @@ HostRun(i) ==
                /\ hover' = over
                /\ madeOver' = IF t \in FromOffer THEN over["t1"] ELSE madeOver
                /\ reqs' = Answer(i, Ok([HostRec(t) EXCEPT !.present = TRUE, !.ver = 1]))
-               /\ UNCHANGED <<hbase, hshown>>
+               /\ UNCHANGED <<hbase, hshown, hnoted>>
   /\ UNCHANGED <<held, revision, refreshing, pending, asks, acts, created, row>>
 
 (* A request Emacs stopped waiting for dies before it runs, as when the    *)
@@ -306,7 +319,7 @@ HostLoses(i) ==
 AgentEvent(t) ==
   /\ hpresent[t] /\ hver[t] < MaxVer
   /\ hver' = [hver EXCEPT ![t] = @ + 1]
-  /\ UNCHANGED <<hpresent, hover, hbase, hshown, held, revision, refreshing, pending,
+  /\ UNCHANGED <<hpresent, hover, hbase, hshown, hnoted, held, revision, refreshing, pending,
                  reqs, inbox, asks, acts, created, row, madeOver>>
 
 (* The agent shows an image or a page, through its MCP server's show_image *)
@@ -316,7 +329,16 @@ AgentEvent(t) ==
 AgentShows(t) ==
   /\ hpresent[t] /\ hshown[t] < MaxShown
   /\ hshown' = [hshown EXCEPT ![t] = @ + 1]
-  /\ UNCHANGED <<hpresent, hver, hover, hbase, held, revision, refreshing, pending,
+  /\ UNCHANGED <<hpresent, hver, hover, hbase, hnoted, held, revision, refreshing, pending,
+                 reqs, inbox, asks, acts, created, row, madeOver>>
+
+(* The agent notes a decision, through its MCP server's note_decision,   *)
+(* under the registry lock: decisionsAt moves.  "The agent's status and  *)
+(* `updatedAt' stay as they were, as a note is no event of its own."     *)
+AgentNotes(t) ==
+  /\ hpresent[t] /\ hnoted[t] < MaxNoted
+  /\ hnoted' = [hnoted EXCEPT ![t] = @ + 1]
+  /\ UNCHANGED <<hpresent, hver, hover, hbase, hshown, held, revision, refreshing, pending,
                  reqs, inbox, asks, acts, created, row, madeOver>>
 
 (* What else moves offersAt reaches Emacs through the same merge, and so  *)
@@ -336,7 +358,7 @@ OtherRetires(t) ==
   /\ (t \in News /\ CreateWaiting(t)) => "others act before create replies" \in Allow
   /\ hpresent' = [hpresent EXCEPT ![t] = FALSE]
   /\ hver' = [hver EXCEPT ![t] = @ + 1]
-  /\ UNCHANGED <<hover, hbase, hshown, held, revision, refreshing, pending,
+  /\ UNCHANGED <<hover, hbase, hshown, hnoted, held, revision, refreshing, pending,
                  reqs, inbox, asks, acts, created, row, madeOver>>
 
 (***************************************************************************)
@@ -497,6 +519,7 @@ Next ==
   \* Nor does what it shows.
   \/ AgentEvent("t1") \/ \E t \in Tasks : OtherRetires(t)
   \/ MaxShown > 0 /\ AgentShows("t1")
+  \/ MaxNoted > 0 /\ AgentNotes("t1")
   \/ UNCHANGED vars  \* bounded runs end; that is no deadlock
 
 Init ==
@@ -505,11 +528,13 @@ Init ==
   /\ hover = [t \in Tasks |-> 0]
   /\ hbase = [t \in Tasks |-> 0]
   /\ hshown = [t \in Tasks |-> 0]
+  /\ hnoted = [t \in Tasks |-> 0]
   /\ cache = [t \in Tasks |-> HostRec(t)]
   /\ high = [t \in Tasks |-> hver[t]]
   /\ highOver = [t \in Tasks |-> 0]
   /\ highBase = [t \in Tasks |-> 0]
   /\ highShown = [t \in Tasks |-> 0]
+  /\ highNoted = [t \in Tasks |-> 0]
   /\ revision = 0
   /\ refreshing = FALSE
   /\ pending = FALSE
@@ -544,6 +569,10 @@ NoBranchRollback == \A t \in Tasks : cache[t].present => cache[t].base = highBas
 (* Emacs lists says it shows the newest image or page Emacs has held of   *)
 (* it.                                                                     *)
 NoShownRollback == \A t \in Tasks : cache[t].present => cache[t].shown = highShown[t]
+
+(* Nor hides a decision its agent noted since: a task Emacs lists has    *)
+(* the newest notes Emacs has held of it.                                  *)
+NoDecisionRollback == \A t \in Tasks : cache[t].present => cache[t].noted = highNoted[t]
 
 (* At most one list waits, the refresh flag says whether one does, so a   *)
 (* host is never left unasked, and what is owed has a refresh to run it.  *)

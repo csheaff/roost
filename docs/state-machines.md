@@ -1936,13 +1936,13 @@ What Emacs believes of each task, and how a reply merges into it.
 
 Invariants:
 - I1. A reply read before a task went doesn't bring it back (`roost--cache-reply`, `roost--went-p`; lists by I3 of Host refresh). Checked for `inspect`, `roost--act`, the turn reply, `roost--compose-listed`, and create's reply, of a task a list showed and that went before it came (`roost--went`).
-- I2. No reply rolls a task back: older `updatedAt` keeps the old record with the reply's measurements (`roost--newer-events`). What changes with no event of the agent's has a clock of its own, and a reply with an older one keeps what Emacs has of it: the name (`renamedAt`, `roost--newer-name`), the look (`roost--newer-look`), the offers (`offersAt`, `roost--newer-offers`), the branch it starts from and merges into (`retargetedAt`, `roost--newer-branch`), a pull request left to its agent (`prLeftAt`, `roost--newer-left`) and the image or page it shows (`shown.at`, `roost--newer-shown`: only the next one shown takes `shown` out of a record, so a reply with none is the older). Not `eventAt`, which the agent's events move, once a minute at most, where `updatedAt` stays, as with its reports relayed: a reply may take the record's back, but only `roost--quiet-p` reads it, through `roost--quiet-notes`, which keeps the latest.
+- I2. No reply rolls a task back: older `updatedAt` keeps the old record with the reply's measurements (`roost--newer-events`). What changes with no event of the agent's has a clock of its own, and a reply with an older one keeps what Emacs has of it: the name (`renamedAt`, `roost--newer-name`), the look (`roost--newer-look`), the offers (`offersAt`, `roost--newer-offers`), the branch it starts from and merges into (`retargetedAt`, `roost--newer-branch`), a pull request left to its agent (`prLeftAt`, `roost--newer-left`), its agent's decision notes and plan (`decisionsAt`, `roost--newer-decisions`: notes only accrue) and the image or page it shows (`shown.at`, `roost--newer-shown`: only the next one shown takes `shown` out of a record, so a reply with none is the older). Not `eventAt`, which the agent's events move, once a minute at most, where `updatedAt` stays, as with its reports relayed: a reply may take the record's back, but only `roost--quiet-p` reads it, through `roost--quiet-notes`, which keeps the latest.
 - I3. A reply saying the task went always counts. It would not if its `updatedAt` were older, but `retire`, `discard` and `forget` all stamp `now()` last.
 - I4. String order of `updatedAt` is time order, and of the other clocks. `now()` is UTC isoformat; `+` sorts before `.`, so a whole second sorts first. True while the host's clock doesn't step back.
 
 `test/formal/emacs_and_hosts` checks I1 and I2 as `NoRollback`, and I2 of the offers,
-the branch and what a task shows as `NoOfferRollback`, `NoBranchRollback` and
-`NoShownRollback`, with replies in every order. Of a pull request left to its agent,
+the branch, what a task shows and its decision notes as `NoOfferRollback`,
+`NoBranchRollback`, `NoShownRollback` and `NoDecisionRollback`, with replies in every order. Of a pull request left to its agent,
 `test/formal/pull_request_left` has it.
 
 | From | Event | Guard | To | Effect | Code |
@@ -4009,6 +4009,7 @@ registry lock.
 | `name`, `task`, `renamedAt` | `rename` | yes |
 | `setupComplete`, `copyComplete`, `submodulesComplete`, `allSubmodules`, `worktreeComplete` | `runner`, `make_worktree` | yes, fresh read each |
 | `offers`, `offersAt` | `propose_task`, `withdraw_offer`, `take_offer`, `make_task` and `list_tasks` (the parent's, through `take_offer`) | yes |
+| `decisions`, `decisionPlan`, `decisionsAt` | `note_decision` | yes |
 | `mayOffer`, `parent`, `parentName`, `offer` | `make_task` | yes; never changed |
 | `conversation`, `remoteControl`, `forkSession`, `forkedFrom`, `attempt` | `make_task` | yes; never changed |
 | `baseRef`, `baseCommit`, `integrationBranch`, `integrationRef`, `retargetedAt` | `make_task`, `retarget` | yes |
