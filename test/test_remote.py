@@ -12718,6 +12718,8 @@ console.log(JSON.stringify(seen));
         # No event of the agent's: its status and what you have seen stay.
         after = store.read(task["id"])
         self.assertEqual((after["status"], after.get("updatedAt")), (before["status"], before.get("updatedAt")))
+        # Its own stamp says which reply knows the notes better.
+        self.assertGreater(after["decisionsAt"], before["updatedAt"])
         listed = next(row for row in self.request("list")["result"] if row["id"] == task["id"])
         [note] = listed["decisions"]
         self.assertEqual((note["decision"], note["why"], note["instead"]),
@@ -13921,6 +13923,12 @@ class History(unittest.TestCase):
         self.history.note("t1", dict(task, seen="1"), dict(task, seen="1", updatedAt="2"))
         changes = self.history.read(0)
         self.assertEqual([change["seen"] for change in changes], [True, False])
+
+    def test_a_history_it_cant_look_in_fails_nothing(self):
+        # As a folder whose permissions changed: running as root, a mode
+        # stops nothing, so Path says it here.
+        with patch.object(Path, "exists", side_effect=PermissionError(13, "Permission denied")):
+            self.history.note("t1", None, dict(status="starting"))
 
     def test_old_days_are_pruned_and_damaged_lines_skipped(self):
         self.folder.mkdir()

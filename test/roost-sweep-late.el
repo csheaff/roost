@@ -1438,6 +1438,9 @@ elsewhere."
                    :keys ,(lambda () (concat (locate-library "roost.el") "\r")))
     (pull-request-cancel :origin pr-draft :ask ,#'roost-pr-cancel :keys "no\r")
     (rename :ask ,(lambda () (roost-rename (roost-sweep-late--mine))) :keys "x\r")
+    ;; With a model that answers nothing meanwhile.
+    (ask :ask ,(lambda () (let ((roost-ask-model #'ignore)) (roost-ask (roost-sweep-late--mine))))
+         :keys "why?\r")
     (retarget :ask ,(lambda () (roost-retarget (roost-sweep-late--mine))) :keys "release\r")
     (stop :ask ,(lambda () (roost-stop (roost-sweep-late--mine))) :keys "y\r")
     (merge :ask ,(lambda () (roost-merge-retire (roost-sweep-late--mine))) :keys "y\r")

@@ -1564,6 +1564,20 @@ from hiding it."
         (when-let* ((cell (assq field old)))
           (setq task (cons cell task)))))))
 
+(defun roost--newer-decisions (task old)
+  "TASK, with OLD's decision notes when its agent noted one since TASK was read.
+A note is no event of the agent's, which `roost--newer-events' goes by:
+this keeps a reply read before the agent noted a decision from hiding it
+from the panel until the next refresh."
+  (let ((changed (roost--field old 'decisionsAt)))
+    (if (not (and (stringp changed)
+                  (string< (or (roost--field task 'decisionsAt) "") changed)))
+        task
+      (dolist (field '(decisions decisionPlan decisionsAt) task)
+        (setq task (assq-delete-all field task))
+        (when-let* ((cell (assq field old)))
+          (setq task (cons cell task)))))))
+
 (defun roost--newer-branch (task old)
   "TASK, with the branch OLD merges into when that changed since TASK was read.
 Changing it, as `roost-retarget' does, is no event of the agent's, which
@@ -1661,8 +1675,10 @@ A reply to create read before then can come after.")
                   (roost--newer-look (roost--newer-left
                                       (roost--newer-shown
                                        (roost--newer-branch
-                                        (roost--newer-offers (roost--newer-name (roost--newer-events task old) old)
-                                                             old)
+                                        (roost--newer-decisions
+                                         (roost--newer-offers (roost--newer-name (roost--newer-events task old) old)
+                                                              old)
+                                         old)
                                         old)
                                        old)
                                       old)
@@ -11559,7 +11575,7 @@ own.  Each button shows all the file's changes since the task began."
     ;; summary above says of them is often enough.
     (when (and files roost-panel-files-folded)
       (roost--insert-toggle (format "  ▸ %d file%s" (length files) (if (length= files 1) "" "s"))
-                            'files (lambda () (setq roost-panel-files-folded nil)) t))
+                            'files (lambda () (roost--fold-files nil)) t))
     (pcase-dolist (`(,label . ,group) `(("Uncommitted" . ,(seq-filter uncommitted files))
                                         ("Committed" . ,(seq-remove uncommitted files))))
       (when (and group (> room 0))
@@ -11568,7 +11584,7 @@ own.  Each button shows all the file's changes since the task began."
             (insert "    " (propertize label 'face 'roost-dim) "\n")
           (setq first nil)
           (roost--insert-toggle (concat "  ▾ " label) 'files
-                                (lambda () (setq roost-panel-files-folded t)) t))
+                                (lambda () (roost--fold-files t)) t))
         (let* ((shown (seq-take group room))
                ;; Their counts in a column, two past the longest path shown.
                (column (and (roost--decorated-p)
@@ -12544,6 +12560,17 @@ know yet comes below."
     (when face (add-face-text-property 0 (length text) face t text))
     (insert text)))
 
+(defun roost--fold-files (fold)
+  "Fold the list of files each task changed when FOLD, else unfold it.
+Every task panel but this one is redrawn: the button that calls this
+redraws its own."
+  (setq roost-panel-files-folded fold)
+  (dolist (buffer (buffer-list))
+    (unless (eq buffer (current-buffer))
+      (with-current-buffer buffer
+        (when (derived-mode-p 'roost-task-info-mode)
+          (roost--render-task-info))))))
+
 (defun roost--insert-toggle (label what action &optional flush)
   "Insert a button LABEL on a line of its own that calls ACTION and redraws.
 WHAT names what it shows or hides, as `prompt': once redrawn, point is on
@@ -12760,7 +12787,8 @@ Asking reads these and what the task changed, with the model you set in
   (interactive)
   (let ((inhibit-read-only t)
         (task (gethash roost--decisions-key roost--tasks))
-        (position (point)))
+        (position (point))
+        (places (roost--window-places)))
     (erase-buffer)
     (if (not task)
         (insert "This task has been retired or is no longer available.\n")
@@ -12790,7 +12818,8 @@ Asking reads these and what the task changed, with the model you set in
     (unless roost-ask-model
       (roost--insert-quiet
        "To ask about these, set `roost-ask-model' to a model: one on this machine, such as oMLX's or Ollama's, or another."))
-    (goto-char (min position (point-max)))))
+    (goto-char (min position (point-max)))
+    (roost--restore-window-places places)))
 
 (defun roost-ask (&optional task question)
   "Ask about TASK's work beside it, and list its agent's decisions.
@@ -12901,46 +12930,59 @@ question that follows one up."
 (defun roost--ask-send (messages callback)
   "Send MESSAGES to `roost-ask-model', and call CALLBACK with what it says.
 CALLBACK takes the answer, or nil and why there is none, once."
-  (let ((model roost-ask-model))
-    (if (functionp model)
-        (funcall model messages callback)
-      (let ((url (plist-get model :url))
-            (name (plist-get model :model))
-            (key (plist-get model :key)))
-        (when (functionp key) (setq key (funcall key)))
-        (if (not (and (stringp url) (string-match-p "\\`https?://" url) (stringp name)))
-            (funcall callback nil "`roost-ask-model' needs :url, as http://localhost:8000/v1, and :model")
-          (let* ((done nil)
-                 (finish (lambda (answer error)
-                           (unless done
-                             (setq done t)
-                             (funcall callback answer error))))
-                 (url-request-method "POST")
-                 (url-request-extra-headers
-                  `(("Content-Type" . "application/json")
-                    ,@(when (and (stringp key) (not (string-empty-p key)))
-                        `(("Authorization" . ,(encode-coding-string (concat "Bearer " key) 'utf-8))))))
-                 (url-request-data
-                  (encode-coding-string
-                   (json-serialize `((model . ,name) (messages . ,messages) (stream . :false)))
-                   'utf-8))
-                 (retrieving
-                  (url-retrieve (concat (string-trim-right url "/+") "/chat/completions")
-                                (lambda (status)
-                                  (let ((reply (current-buffer)))
-                                    (unwind-protect
-                                        (pcase-let ((`(,answer ,error) (roost--ask-reply status)))
-                                          (funcall finish answer error))
-                                      (kill-buffer reply))))
-                                nil t t)))
-            (run-at-time roost--ask-timeout nil
-                         (lambda ()
-                           (unless done
-                             (when (buffer-live-p retrieving)
-                               (when-let* ((process (get-buffer-process retrieving)))
-                                 (delete-process process))
-                               (kill-buffer retrieving))
-                             (funcall finish nil (format "no answer in %d seconds" roost--ask-timeout)))))))))))
+  (let* ((model roost-ask-model)
+         (called nil)
+         (callback (lambda (answer error)
+                     (unless called
+                       (setq called t)
+                       (funcall callback answer error)))))
+    ;; A server that can't be reached, or a function of yours that
+    ;; fails, fails at once: the question then says so, not "Asking…".
+    (condition-case failed
+        (roost--ask-send-1 model messages callback)
+      (error (funcall callback nil (error-message-string failed))))))
+
+(defun roost--ask-send-1 (model messages callback)
+  "Send MESSAGES to MODEL, as `roost--ask-send' does, for CALLBACK."
+  (if (functionp model)
+      (funcall model messages callback)
+    (let ((url (plist-get model :url))
+          (name (plist-get model :model))
+          (key (plist-get model :key)))
+      (when (functionp key) (setq key (funcall key)))
+      (if (not (and (stringp url) (string-match-p "\\`https?://" url) (stringp name)))
+          (funcall callback nil "`roost-ask-model' needs :url, as http://localhost:8000/v1, and :model")
+        (let* ((done nil)
+               (finish (lambda (answer error)
+                         (unless done
+                           (setq done t)
+                           (funcall callback answer error))))
+               (url-request-method "POST")
+               (url-request-extra-headers
+                `(("Content-Type" . "application/json")
+                  ,@(when (and (stringp key) (not (string-empty-p key)))
+                      `(("Authorization" . ,(encode-coding-string (concat "Bearer " key) 'utf-8))))))
+               (url-request-data
+                (encode-coding-string
+                 (json-serialize `((model . ,name) (messages . ,messages) (stream . :false)))
+                 'utf-8))
+               (retrieving
+                (url-retrieve (concat (string-trim-right url "/+") "/chat/completions")
+                              (lambda (status)
+                                (let ((reply (current-buffer)))
+                                  (unwind-protect
+                                      (pcase-let ((`(,answer ,error) (roost--ask-reply status)))
+                                        (funcall finish answer error))
+                                    (kill-buffer reply))))
+                              nil t t)))
+          (run-at-time roost--ask-timeout nil
+                       (lambda ()
+                         (unless done
+                           (when (buffer-live-p retrieving)
+                             (when-let* ((process (get-buffer-process retrieving)))
+                               (delete-process process))
+                             (kill-buffer retrieving))
+                           (funcall finish nil (format "no answer in %d seconds" roost--ask-timeout))))))))))
 
 (defun roost--ask-reply (status)
   "The answer in this buffer, url.el's reply, as (ANSWER ERROR).

@@ -237,7 +237,7 @@ is its own."
                    (member (file-name-nondirectory (car command)) roost-test--programs))
         (mapconcat (lambda (part) (format "%s" part)) (take 3 command) " ")))))
 
-(defconst roost-test--connecting '(roost--ask-send)
+(defconst roost-test--connecting '(roost--ask-send-1)
   "Roost's functions that may connect where you set them to.
 `roost-ask' sends your question to `roost-ask-model', when you ask.")
 
@@ -5674,7 +5674,43 @@ port is its `:service'."
        (roost-ask task "Why?")
        (with-current-buffer (roost--decisions-buffer task)
          (should (string-search "needs :url" (buffer-string)))
+         (kill-buffer)))
+     ;; One that fails at once says why in place of an answer, once,
+     ;; however it fails after.
+     (let* ((calls 0)
+            (roost-ask-model (lambda (_ callback)
+                               (funcall callback "Because." nil)
+                               (setq calls (1+ calls))
+                               (error "Gone"))))
+       (roost-ask task "Why?")
+       (should (= calls 1))
+       (with-current-buffer (roost--decisions-buffer task)
+         (should (string-search "Because." (buffer-string)))
+         (should-not (string-search "Gone" (buffer-string)))
+         (kill-buffer)))
+     (let ((roost-ask-model (lambda (&rest _) (error "No such host"))))
+       (roost-ask task "Why?")
+       (with-current-buffer (roost--decisions-buffer task)
+         (should (string-search "No answer: No such host" (buffer-string)))
+         (should-not (string-search "Asking…" (buffer-string)))
          (kill-buffer))))))
+
+(ert-deftest roost-a-reply-from-before-a-decision-note-keeps-it ()
+  ;; A note is no event of the agent's: its own stamp says which reply
+  ;; knows it better.
+  (roost-test--isolated
+   (let ((note '((id . "0a1b2c3d") (decision . "Keep notes") (why . "Emacs reads them"))))
+     (roost--cache-task "dev" (append `((decisions ,note) (decisionPlan (text . "Notes"))
+                                        (decisionsAt . "2026-11-03T10:00:01+00:00"))
+                                      (roost-test--task "a" "ready")))
+     ;; Read before it was noted.
+     (roost--cache-task "dev" (roost-test--task "a" "ready"))
+     (let ((task (gethash '("dev" "a") roost--tasks)))
+       (should (equal (roost--decisions task) (list note)))
+       (should (equal (roost--decision-plan task) "Notes")))
+     ;; One read since keeps what it says.
+     (roost--cache-task "dev" (append '((decisionsAt . "2026-11-03T10:00:02+00:00")) (roost-test--task "a" "ready")))
+     (should-not (roost--decisions (gethash '("dev" "a") roost--tasks))))))
 
 (ert-deftest roost-task-panel-lists-changed-files-that-open-their-diffs ()
   (let* ((files '(((path . "notes.py") (added . 10) (deleted . 3) (uncommitted . t))

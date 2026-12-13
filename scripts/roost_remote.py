@@ -401,7 +401,9 @@ class History:
         at = int(time.time() * 1000) / 1000
         day = time.strftime("%Y-%m-%d", time.gmtime(at))
         path = self.folder / (day + ".jsonl")
-        new = not path.exists()
+        new = False
+        with contextlib.suppress(OSError):
+            new = not path.exists()
         if append_json_line(path, dict(at=at, **entry)) and new:
             self.prune(at)
 
@@ -6353,7 +6355,8 @@ def note_decision(store, task_id, decision, why, instead=None, plan=None):
     task's latest notes; and PLAN, what the task does now overall, in place
     of the plan before, if given. You read them in Roost when you come
     back to the task. The agent's status and `updatedAt` stay as they were,
-    as a note is no event of its own."""
+    as a note is no event of its own: `decisionsAt` tells Emacs a reply
+    read before the note from one read since."""
     parts = {}
     for field, value in (("decision", decision), ("why", why), ("instead", instead), ("plan", plan)):
         # One paragraph each: what Emacs shows is a line or two.
@@ -6382,6 +6385,7 @@ def note_decision(store, task_id, decision, why, instead=None, plan=None):
         task["decisions"] = (task_decisions(task) + [note])[-DECISIONS_KEPT:]
         if "plan" in parts:
             task["decisionPlan"] = dict(text=parts["plan"], at=at)
+        task["decisionsAt"] = at
         store.save(task)
         # Each note whole, with what it was about, where one place holds
         # them all: what's done across tasks can read it without Emacs.
