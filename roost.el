@@ -7391,10 +7391,16 @@ while you wrote, gets no note."
   (roost--evil-state 'roost-note-box-mode 'insert)
   (roost--quiet-display))
 
+(defun roost--note-box-floats-p ()
+  "Whether the note box opens in a child frame, rather than a window.
+A text terminal has none.  With pgtk, Emacs's build for Wayland, closing a
+child frame can leave the frame under it without the keyboard."
+  (and (display-graphic-p) (not (eq (window-system) 'pgtk))))
+
 (defun roost--note-box (task place old)
   "Open the box for writing TASK's note on PLACE, or editing note OLD.
-It opens under the line, from the selected window: in a child frame,
-over room left for it, where Emacs shows them, or in a window below."
+It opens under the line, from the selected window: in a child frame, over
+room left for it, where `roost--note-box-floats-p', or in a window below."
   (let ((buffer (get-buffer-create "*roost note*")))
     (setq roost--note-box (list :buffer buffer :task task :place (or old place) :old old
                                 :window (selected-window) :source (current-buffer)
@@ -7405,7 +7411,7 @@ over room left for it, where Emacs shows them, or in a window below."
       (insert (or (alist-get 'text old) ""))
       (set-buffer-modified-p nil)
       (setq header-line-format '(:eval (roost--note-box-header))))
-    (if (display-graphic-p)
+    (if (roost--note-box-floats-p)
         (roost--note-box-float)
       (select-window (display-buffer buffer `((display-buffer-below-selected)
                                               (window-height . ,(+ roost-note-box-lines 2))

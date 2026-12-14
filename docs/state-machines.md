@@ -3164,7 +3164,8 @@ Open: none.
 
 ### The note box
 
-Kind: implicit. Lives in: `roost--note-box`, the buffer `*roost note*`, a child frame.
+Kind: implicit. Lives in: `roost--note-box`, the buffer `*roost note*`, a child frame or, in a
+terminal or with pgtk, a window.
 One box at a time.
 
 | State | Meaning | How you can tell |
