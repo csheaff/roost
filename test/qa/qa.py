@@ -933,7 +933,7 @@ def next_waiting(qa, repo):
     qa.keys("C-c r n")
     qa.step("None waits", expect=[
         ("n says so, and offers the way back",
-         lambda s: s["echo"] == "No tasks are waiting for you; n again goes back to notes.py"),
+         lambda s: s["echo"] == "No tasks are waiting for you; C-c ? n again goes back to notes.py"),
         ("it stays", opened(streaming))])
     qa.keys("C-c r n")
     qa.wait("notes.py", lambda s: s["selected"] == "notes.py")
@@ -1954,7 +1954,7 @@ def panel_keys(qa, repo):
     name = start_task(qa, "Show me the panel")
     open_task(qa, name)
     try:
-        qa.click_text(name, "roost-task-info-mode")
+        qa.click_header(name, "roost-task-info-mode")
         qa.keys("g")
         qa.step("g in the panel", expect=[
             ("the panel is selected", lambda s: qa.window(s, "roost-task-info-mode")["selected"]),
@@ -2070,7 +2070,7 @@ def stop_resume(qa, repo):
         ("beside its panel", lambda s: panel_text(qa, s).startswith(name))])
     # In the panel, as it says: elsewhere, such as a dashboard row, s is
     # that row's task's.
-    qa.click_text(name, "roost-task-info-mode")
+    qa.click_header(name, "roost-task-info-mode")
     qa.keys("s")
     qa.wait("its agent again", lambda s: (qa.task(s, name) or {}).get("status") not in (None, "stopped"))
     qa.status(name, "ready", "idle")
@@ -4081,7 +4081,7 @@ def exits(qa, repo):
     qa.step("Exited", expect=[
         ("the panel says s resumes it", lambda s: "resumes its conversation" in panel_text(qa, s)),
         ("its last output still shows", lambda s: any("PROMPT Leave when asked" in w["text"] for w in terminals(s)))])
-    qa.click_text(name, "roost-task-info-mode")
+    qa.click_header(name, "roost-task-info-mode")
     qa.keys("s")
     qa.status(name, "ready", "idle")
     qa.step("Resumed", expect=[
@@ -4115,7 +4115,7 @@ def include(qa, repo):
             ("so does its terminal", lambda s: any("key.pem (Permission denied)" in w["text"]
                                                    for w in terminals(s)))])
         key.chmod(0o600)
-        qa.click_text(stopped, "roost-task-info-mode")
+        qa.click_header(stopped, "roost-task-info-mode")
         qa.keys("s")
         qa.status(stopped, "ready", "idle")
         copied = Path(task_worktree(qa, stopped)) / "key.pem"
@@ -4279,7 +4279,7 @@ def crashed(qa, repo):
     qa.wait("the panel to offer the others", lambda s: offers in panel_text(qa, s))
     qa.step("Their tmux server gone", expect=[
         ("the panel says s offers the others", lambda s: "resumes its conversation, and offers the" in panel_text(qa, s))])
-    qa.click_text(first, "roost-task-info-mode")
+    qa.click_header(first, "roost-task-info-mode")
     qa.keys("s")
     screen = qa.wait("the question", lambda s: s["prompt"])
     qa.step("s asks once for them all", expect=[
