@@ -753,7 +753,7 @@ Try halfway to FOREGROUND next, then keep the theme's FOREGROUND."
           ('roost-dashboard-mode (roost--remap-view-face 'header-line :underline line :box nil))
           ('roost-sidebar-list-mode
            (when-let* ((tint (roost--tint 'link 0.14)))
-             (roost--remap-view-face 'roost-current :background tint))))))))
+             (roost--remap-view-face 'roost-current :background tint :foreground foreground))))))))
 
 (defun roost--refresh-view-faces (&optional _theme)
   "Update open views after an option or theme change."

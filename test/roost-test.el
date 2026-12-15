@@ -8964,6 +8964,14 @@ stopped."
   (roost-test--isolated
    (roost-test--with-view-colours
      (with-temp-buffer
+       (roost-sidebar-list-mode)
+       ;; A light tint must not inherit white selection text from region.
+       (let ((row (cadr (assq 'roost-current face-remapping-alist))))
+         (should (equal (plist-get row :foreground) "#111111"))
+         (should (>= (/ (roost--contrast-level (plist-get row :background))
+                        (roost--contrast-level (plist-get row :foreground)))
+                     4.5))))
+     (with-temp-buffer
        (roost-task-info-mode)
        (let ((light (copy-tree face-remapping-alist)))
          (cl-letf (((symbol-function 'face-foreground) (lambda (&rest _) "#eeeeee"))
