@@ -1219,7 +1219,9 @@ header line. A failed creation keeps the draft.
 - `roost-accent-faces` (t) uses your theme's colours for titles and keys,
   rules under section labels, quieter secondary text and a tint on the
   current task in the sidebar. It applies to the dashboard, sidebar and
-  task panel when `roost-decorate` is on. Use `(setopt roost-accent-faces nil)`
+  task panel when `roost-decorate` is on. A view shown in frames with
+  different colours keeps the theme's own colours until they agree.
+  Use `(setopt roost-accent-faces nil)`
   to restore the ordinary faces in open views and new ones, keeping the
   other decorations. Set it to `t` to bring the accents back.
 - `roost-leave-pull-requests` (nil): leave each new task's pull request to

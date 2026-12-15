@@ -4886,6 +4886,7 @@ BODY gets the window and the last task's key."
 
 (ert-deftest roost-unloading-stops-following-the-layout ()
   (let ((window-configuration-change-hook nil)
+        (window-state-change-hook window-state-change-hook)
         (enable-theme-functions enable-theme-functions)
         (disable-theme-functions disable-theme-functions))
     (roost--watch-layout)
@@ -4895,6 +4896,7 @@ BODY gets the window and the last task's key."
               ((symbol-function 'advice-remove) #'ignore))
       (roost-unload-function))
     (should-not (default-value 'window-configuration-change-hook))
+    (should-not (memq #'roost--view-frames-changed window-state-change-hook))
     (should-not (memq #'roost--refresh-view-faces enable-theme-functions))
     (should-not (memq #'roost--refresh-view-faces disable-theme-functions))))
 
@@ -8963,6 +8965,28 @@ stopped."
 (ert-deftest roost-view-faces-follow-the-theme-and-keep-text-legible ()
   (roost-test--isolated
    (roost-test--with-view-colours
+     (with-temp-buffer
+       (roost-dashboard-mode)
+       (dolist (face '(header-line header-line-active header-line-inactive))
+         (when (facep face)
+           (let ((header (cadr (assq face face-remapping-alist))))
+             (should (equal (plist-get header :background) "#ffffff"))
+             (should (equal (plist-get header :foreground) "#111111")))))
+       ;; Remappings belong to the whole buffer, even on a second display.
+       (save-window-excursion
+         (set-window-buffer nil (current-buffer))
+         (let ((frames '(light dark)))
+           (cl-letf (((symbol-function 'get-buffer-window-list) (lambda (&rest _) frames))
+                     ((symbol-function 'window-frame) #'identity)
+                     ((symbol-function 'roost--frame-colours)
+                      (lambda (frame) (if (eq frame 'dark) '("#111111" "#eeeeee" "#abcdef")
+                                        '("#ffffff" "#111111" "#0044cc")))))
+             (roost--view-frames-changed)
+             (should-not roost--view-remappings)
+             (setq frames '(dark))
+             (roost--view-frames-changed)
+             (should (equal (plist-get (cadr (assq 'header-line face-remapping-alist)) :background)
+                            "#111111"))))))
      (with-temp-buffer
        (roost-sidebar-list-mode)
        ;; A light tint must not inherit white selection text from region.

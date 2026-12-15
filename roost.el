@@ -719,6 +719,34 @@ Try halfway to FOREGROUND next, then keep the theme's FOREGROUND."
 (defvar-local roost--view-remappings nil
   "Handles for the face remappings owned by `roost-accent-faces'.")
 
+(defvar-local roost--view-colours nil
+  "The colours shared by the frames displaying this view.")
+
+(defun roost--frame-colours (frame)
+  "Return FRAME's background, text and link colours on a colour display."
+  (when (and (display-color-p frame) (> (display-color-cells frame) 255))
+    (list (face-background 'default frame t) (face-foreground 'default frame t)
+          (face-foreground 'link frame t))))
+
+(defun roost--shared-colours ()
+  "Use literal colours only when all frames showing this buffer agree."
+  (let* ((frames (delete-dups (mapcar #'window-frame (get-buffer-window-list nil nil t))))
+         (colours (roost--frame-colours (or (car frames) (selected-frame)))))
+    (when (seq-every-p (lambda (frame) (equal colours (roost--frame-colours frame))) (cdr frames))
+      colours)))
+
+(defun roost--view-frames-changed ()
+  "Reconsider accents when a view appears on or leaves another frame.
+The remaining window gets no local change hook when the other goes."
+  (when (and roost-accent-faces roost-decorate)
+    (walk-windows
+     (lambda (window)
+       (with-current-buffer (window-buffer window)
+         (when (and (derived-mode-p 'roost-dashboard-mode 'roost-task-info-mode)
+                    (not (equal roost--view-colours (roost--shared-colours))))
+           (roost--view-faces))))
+     'no-minibuffer t)))
+
 (defun roost--remap-view-face (face &rest attributes)
   "Apply ATTRIBUTES to FACE in this view only."
   (push (face-remap-add-relative face attributes) roost--view-remappings))
@@ -726,16 +754,17 @@ Try halfway to FOREGROUND next, then keep the theme's FOREGROUND."
 (defun roost--view-faces ()
   "Apply the theme's accents without rewriting or reflowing this view."
   (mapc #'face-remap-remove-relative roost--view-remappings)
-  (setq roost--view-remappings nil)
+  (setq roost--view-remappings nil roost--view-colours nil)
   (when (and roost-accent-faces roost-decorate)
+    (setq roost--view-colours (roost--shared-colours))
     (when (eq major-mode 'roost-task-info-mode)
       (roost--remap-view-face 'roost-label :weight 'semi-bold))
-    (when-let* ((rule (roost--hairline))
-                (background (face-background 'default nil t))
+    (when-let* ((background (car roost--view-colours))
+                (foreground (cadr roost--view-colours))
+                (rule (roost--mix foreground background 0.22))
                 (level (roost--contrast-level background))
-                (foreground (face-foreground 'default nil t)))
-      (let* ((link (face-foreground 'link nil t))
-             (muted (roost--readable-colour (roost--mix foreground background 0.59) foreground level))
+                (link (caddr roost--view-colours)))
+      (let* ((muted (roost--readable-colour (roost--mix foreground background 0.59) foreground level))
              (accent (roost--readable-colour (roost--mix link foreground 0.62) foreground level))
              (section (roost--readable-colour (roost--mix accent muted 0.68) foreground level))
              (line (list :color rule :position t)))
@@ -750,9 +779,13 @@ Try halfway to FOREGROUND next, then keep the theme's FOREGROUND."
           (roost--remap-view-face 'roost-label :foreground section))
         (pcase major-mode
           ('roost-task-info-mode (roost--remap-view-face 'roost-label :underline line))
-          ('roost-dashboard-mode (roost--remap-view-face 'header-line :underline line :box nil))
+          ('roost-dashboard-mode
+           (dolist (face '(header-line header-line-active header-line-inactive))
+             (when (facep face)
+               (roost--remap-view-face face :background background :foreground foreground
+                                       :underline line :box nil))))
           ('roost-sidebar-list-mode
-           (when-let* ((tint (roost--tint 'link 0.14)))
+           (when-let* ((tint (roost--mix link background 0.14)))
              (roost--remap-view-face 'roost-current :background tint :foreground foreground))))))))
 
 (defun roost--refresh-view-faces (&optional _theme)
@@ -764,6 +797,7 @@ Try halfway to FOREGROUND next, then keep the theme's FOREGROUND."
 
 (add-hook 'enable-theme-functions #'roost--refresh-view-faces)
 (add-hook 'disable-theme-functions #'roost--refresh-view-faces)
+(add-hook 'window-state-change-hook #'roost--view-frames-changed)
 
 (defun roost--ruled (line)
   "LINE, which ends in a newline, with a hairline under it to the window's edge.
@@ -17737,6 +17771,7 @@ Requests under way go too, as their replies would find no Roost to take them."
   (remove-hook 'roost-ghostel-tmux-window-buffer-functions #'roost--gather-task-terminals)
   (remove-hook 'enable-theme-functions #'roost--refresh-view-faces)
   (remove-hook 'disable-theme-functions #'roost--refresh-view-faces)
+  (remove-hook 'window-state-change-hook #'roost--view-frames-changed)
   (let ((roost-accent-faces nil)) (roost--refresh-view-faces))
   (remove-hook 'after-change-major-mode-hook #'roost--keep-terminal-in-its-workspace)
   (remove-hook 'persp-switch-hook #'roost--gather-task-terminals)
