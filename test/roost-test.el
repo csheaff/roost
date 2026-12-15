@@ -4890,7 +4890,9 @@ BODY gets the window and the last task's key."
         (disable-theme-functions disable-theme-functions))
     (roost--watch-layout)
     (should (memq #'roost--layout-changed (default-value 'window-configuration-change-hook)))
-    (cl-letf (((symbol-function 'advice-remove) #'ignore))
+    ;; Other tests in this Emacs still need the shared terminal backend.
+    (cl-letf (((symbol-function 'unload-feature) #'ignore)
+              ((symbol-function 'advice-remove) #'ignore))
       (roost-unload-function))
     (should-not (default-value 'window-configuration-change-hook))
     (should-not (memq #'roost--refresh-view-faces enable-theme-functions))
