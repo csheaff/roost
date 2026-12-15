@@ -3799,6 +3799,9 @@ Invariants:
 | Idle | layout changes | no timer | Pending | timer | `roost--layout-changed` |
 | Pending | layout changes | | Pending | | same |
 | Pending | fires | | Idle | sync, redraw moved panels | timer |
+| (in sync) | first pane shown | graphical scroll bars, no vertical dividers | | add six-pixel dividers to this frame | `roost--side-divider` |
+| (in sync) | divider width changed | Roost added it | | leave the new width alone | `roost--side-divider` |
+| (in sync) | last pane or scroll bars gone, or Roost unloaded | | | remove only dividers Roost added and the user left unchanged | `roost--side-divider` |
 | (in sync) | side window wider or narrower | same window, workspace, frame width | | width shared from now on; other frames synced again | `roost--keep-side-width` |
 | (in sync) | any | same window and workspace, shared width unchanged | | left as it is, as after the frame resized it | same |
 | (in sync) | any | otherwise | | resized to the shared width, as far as it fits | same |

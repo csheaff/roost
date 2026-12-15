@@ -33,6 +33,7 @@
 
 (require 'cl-lib)
 (require 'color)
+(require 'face-remap)
 (require 'json)
 (require 'subr-x)
 (require 'seq)
@@ -619,6 +620,11 @@ one task's to its agent, or takes it back; tasks you start after
 changing this follow it."
   :type 'boolean)
 
+(defun roost--set-decoration (symbol value)
+  "Set SYMBOL to VALUE and update the faces of open views."
+  (set-default symbol value)
+  (roost--refresh-view-faces))
+
 (defcustom roost-decorate t
   "Whether Roost's views are drawn with more than their text.
 A quiet tint behind a status that wants you, a band behind what is
@@ -627,7 +633,19 @@ in a column, and a little air between lines.  Each colour is made from
 your theme's own, afresh when the theme changes, and no text differs:
 nil draws the same words with none of it, as a terminal with few
 colours does anyway."
-  :type 'boolean)
+  :type 'boolean
+  :initialize #'custom-initialize-default
+  :set #'roost--set-decoration)
+
+(defcustom roost-accent-faces t
+  "Whether to accent headings and keys and soften secondary text.
+With `roost-decorate', this styles the dashboard, sidebar and task
+panels using your theme's colours.  Set to nil to use their ordinary
+faces while keeping the other decorations.  Changing this with
+`setopt' or Customize updates open views too."
+  :type 'boolean
+  :initialize #'custom-initialize-default
+  :set #'roost--set-decoration)
 
 (defcustom roost-notes-file (locate-user-emacs-file "roost/notes.json")
   "Local file keeping review notes not yet sent to an agent.
@@ -680,6 +698,72 @@ display can't show it; then the text stands as it is."
   "The colour of the lines Roost rules under headings: the text's, faintly."
   (when (roost--decorated-p)
     (roost--mix (face-foreground 'default nil t) (face-background 'default nil t) 0.22)))
+
+(defun roost--contrast-level (colour)
+  "Relative luminance of COLOUR plus the contrast ratio offset, or nil."
+  (when-let* (((stringp colour))
+              (rgb (ignore-errors (color-name-to-rgb colour))))
+    ;; Y in XYZ is relative luminance.
+    (+ 0.05 (cadr (apply #'color-srgb-to-xyz rgb)))))
+
+(defun roost--readable-colour (colour foreground background-level)
+  "Try COLOUR at 4.5:1 contrast against BACKGROUND-LEVEL.
+Try halfway to FOREGROUND next, then keep the theme's FOREGROUND."
+  (when colour
+    (or (seq-find (lambda (candidate)
+                    (when-let* ((level (roost--contrast-level candidate)))
+                      (>= (/ (max level background-level) (min level background-level)) 4.5)))
+                  (list colour (roost--mix colour foreground 0.5)))
+        foreground)))
+
+(defvar-local roost--view-remappings nil
+  "Handles for the face remappings owned by `roost-accent-faces'.")
+
+(defun roost--remap-view-face (face &rest attributes)
+  "Apply ATTRIBUTES to FACE in this view only."
+  (push (face-remap-add-relative face attributes) roost--view-remappings))
+
+(defun roost--view-faces ()
+  "Apply the theme's accents without rewriting or reflowing this view."
+  (mapc #'face-remap-remove-relative roost--view-remappings)
+  (setq roost--view-remappings nil)
+  (when (and roost-accent-faces roost-decorate)
+    (when (eq major-mode 'roost-task-info-mode)
+      (roost--remap-view-face 'roost-label :weight 'semi-bold))
+    (when-let* ((rule (roost--hairline))
+                (background (face-background 'default nil t))
+                (level (roost--contrast-level background))
+                (foreground (face-foreground 'default nil t)))
+      (let* ((link (face-foreground 'link nil t))
+             (muted (roost--readable-colour (roost--mix foreground background 0.59) foreground level))
+             (accent (roost--readable-colour (roost--mix link foreground 0.62) foreground level))
+             (section (roost--readable-colour (roost--mix accent muted 0.68) foreground level))
+             (line (list :color rule :position t)))
+        (when muted
+          (roost--remap-view-face 'roost-dim :foreground muted))
+        (when accent
+          (roost--remap-view-face 'roost-title :foreground accent :weight 'bold)
+          (dolist (face '(roost-key help-key-binding))
+            (roost--remap-view-face face :foreground accent :weight 'bold :box nil)))
+        (when section
+          (roost--remap-view-face 'roost-heading :foreground section)
+          (roost--remap-view-face 'roost-label :foreground section))
+        (pcase major-mode
+          ('roost-task-info-mode (roost--remap-view-face 'roost-label :underline line))
+          ('roost-dashboard-mode (roost--remap-view-face 'header-line :underline line :box nil))
+          ('roost-sidebar-list-mode
+           (when-let* ((tint (roost--tint 'link 0.14)))
+             (roost--remap-view-face 'roost-current :background tint))))))))
+
+(defun roost--refresh-view-faces (&optional _theme)
+  "Update open views after an option or theme change."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'roost-dashboard-mode 'roost-task-info-mode)
+        (roost--view-faces)))))
+
+(add-hook 'enable-theme-functions #'roost--refresh-view-faces)
+(add-hook 'disable-theme-functions #'roost--refresh-view-faces)
 
 (defun roost--ruled (line)
   "LINE, which ends in a newline, with a hairline under it to the window's edge.
@@ -7296,6 +7380,11 @@ over room left for it, where Emacs shows them, or in a window below."
     (message "%s" (substitute-command-keys
                    "\\<roost-note-box-mode-map>\\[roost-note-box-save] saves the note, \\[roost-note-box-cancel] cancels it"))))
 
+(defun roost--header-button (label help command)
+  "Return LABEL as a header button running COMMAND, with HELP on hover."
+  (propertize label 'mouse-face 'highlight 'pointer 'hand 'help-echo help
+              'local-map (define-keymap "<header-line> <mouse-1>" command)))
+
 (defun roost--header-buttons (buttons)
   "BUTTONS for a header line, each (LABEL COMMAND FACE HELP), as one string.
 A click on one runs its COMMAND; HELP goes through `substitute-command-keys'."
@@ -12262,8 +12351,14 @@ terminal or worktree, or ask which task."
     ["Refresh" roost-refresh]
     ["Setup check" roost-doctor]
     ["Sidebar" roost-sidebar-mode :style toggle :selected roost-sidebar-mode]
+    ["Collapse sidebar" roost-sidebar-collapse :active roost-sidebar-mode
+     :visible (not roost--sidebar-collapsed)]
+    ["Expand sidebar" roost-sidebar-collapse :visible roost--sidebar-collapsed]
     ["Task panel beside terminal" roost-task-panel-mode
-     :style toggle :selected roost-task-panel-mode])
+     :style toggle :selected roost-task-panel-mode]
+    ["Collapse task panel" roost-task-panel-collapse :active roost-task-panel-mode
+     :visible (not roost--panel-collapsed)]
+    ["Expand task panel" roost-task-panel-collapse :visible roost--panel-collapsed])
   "The menu bar's items for the commands of the menu's Roost group.
 Over the dashboard, the sidebar and a task's panel, as their keys are.")
 
@@ -12290,7 +12385,7 @@ Emacs 31's."
   (setq-local cursor-in-non-selected-windows nil
               header-line-format
               (list (propertize " " 'display '(space :align-to 0))
-                    (roost--side-button "«" "mouse-1: show the task panel"
+                    (roost--header-button "« " "mouse-1: show the task panel"
                                         #'roost-task-panel-collapse)))
   (roost--plain-header-line)
   (roost--evil-state 'roost-panel-strip-mode roost-evil-state))
@@ -12312,7 +12407,9 @@ Status is the last observation from the task's host.
   (add-hook 'post-command-hook #'roost--mark-selection nil t)
   (add-hook 'window-selection-change-functions #'roost--selection-changed nil t)
   (add-hook 'after-change-major-mode-hook #'roost--quiet-display 90 t)
+  (roost--plain-header-line)
   (add-hook 'window-size-change-functions #'roost--task-info-resized nil t)
+  (add-hook 'after-change-major-mode-hook #'roost--view-faces nil t)
   (roost--evil-state 'roost-task-info-mode roost-evil-state)
   (roost--quiet-display))
 
@@ -12667,6 +12764,11 @@ Windows showing the panel keep their scroll position, and the mark stays."
         (mark (roost--mark-place))
         (places (roost--window-places)))
     (erase-buffer)
+    (setq header-line-format
+          (when (roost--panel-docked-p)
+            (list (propertize " " 'display '(space :align-to 0))
+                  (roost--header-button "  »  " "mouse-1: collapse the task panel"
+                                      #'roost-task-panel-collapse))))
     (roost--lights-forget (cons 'panel (current-buffer)) (and task (list (roost--key task))))
     (if (not task)
         (insert "This task has been retired or is no longer available.\n")
@@ -14371,10 +14473,6 @@ scrolled it away."
              (roost--insert-details task width t))
     (roost--insert-fold "Details" 'details)))
 
-(defvar-keymap roost--panel-collapse-map
-  :doc "A click on the » before a docked panel's name."
-  "<mouse-1>" #'roost-task-panel-collapse)
-
 (defun roost--panel-docked-p ()
   "Whether a window showing this task panel is docked beside a terminal."
   (seq-some (lambda (window) (eq (window-parameter window 'window-side) 'right))
@@ -14382,15 +14480,10 @@ scrolled it away."
 
 (defun roost--insert-task-title (task width)
   "Insert TASK's name, its status and where it runs, in WIDTH columns.
-Docked, a » before the name collapses the panel: at the edge beside the
-terminal, as the sidebar's « is, and on no line of its own."
-  (let* ((name (concat (if (roost--panel-docked-p)
-                           (concat (propertize "»" 'face 'roost-dim 'mouse-face 'highlight
-                                               'help-echo "mouse-1: collapse the task panel"
-                                               'keymap roost--panel-collapse-map)
-                                   " ")
-                         "")
-                       (propertize (roost--field task 'name) 'face 'roost-title)))
+Docked, keep the first line in the header with the collapse button."
+  (let* ((name (propertize (roost--field task 'name) 'face 'roost-title))
+         (button (cadr header-line-format))
+         (room (- width (string-width (or button ""))))
          (word (roost--row-word task))
          (state (concat (roost--status-light task (cons 'panel (current-buffer)) t)
                         (propertize (concat " " word)
@@ -14405,16 +14498,23 @@ terminal, as the sidebar's « is, and on no line of its own."
     ;; at the window's right edge, where the display can put it.  One
     ;; that waits on you is on a tint of its colour, from a space before.
     (let ((tint (and (roost--waiting-p task) (roost--status-face (roost--attention-status task))))
-          (apart (> (+ (roost--text-width name) 3 (roost--text-width state)) width)))
-      (insert name
-              (cond (apart "\n")
-                    ((roost--decorated-p)
-                     (concat (propertize "  " 'display
-                                         `(space :align-to (- right ,(+ 2 (roost--text-width state)))))
-                             (if tint (roost--tinted " " tint) " ")))
-                    (t "   "))
-              (if tint (roost--tinted state tint) state)
-              "\n")))
+          (apart (> (+ (roost--text-width name) 3 (roost--text-width state)) room)))
+      (let ((status (concat
+                     (cond (apart "")
+                           ((roost--decorated-p)
+                            (concat (propertize "  " 'display
+                                                `(space :align-to (- right ,(+ 2 (roost--text-width state)))))
+                                    (if tint (roost--tinted " " tint) " ")))
+                           (t "   "))
+                     (if tint (roost--tinted state tint) state))))
+        (if button
+            (let ((title (roost--truncate-width name (max 1 room))))
+              (setq header-line-format
+                    (append header-line-format
+                            (list (propertize (string-replace "%" "%%" title) 'help-echo name))
+                            (unless apart (list status))))
+              (when apart (insert status "\n")))
+          (insert name (if apart "\n" "") status "\n")))))
   (let ((where (concat (propertize (format "%s · %s · %s" (roost--host-label (roost--field task 'host))
                                            (roost--project-name task)
                                            (or (roost--field task 'agent) "claude"))
@@ -15031,7 +15131,7 @@ finish with it.  The others act on the task it sits under."
   "<mouse-3>" #'roost-offer-mouse-menu)
 
 (defconst roost--clicked-commands
-  '(roost-dashboard-mouse-open roost-dashboard-mouse-menu roost-compose-open-task
+  '(roost-dashboard-mouse-open roost-dashboard-mouse-menu roost-dashboard-mouse-dispatch roost-compose-open-task
     roost-sidebar-new-task roost-sidebar-project-menu roost-sidebar-collapse
     roost-task-panel-collapse
     roost-compose-submit roost-compose-cancel
@@ -15046,6 +15146,24 @@ finish with it.  The others act on the task it sits under."
 (dolist (command roost--clicked-commands)
   (define-key transient-predicate-map (vector command) #'transient--do-exit))
 
+(defun roost-dashboard-mouse-dispatch (event)
+  "Open the menu for the dashboard whose header was clicked in EVENT."
+  (interactive "e")
+  (select-window (posn-window (event-start event)))
+  (call-interactively #'roost-dispatch))
+
+(defun roost--dashboard-header ()
+  "Set the dashboard header, including the command menu's mouse binding."
+  ;; Keep the menu in reach even when the rest of the hints are clipped.
+  (setq header-line-format
+        (concat
+         (substitute-command-keys " \\<roost-dashboard-mode-map>\\[roost-open-task] open · ")
+         (roost--header-button
+          (substitute-command-keys "\\<roost-dashboard-mode-map>\\[roost-dispatch] all commands")
+          "mouse-1: show all commands" #'roost-dashboard-mouse-dispatch)
+         (substitute-command-keys
+          " · \\<roost-dashboard-mode-map>\\[roost-new-task] new · \\[roost-next-waiting] next waiting · \\[roost-shell] shell · \\[roost-review] review · \\[roost-merge-retire] merge · \\[roost-task-info] details"))))
+
 (define-derived-mode roost-dashboard-mode special-mode "Roost"
   "Coding agent tasks across hosts, grouped by project.
 Refreshes are asynchronous; rendering uses only cached state.
@@ -15053,11 +15171,11 @@ Refreshes are asynchronous; rendering uses only cached state.
   (when roost-decorate (setq-local line-spacing roost--line-spacing))
   (setq-local truncate-lines t
               revert-buffer-function (lambda (&rest _) (roost-refresh)))
-  (setq header-line-format
-        (substitute-command-keys
-         " \\<roost-dashboard-mode-map>\\[roost-open-task] open · \\[roost-new-task] new · \\[roost-next-waiting] next waiting · \\[roost-shell] shell · \\[roost-review] review · \\[roost-merge-retire] merge · \\[roost-task-info] details · \\[roost-dispatch] all commands"))
+  (roost--dashboard-header)
   (add-hook 'after-change-major-mode-hook #'roost--quiet-display 90 t)
   (add-hook 'window-size-change-functions #'roost--dashboard-resized nil t)
+  ;; The sidebar derives from this mode.  Wait for its own header line.
+  (add-hook 'after-change-major-mode-hook #'roost--view-faces nil t)
   (roost--evil-state 'roost-dashboard-mode roost-evil-state)
   (roost--quiet-display))
 
@@ -16590,16 +16708,20 @@ Hosts send a message's first 1,500 characters."
 
 ;;;; Sidebar
 
+(defconst roost--sidebar-return-binding
+  '(menu-item "" roost-open-task
+              :filter (lambda (command)
+                        (if roost--sidebar-collapsed #'roost-sidebar-collapse command))))
+
 (defvar-keymap roost-sidebar-list-mode-map
   :doc "Keys in the task sidebar."
   :parent roost-dashboard-mode-map
   "S" #'roost-dashboard
   "q" #'roost-sidebar-mode
+  "RET" roost--sidebar-return-binding
   ;; Collapsed, it has no rows: a click anywhere on it, or RET, expands it.
   "<mouse-1>" '(menu-item "" roost-sidebar-collapse
-                          :filter (lambda (command) (and roost--sidebar-collapsed command)))
-  "RET" '(menu-item "" roost-sidebar-collapse
-                    :filter (lambda (command) (and roost--sidebar-collapsed command))))
+                          :filter (lambda (command) (and roost--sidebar-collapsed command))))
 
 (define-derived-mode roost-sidebar-list-mode roost-dashboard-mode "Roost Sidebar"
   "A compact list of tasks, kept at the left of each frame.
@@ -16836,16 +16958,10 @@ for any other directory, which asks for a host and a folder first."
             ;; Without `mouse-face', so each row lights up alone.
             (apply #'propertize "\n" row))))
 
-(defun roost--side-button (label help command)
-  "LABEL as a button in a side window's header line that runs COMMAND.
-It collapses or expands the window; HELP says which, on hover."
-  (propertize label 'mouse-face 'highlight 'help-echo help
-              'local-map (define-keymap "<header-line> <mouse-1>" command)))
-
 (defun roost--sidebar-button (label help)
   "LABEL as a button in the sidebar's header line that collapses or expands it.
 HELP says which, on hover."
-  (roost--side-button label help #'roost-sidebar-collapse))
+  (roost--header-button label help #'roost-sidebar-collapse))
 
 (defun roost--render-sidebar ()
   "Render the task sidebar from cached state, keeping point on its row.
@@ -16862,7 +16978,7 @@ Collapsed, it is a strip with a button to expand it; see
               (let ((rule (when-let* ((colour (roost--hairline)))
                             (list :underline (list :color colour :position t)))))
                 (list (propertize " " 'display '(space :align-to 0) 'face rule)
-                      (propertize (roost--sidebar-button "»" "mouse-1: show the sidebar") 'face rule)
+                      (propertize (roost--sidebar-button "» " "mouse-1: show the sidebar") 'face rule)
                       ;; Ruled to the window's edge, as when whole.
                       (propertize " " 'display '(space :align-to right) 'face rule)))))
     (roost--render-sidebar-tasks)))
@@ -16905,10 +17021,10 @@ Collapsed, it is a strip with a button to expand it; see
                           (if roost-watch-mode " " (propertize "  paused" 'face 'roost-dim)))))))
     ;; At its right end, a button that collapses it to a strip.
     (setq header-line-format
-          (list (car header-line-format)
-                (propertize " " 'display '(space :align-to (- right 2)))
-                (roost--sidebar-button "«" "mouse-1: collapse the sidebar")
-                (propertize " " 'display '(space :align-to right))))
+          (let ((button (roost--sidebar-button "  «  " "mouse-1: collapse the sidebar")))
+            (list (roost--truncate-width (car header-line-format) (- width (string-width button) 1))
+                  (propertize " " 'display `(space :align-to (- right ,(string-width button))))
+                  button)))
     ;; Ruled off from the tasks under it, to the window's edge.
     (when-let* ((colour (roost--hairline)))
       (let ((rule (list :underline (list :color colour :position t))))
@@ -17199,14 +17315,52 @@ workspaces only, where the frame records its task."
                      (derived-mode-p 'roost-task-info-mode 'roost-panel-strip-mode))))
             (window-list)))
 
+(defconst roost--divider-width 6
+  "Pixels for a draggable edge beside a native scroll bar.")
+
+(defun roost--side-divider-p ()
+  "Whether a graphical frame has scroll bars beside its vertical edges."
+  (and (display-graphic-p) (frame-parameter nil 'vertical-scroll-bars)))
+
+(defun roost--side-divider (shown)
+  "Give the selected frame a divider while a Roost side window is SHOWN.
+Emacs sizes dividers per frame.  Leave existing dividers alone, and
+yield until the panes close if the user changes ours."
+  (let ((owned (frame-parameter nil 'roost-divider))
+        (width (frame-right-divider-width)))
+    (cond
+     ((not (and shown (roost--side-divider-p)))
+      (when owned
+        (when (and (eq owned 'added) (= width roost--divider-width))
+          (set-frame-parameter nil 'right-divider-width 0))
+        (set-frame-parameter nil 'roost-divider nil)))
+     ((and (eq owned 'added) (/= width roost--divider-width))
+      (set-frame-parameter nil 'roost-divider 'changed))
+     ((and (not owned) (zerop width))
+      (set-frame-parameter nil 'right-divider-width roost--divider-width)
+      (set-frame-parameter nil 'roost-divider 'added)))))
+
 (defun roost--task-panel-fits-p (panel)
   "Return non-nil if a task panel would leave 80 columns in the main area.
 That is, in its widest window.  PANEL is the panel already docked, if
 any; its columns count as free."
-  (>= (- (+ (apply #'max 0 (mapcar #'window-body-width (roost--main-windows)))
-            (if panel (window-total-width panel) 0))
-         (roost--side-width 'right))
-      80))
+  ;; Before docking, the rightmost window has no divider.  Allow for
+  ;; its cost now, or a just-fitting panel can repeatedly dock and vanish.
+  (let ((reserve (if (and (not panel) (roost--side-divider-p))
+                     (ceiling (if (or (frame-parameter nil 'roost-divider)
+                                      (> (frame-right-divider-width) 0))
+                                  (frame-right-divider-width)
+                                roost--divider-width)
+                              (frame-char-width))
+                   0)))
+    (>= (- (+ (apply #'max 0
+                     (mapcar (lambda (window)
+                               (- (window-body-width window)
+                                  (if (window-at-side-p window 'right) reserve 0)))
+                             (roost--main-windows)))
+              (if panel (window-total-width panel) 0))
+           (roost--side-width 'right))
+        80)))
 
 (defun roost--close-extra-panels (task buffer docked)
   "Close the selected frame's main windows on TASK's panel BUFFER, now DOCKED.
@@ -17298,9 +17452,12 @@ scrolled stays where you left it."
                (with-current-buffer buffer (roost--render-task-info)))
              (unless (assq 'diff task)
                (roost--refresh-host (roost--field task 'host) nil)))))
-    (roost--keep-side-width 'left (when-let* ((window (get-buffer-window roost--sidebar-buffer)))
-                                    (and (window-parameter window 'window-side) window)))
-    (roost--keep-side-width 'right (roost--task-panel-window))))
+    (let ((left (when-let* ((window (get-buffer-window roost--sidebar-buffer)))
+                  (and (window-parameter window 'window-side) window)))
+          (right (roost--task-panel-window)))
+      (roost--side-divider (or left right))
+      (roost--keep-side-width 'left left)
+      (roost--keep-side-width 'right right))))
 
 (defun roost--panel-strip-buffer ()
   "The buffer the task panel's window shows while collapsed, made if need be."
@@ -17578,13 +17735,17 @@ Requests under way go too, as their replies would find no Roost to take them."
     (process-put process 'roost-dropped t)
     (delete-process process))
   (remove-hook 'roost-ghostel-tmux-window-buffer-functions #'roost--gather-task-terminals)
+  (remove-hook 'enable-theme-functions #'roost--refresh-view-faces)
+  (remove-hook 'disable-theme-functions #'roost--refresh-view-faces)
+  (let ((roost-accent-faces nil)) (roost--refresh-view-faces))
   (remove-hook 'after-change-major-mode-hook #'roost--keep-terminal-in-its-workspace)
   (remove-hook 'persp-switch-hook #'roost--gather-task-terminals)
   (when roost-sidebar-mode (roost-sidebar-mode -1))
   (dolist (frame (frame-list))
     (with-selected-frame frame
       (when-let* ((panel (roost--task-panel-window)))
-        (delete-window panel))))
+        (delete-window panel))
+      (roost--side-divider nil)))
   (when (get-buffer roost--panel-strip-buffer)
     (kill-buffer roost--panel-strip-buffer))
   (remove-hook 'window-configuration-change-hook #'roost--layout-changed)
@@ -18306,6 +18467,29 @@ See `roost-watch-unfocused-interval'."
 
 ;;;###autoload
 (define-obsolete-function-alias 'roost-status #'roost-dashboard "1.0")
+
+(defun roost--reload-views ()
+  "Update existing Roost views without running major modes or touching drafts."
+  ;; defvar-keymap keeps the old map.  Replace only the strip binding
+  ;; that shadows the dashboard's RET with nil when expanded.
+  (when (and (let ((roost--sidebar-collapsed nil))
+               (not (keymap-lookup roost-sidebar-list-mode-map "RET")))
+             (let ((roost--sidebar-collapsed t))
+               (eq (keymap-lookup roost-sidebar-list-mode-map "RET") 'roost-sidebar-collapse)))
+    (keymap-set roost-sidebar-list-mode-map "RET" roost--sidebar-return-binding))
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (memq major-mode '(roost-dashboard-mode roost-sidebar-list-mode roost-task-info-mode))
+        (unless (memq #'roost--view-faces after-change-major-mode-hook)
+          (when (eq major-mode 'roost-task-info-mode) (roost--plain-header-line))
+          (add-hook 'after-change-major-mode-hook #'roost--view-faces nil t))
+        (roost--view-faces)
+        (pcase major-mode
+          ('roost-dashboard-mode (roost--dashboard-header))
+          ('roost-sidebar-list-mode (roost--render-visible #'roost--render-sidebar))
+          ('roost-task-info-mode (roost--render-visible #'roost--render-task-info)))))))
+
+(when (featurep 'roost) (roost--reload-views))
 
 (provide 'roost)
 ;;; roost.el ends here

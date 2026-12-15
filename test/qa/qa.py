@@ -1377,8 +1377,9 @@ def panel_text(qa, screen):
     docked = next((w for w in screen["windows"]
                    if w["mode"] == "roost-task-info-mode" and w.get("side") == "right"), None)
     text = (docked or qa.window(screen, "roost-task-info-mode") or {}).get("text", "")
-    # Docked, the button that collapses it comes before the task's name.
-    return text[2:] if text.startswith("» ") else text
+    if docked:
+        return docked["header"].strip().removeprefix("»").lstrip() + "\n" + text
+    return text
 
 
 def terminals(screen, terminal=None):
@@ -1913,6 +1914,9 @@ def dashboard(qa, repo):
     qa.wait("the dashboard", lambda s: (qa.window(s, "roost-dashboard-mode") or {}).get("selected"))
     qa.step("The dashboard", expect=[
         ("it lists the task", lambda s: name in qa.window(s, "roost-dashboard-mode")["text"])])
+    qa.click_header("all commands", "roost-dashboard-mode")
+    qa.wait("the dashboard command menu", lambda s: qa.emacs.eval("(and transient--prefix t)") == "t")
+    qa.keys("C-g")
     qa.keys("g")
     qa.step("Refreshed")
     # From the top, to the first task's row, and back and forth between rows.
@@ -2025,7 +2029,7 @@ def collapse_panel(qa, repo):
     wide = panel(before)["total"]
     columns = terminals(before)[0]["columns"]
     try:
-        qa.click_text("»", "roost-task-info-mode")
+        qa.click_header("»", "roost-task-info-mode")
         qa.step("» collapses the task panel", expect=[
             ("it is a strip", lambda s: s["panel-collapsed"] and panel(s) and panel(s)["total"] < 8),
             ("with a « to expand it", lambda s: panel(s)["header"].strip() == "«"),
