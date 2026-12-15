@@ -35,6 +35,27 @@ happened in a section below:
 8. Narrow and widen the frame, and open a second one: the sidebar and panel
    follow.
 
+## Pane dividers and reloading Roost — 2026-12-14
+
+- In a separate graphical Emacs 32.0.50 on macOS, loaded `121a58f`,
+  opened the three views and a synthetic unsent draft, then loaded the
+  checkout twice. Sidebar `RET` changed from `newline` to `roost-open-task`.
+  The draft kept its text, point and modified flag.
+- With native right scroll bars on, automated macOS mouse drags widened
+  the sidebar from 30 to 34 columns and the panel from 44 to 48. Both
+  kept their widths through task switches, collapse and reopening by
+  click and by `RET`. Dragged both back. Turning both panes off restored
+  the frame's divider width to zero.
+- With the sidebar off, programmatic frame resizes left the 44-column
+  panel docked at 125 columns and hidden at 124, shrinking and growing.
+  At 125 the main window kept 80 columns. Five layout checks at each
+  size agreed.
+- Clicked task rows, used `j` and `RET`, opened Details by click and
+  folded it by `RET`, scrolled the reply with the scroll bar and clicked
+  the panel's arrow. The dashboard header and `?` both opened the menu.
+  The input went through the GUI. Tasks were synthetic and opening one
+  showed its panel. No agent or host was involved.
+
 ## Ghostel 0.68.0 — 2026-12-06
 
 Ghostel 0.68.0 with its release module, ghostel-tmux ce64afa, tmux 3.6a,

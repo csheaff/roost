@@ -4885,12 +4885,20 @@ BODY gets the window and the last task's key."
       (should-not roost--layout-timer))))
 
 (ert-deftest roost-unloading-stops-following-the-layout ()
-  (let ((window-configuration-change-hook nil))
+  (let ((window-configuration-change-hook nil)
+        (window-state-change-hook window-state-change-hook)
+        (enable-theme-functions enable-theme-functions)
+        (disable-theme-functions disable-theme-functions))
     (roost--watch-layout)
     (should (memq #'roost--layout-changed (default-value 'window-configuration-change-hook)))
-    (cl-letf (((symbol-function 'advice-remove) #'ignore))
+    ;; Other tests in this Emacs still need the shared terminal backend.
+    (cl-letf (((symbol-function 'unload-feature) #'ignore)
+              ((symbol-function 'advice-remove) #'ignore))
       (roost-unload-function))
-    (should-not (default-value 'window-configuration-change-hook))))
+    (should-not (default-value 'window-configuration-change-hook))
+    (should-not (memq #'roost--view-frames-changed window-state-change-hook))
+    (should-not (memq #'roost--refresh-view-faces enable-theme-functions))
+    (should-not (memq #'roost--refresh-view-faces disable-theme-functions))))
 
 (ert-deftest roost-dashboard-leaves-the-sidebar-to-the-user ()
   (roost-test--isolated
@@ -4917,6 +4925,148 @@ BODY gets the window and the last task's key."
                   (lambda (_frame parameter) (eq parameter 'unsplittable))))
          (should-not (roost--side-frame-p)))))))
 
+(defun roost-test--header-action (label command)
+  "Check every character of LABEL in this header, including padding."
+  (let* ((header (if (stringp header-line-format) header-line-format
+                   (apply #'concat header-line-format)))
+         (start (string-search label header)))
+    (should start)
+    (dotimes (i (length label))
+      (let* ((pos (+ start i))
+             (map (get-text-property pos 'local-map header)))
+        (should (eq (get-text-property pos 'pointer header) 'hand))
+        (should (get-text-property pos 'mouse-face header))
+        (should (get-text-property pos 'help-echo header))
+        (should (eq (keymap-lookup map "<header-line> <mouse-1>") command))))
+    command))
+
+(ert-deftest roost-reload-updates-open-views-without-restarting-them ()
+  (roost-test--isolated
+   (let ((roost-sidebar-list-mode-map (copy-keymap roost-sidebar-list-mode-map))
+         (roost--sidebar-collapsed nil)
+         (task (roost--cache-task "dev" (roost-test--task))))
+     ;; Reproduce the map retained by defvar-keymap across a load.
+     (keymap-set roost-sidebar-list-mode-map "RET"
+                 '(menu-item "" roost-sidebar-collapse
+                             :filter (lambda (cmd) (and roost--sidebar-collapsed cmd))))
+     (with-temp-buffer
+       (roost-sidebar-list-mode)
+       (use-local-map roost-sidebar-list-mode-map)
+       (roost--render-sidebar)
+       (goto-char (roost--task-row (roost--key task)))
+       (should-not (eq (key-binding (kbd "RET")) 'roost-open-task))
+       (let ((sidebar (current-buffer)))
+         (with-temp-buffer
+           (roost-dashboard-mode)
+           (setq header-line-format " RET open · ? all commands")
+           (let ((dashboard (current-buffer)))
+             (with-temp-buffer
+               (roost-task-info-mode)
+               (let ((views (list sidebar dashboard (current-buffer))))
+                 (dolist (view views)
+                   (with-current-buffer view
+                     (remove-hook 'after-change-major-mode-hook #'roost--view-faces t)))
+                 (with-temp-buffer
+                   (setq major-mode 'roost-compose-mode)
+                   (insert "Unsent") (goto-char 3)
+                   (let ((tick (buffer-modified-tick))
+                         (roost-dashboard-mode-hook (list (lambda () (error "Restarted dashboard"))))
+                         (roost-task-info-mode-hook (list (lambda () (error "Restarted panel")))))
+                     (dotimes (_ 2) (roost--reload-views))
+                     (should (= tick (buffer-modified-tick)))
+                     (should (= (point) 3))
+                     (should-not (memq #'roost--view-faces after-change-major-mode-hook))))
+                 (dolist (view views)
+                   (with-current-buffer view
+                     (should (= 1 (cl-count #'roost--view-faces after-change-major-mode-hook)))))))
+             (roost-test--header-action "? all commands" #'roost-dashboard-mouse-dispatch)
+             (should (eq (key-binding (kbd "?")) 'roost-dispatch)))))
+       (should (eq (key-binding (kbd "RET")) 'roost-open-task))
+       (let ((roost--sidebar-collapsed t))
+         (should (eq (key-binding (kbd "RET")) 'roost-sidebar-collapse)))
+       (keymap-set roost-sidebar-list-mode-map "RET" #'ignore)
+       (roost--reload-views)
+       (should (eq (key-binding (kbd "RET")) 'ignore))))))
+
+(ert-deftest roost-side-divider-belongs-to-the-frame-only-while-needed ()
+  (roost-test--isolated
+   (let ((width 0) owned bars)
+     (cl-letf (((symbol-function 'roost--side-divider-p) (lambda () bars))
+               ((symbol-function 'frame-right-divider-width) (lambda () width))
+               ((symbol-function 'frame-parameter)
+                (lambda (_ key) (should (eq key 'roost-divider)) owned))
+               ((symbol-function 'set-frame-parameter)
+                (lambda (frame key value)
+                  (should-not frame)
+                  (pcase key
+                    ('right-divider-width (setq width value))
+                    ('roost-divider (setq owned value))
+                    (_ (ert-fail key))))))
+       (roost--side-divider t)
+       (should (zerop width))
+       (setq bars t)
+       (dotimes (_ 2) (roost--side-divider t))
+       (should (= width 6))
+       (roost--side-divider nil)
+       (should (zerop width))
+       (should-not owned)
+       (setq width 3)
+       (roost--side-divider t)
+       (roost--side-divider nil)
+       (should (= width 3))
+       (dolist (chosen '(0 9))
+         (setq width 0)
+         (roost--side-divider t)
+         (setq width chosen)
+         (dotimes (_ 2) (roost--side-divider t))
+         (roost--side-divider nil)
+         (should (= width chosen))
+         (should-not owned))))))
+
+(ert-deftest roost-panel-leaves-room-for-the-divider-before-docking ()
+  (roost-test--isolated
+   (let ((roost-task-panel-width 44) (columns 124))
+     (cl-letf (((symbol-function 'roost--side-divider-p) #'always)
+               ((symbol-function 'frame-right-divider-width) (lambda () 0))
+               ((symbol-function 'frame-char-width) (lambda (&rest _) 8))
+               ((symbol-function 'window-body-width) (lambda (&rest _) columns))
+               ((symbol-function 'window-at-side-p) #'always))
+       (should-not (roost--task-panel-fits-p nil))
+       (setq columns 125)
+       (should (roost--task-panel-fits-p nil))))))
+
+(ert-deftest roost-dashboard-header-opens-its-own-menu ()
+  (roost-test--isolated
+   (save-window-excursion
+     (delete-other-windows)
+     (with-temp-buffer
+       (roost-dashboard-mode)
+       (should (eq (key-binding (kbd "?")) #'roost-dispatch))
+       (should (eq (key-binding (kbd "h")) #'roost-dispatch))
+       (let ((command (roost-test--header-action "? all commands" #'roost-dashboard-mouse-dispatch))
+             (dashboard (split-window-below)) opened)
+         (set-window-buffer dashboard (current-buffer))
+         (should-not (get-text-property (string-search "new" header-line-format) 'local-map header-line-format))
+         (cl-letf (((symbol-function 'roost-dispatch)
+                    (lambda () (interactive) (setq opened (selected-window)))))
+           (funcall command (list 'mouse-1 (list dashboard 'header-line '(2 . 2) 0))))
+         (should (eq opened dashboard)))))))
+
+(ert-deftest roost-pane-menu-actions-name-their-direction ()
+  (roost-test--isolated
+   (dolist (map (list roost-dashboard-mode-map roost-sidebar-list-mode-map roost-task-info-mode-map))
+     (let ((menu (keymap-lookup map "<menu-bar> <Roost>")))
+       (dolist (collapsed '(nil t))
+         (let ((roost--sidebar-collapsed collapsed) (roost--panel-collapsed (not collapsed)))
+           (pcase-dolist (`(,label ,command ,visible)
+                          `(("Collapse sidebar" roost-sidebar-collapse ,(not collapsed))
+                            ("Expand sidebar" roost-sidebar-collapse ,collapsed)
+                            ("Collapse task panel" roost-task-panel-collapse ,collapsed)
+                            ("Expand task panel" roost-task-panel-collapse ,(not collapsed))))
+             (let ((item (cdr (assq (intern label) menu))))
+               (should (eq (nth 2 item) command))
+               (should (eq (eval (plist-get (nthcdr 3 item) :visible) t) visible))))))))))
+
 ;; The « in its header collapses the sidebar to a strip, and a click on the
 ;; strip expands it to the width it had, dragged or not.
 (ert-deftest roost-sidebar-collapses-and-comes-back-as-wide ()
@@ -4925,7 +5075,8 @@ BODY gets the window and the last task's key."
      (delete-other-windows)
      (set-frame-parameter nil 'roost-side-widths nil)
      (let ((roost-sidebar-mode t) (roost-task-panel-mode nil) (roost-sidebar-width 30)
-           (roost--sidebar-collapsed nil))
+           (roost--sidebar-collapsed nil)
+           (task (roost--cache-task "dev" (roost-test--task))))
        (cl-letf (((symbol-function 'frame-width) (lambda (&rest _) 200))
                  ((symbol-function 'roost--sidebar-wanted-p) (lambda () t))
                  ((symbol-function 'roost--side-workspace) (lambda () "one")))
@@ -4937,14 +5088,15 @@ BODY gets the window and the last task's key."
                                 (with-current-buffer roost--sidebar-buffer
                                   (mapconcat #'substring-no-properties header-line-format))))
                       (click (lambda (label)
-                               ;; The command of the header's button so labelled.
                                (with-current-buffer roost--sidebar-buffer
-                                 (let ((part (seq-find (lambda (part) (equal (substring-no-properties part) label))
-                                                       header-line-format)))
-                                   (should part)
-                                   (call-interactively
-                                    (keymap-lookup (get-text-property 0 'local-map part)
-                                                   "<header-line> <mouse-1>")))))))
+                                 (call-interactively
+                                  (roost-test--header-action label #'roost-sidebar-collapse)))))
+                      (row (lambda ()
+                             (with-current-buffer roost--sidebar-buffer
+                               (goto-char (roost--task-row (roost--key task)))
+                               (should (eq (key-binding (kbd "RET")) #'roost-open-task))
+                               (should (eq (key-binding [mouse-1]) #'roost-dashboard-mouse-open))))))
+                 (funcall row)
                  (roost-test--resize-side sidebar 34)
                  (roost--sync-side-windows)
                  (should (= (roost--side-width 'left) 34))
@@ -4952,7 +5104,7 @@ BODY gets the window and the last task's key."
                  ;; Dragged again, and collapsed before anything saw it.
                  (roost-test--resize-side sidebar 36)
                  ;; Collapsed: a strip of two columns, with no tasks or title.
-                 (funcall click "«")
+                 (funcall click "  «  ")
                  (should roost--sidebar-collapsed)
                  (should (= (window-body-width sidebar) 2))
                  (should-not (string-search "Roost" (funcall header)))
@@ -4968,15 +5120,16 @@ BODY gets the window and the last task's key."
                  ;; A click anywhere on the strip, or RET there, expands it.
                  (with-current-buffer roost--sidebar-buffer
                    (should (eq (keymap-lookup (current-local-map) "<mouse-1>") 'roost-sidebar-collapse))
-                   (should (eq (keymap-lookup (current-local-map) "RET") 'roost-sidebar-collapse)))
-                 (funcall click "»")
+                   (should (eq (key-binding (kbd "RET")) 'roost-sidebar-collapse)))
+                 (funcall click "» ")
                  (should-not roost--sidebar-collapsed)
                  (should (= (window-total-width sidebar) 36))
                  (should (string-search "Roost" (funcall header)))
                  ;; Whole, a click and RET are the rows' again.
                  (with-current-buffer roost--sidebar-buffer
                    (should-not (eq (keymap-lookup (current-local-map) "<mouse-1>") 'roost-sidebar-collapse))
-                   (should-not (eq (keymap-lookup (current-local-map) "RET") 'roost-sidebar-collapse)))
+                   (should (eq (key-binding (kbd "RET")) #'roost-open-task)))
+                 (funcall row)
                  ;; Turned off and on, it is whole.
                  (roost-sidebar-collapse)
                  (should roost--sidebar-collapsed)
@@ -5087,24 +5240,16 @@ BODY gets the window and the last task's key."
                  ((symbol-function 'roost--side-workspace) (lambda () "one")))
          (unwind-protect
              (cl-flet ((button (window)
-                         ;; The command of the button in WINDOW's header line.
                          (with-current-buffer (window-buffer window)
-                           (if-let* ((header header-line-format)
-                                     (part (seq-find (lambda (part) (get-text-property 0 'local-map part))
-                                                     header)))
-                               (list (substring-no-properties part)
-                                     (keymap-lookup (get-text-property 0 'local-map part)
-                                                    "<header-line> <mouse-1>"))
-                             ;; Whole, it is the first thing in the panel,
-                             ;; before the task's name, on no line of its own.
-                             (list (buffer-substring-no-properties 1 2)
-                                   (keymap-lookup (get-text-property 1 'keymap) "<mouse-1>")
-                                   (buffer-substring-no-properties
-                                    3 (+ 3 (length (roost--field task 'name)))))))))
+                           (roost-test--header-action
+                            (if roost--panel-collapsed "« " "  »  ") #'roost-task-panel-collapse)
+                           (unless roost--panel-collapsed
+                             (should (string-search (roost--field task 'name)
+                                                    (apply #'concat header-line-format)))))))
                (roost--sync-side-windows)
                (let ((panel (roost--task-panel-window)))
                  (should (eq (window-buffer panel) (roost--task-info-buffer task)))
-                 (should (equal (button panel) (list "»" 'roost-task-panel-collapse (roost--field task 'name))))
+                 (button panel)
                  (roost-test--resize-side panel 48)
                  (roost--sync-side-windows)
                  (should (= (roost--side-width 'right) 48))
@@ -5119,10 +5264,10 @@ BODY gets the window and the last task's key."
                  (should-not (eq (selected-window) panel))
                  (should (= (window-body-width panel) 2))
                  (should (equal (with-current-buffer (window-buffer panel) (buffer-string)) ""))
-                 (should (equal (button panel) '("«" roost-task-panel-collapse)))
+                 (button panel)
                  (with-current-buffer (window-buffer panel)
                    (should (eq (keymap-lookup (current-local-map) "<mouse-1>") 'roost-task-panel-collapse))
-                   (should (eq (keymap-lookup (current-local-map) "RET") 'roost-task-panel-collapse)))
+                   (should (eq (key-binding (kbd "RET")) 'roost-task-panel-collapse)))
                  ;; The task's own panel is as it was, for a window elsewhere.
                  (should (string-search (roost--field task 'name)
                                         (with-current-buffer (roost--task-info-buffer task) (buffer-string))))
@@ -5153,7 +5298,7 @@ BODY gets the window and the last task's key."
                  (should (eq (window-buffer panel) (roost--task-info-buffer task)))
                  (should (= (window-total-width panel) 50))
                  (should (= (roost--side-width 'right) 50))
-                 (should (equal (button panel) (list "»" 'roost-task-panel-collapse (roost--field task 'name))))
+                 (button panel)
                  ;; Turned off and on, it is whole.
                  (roost-task-panel-collapse)
                  (should roost--panel-collapsed)
@@ -8759,6 +8904,116 @@ stopped."
 (defvar roost-test--refreshed 0)
 (defvar roost-test--selected t)
 (defvar roost-test--graphic t)
+
+(defmacro roost-test--with-view-colours (&rest body)
+  "Run BODY with a colour display and a light theme, even in batch."
+  (declare (indent 0))
+  `(let ((roost--mixed (make-hash-table :test 'equal))
+         (roost-decorate t)
+         (roost-accent-faces t))
+     (cl-letf (((symbol-function 'display-color-p) #'always)
+               ((symbol-function 'display-color-cells) (lambda (&rest _) 16777216))
+               ((symbol-function 'face-foreground)
+                (lambda (face &rest _) (if (eq face 'link) "#0044cc" "#111111")))
+               ((symbol-function 'face-background) (lambda (&rest _) "#ffffff"))
+               ;; A text frame would round the blends to its few colours.
+               ((symbol-function 'color-name-to-rgb)
+                (lambda (name &rest _)
+                  (when (string-prefix-p "#" name)
+                    (mapcar (lambda (i) (/ (string-to-number (substring name i (+ i 2)) 16) 255.0))
+                            '(1 3 5))))))
+       ,@body)))
+
+(ert-deftest roost-view-faces-keep-the-views-and-their-actions-intact ()
+  (roost-test--isolated
+   (should (default-value 'roost-accent-faces))
+   (roost-test--with-view-colours
+     (let ((task (roost--cache-task "dev" (roost-test--task "1111111111111111" "permission"))))
+       (dolist (mode '(roost-dashboard-mode roost-sidebar-list-mode roost-task-info-mode))
+         (with-temp-buffer
+           (funcall mode)
+           (setq roost--buffer-task-key (roost--key task))
+           (funcall (pcase mode
+                      ('roost-dashboard-mode #'roost--render-dashboard)
+                      ('roost-sidebar-list-mode #'roost--render-sidebar)
+                      (_ #'roost--render-task-info)))
+           (should (assq 'roost-title face-remapping-alist))
+           (should (assq 'roost-dim face-remapping-alist))
+           (should-not (assq 'roost-status-permission face-remapping-alist))
+           (should (eq (and (assq 'roost-current face-remapping-alist) t)
+                       (eq mode 'roost-sidebar-list-mode)))
+           (let ((text (buffer-string)) (header header-line-format)
+                 (map (current-local-map)) (spacing line-spacing)
+                 (resizers window-size-change-functions)
+                 (own (face-remap-add-relative 'roost-dim :slant 'italic)))
+             (setopt roost-accent-faces nil)
+             (should-not roost--view-remappings)
+             (should (memq (cdr own) (cdr (assq 'roost-dim face-remapping-alist))))
+             (when (eq mode 'roost-sidebar-list-mode)
+               (should (assq 'header-line face-remapping-alist)))
+             (setopt roost-accent-faces t)
+             (should (assq 'roost-title face-remapping-alist))
+             (should (equal-including-properties text (buffer-string)))
+             (should (eq header header-line-format))
+             (should (eq map (current-local-map)))
+             (should (eq spacing line-spacing))
+             (should (eq resizers window-size-change-functions))))))
+     (with-temp-buffer
+       (roost-search-mode)
+       (should-not roost--view-remappings)))))
+
+(ert-deftest roost-view-faces-follow-the-theme-and-keep-text-legible ()
+  (roost-test--isolated
+   (roost-test--with-view-colours
+     (with-temp-buffer
+       (roost-dashboard-mode)
+       (dolist (face '(header-line header-line-active header-line-inactive))
+         (when (facep face)
+           (let ((header (cadr (assq face face-remapping-alist))))
+             (should (equal (plist-get header :background) "#ffffff"))
+             (should (equal (plist-get header :foreground) "#111111")))))
+       ;; Remappings belong to the whole buffer, even on a second display.
+       (save-window-excursion
+         (set-window-buffer nil (current-buffer))
+         (let ((frames '(light dark)))
+           (cl-letf (((symbol-function 'get-buffer-window-list) (lambda (&rest _) frames))
+                     ((symbol-function 'window-frame) #'identity)
+                     ((symbol-function 'roost--frame-colours)
+                      (lambda (frame) (if (eq frame 'dark) '("#111111" "#eeeeee" "#abcdef")
+                                        '("#ffffff" "#111111" "#0044cc")))))
+             (roost--view-frames-changed)
+             (should-not roost--view-remappings)
+             (setq frames '(dark))
+             (roost--view-frames-changed)
+             (should (equal (plist-get (cadr (assq 'header-line face-remapping-alist)) :background)
+                            "#111111"))))))
+     (with-temp-buffer
+       (roost-sidebar-list-mode)
+       ;; A light tint must not inherit white selection text from region.
+       (let ((row (cadr (assq 'roost-current face-remapping-alist))))
+         (should (equal (plist-get row :foreground) "#111111"))
+         (should (>= (/ (roost--contrast-level (plist-get row :background))
+                        (roost--contrast-level (plist-get row :foreground)))
+                     4.5))))
+     (with-temp-buffer
+       (roost-task-info-mode)
+       (let ((light (copy-tree face-remapping-alist)))
+         (cl-letf (((symbol-function 'face-foreground) (lambda (&rest _) "#eeeeee"))
+                   ((symbol-function 'face-background) (lambda (&rest _) "#111111")))
+           (run-hook-with-args 'enable-theme-functions 'dark)
+           (should-not (equal light face-remapping-alist)))
+         (run-hook-with-args 'disable-theme-functions 'dark)
+         (should (equal light face-remapping-alist)))
+       (let ((roost-decorate t))
+         (setopt roost-decorate nil)
+         (should-not roost--view-remappings)))
+     (let ((white (roost--contrast-level "#ffffff")))
+       (should (equal (roost--readable-colour "#eeeeee" "#000000" white) "#000000"))
+       (should (equal (roost--readable-colour "#aaaaaa" "#000000" white) "#555555")))
+     (cl-letf (((symbol-function 'face-background) (lambda (&rest _) "unspecified-bg")))
+       (with-temp-buffer
+         (roost-dashboard-mode)
+         (should-not roost--view-remappings))))))
 
 ;; Colour beside a task means it needs you: a working or merged task's
 ;; dot is dim, as is a passed check, and the count starts with the rest.

@@ -422,7 +422,7 @@ perspectives or tabs, it shows in a task's workspace, and in one of your own,
 such as perspective.el's `main`, only while that shows a task's terminal, so a
 shell of your own there doesn't look like a task. Each task there is its name
 and, at the right, its status ([What a task says](#what-a-task-says)). A
-click opens the task,
+click or `RET` opens the task,
 quitting any question you left open in the minibuffer, which would hold it back,
 and closing a menu left open. Each project's heading ends with a `+` that
 drafts a task there. With perspectives or tabs and no task yet, there is no
@@ -437,6 +437,11 @@ The task panel docked beside a terminal collapses the same way: the `»`
 before the task's name, or `M-x roost-task-panel-collapse`, leaves a strip at the frame's
 right edge and gives the terminal its columns, and a click on the strip, or
 `RET` there, expands it to the width it had.
+
+Both arrows stay in the header as you scroll. The Roost menu bar offers
+**Collapse sidebar** and **Collapse task panel**, changing each to **Expand**
+while its pane is a strip. The dashboard header's **? all commands** opens
+the same command menu as `?` or `h` on the task at point.
 
 **Talk first.** Below the sidebar's tasks, "New conversation" opens an agent's
 terminal at once, in no project of yours, with nothing to write first: you
@@ -1211,6 +1216,14 @@ header line. A failed creation keeps the draft.
   merged, a dash is a host out of reach, a small dot waits for nothing).
   The colours are made from your theme's, and no text differs; nil draws
   the same words without any of it, each light a dot.
+- `roost-accent-faces` (t) uses your theme's colours for titles and keys,
+  rules under section labels, quieter secondary text and a tint on the
+  current task in the sidebar. It applies to the dashboard, sidebar and
+  task panel when `roost-decorate` is on. A view shown in frames with
+  different colours keeps the theme's own colours until they agree.
+  Use `(setopt roost-accent-faces nil)`
+  to restore the ordinary faces in open views and new ones, keeping the
+  other decorations. Set it to `t` to bring the accents back.
 - `roost-leave-pull-requests` (nil): leave each new task's pull request to
   its agent, as [`L`](#a-pull-request-left-to-its-agent) does for one task.
   For tasks started after you turn it on.
@@ -1275,7 +1288,10 @@ header line. A failed creation keeps the draft.
 - `roost-sidebar-width` (30), `roost-task-panel-width` (44): the sidebar and
   the panel docked beside a task's terminal. Drag either's edge to change it
   for every task, until Emacs exits; a task's workspace doesn't keep its own.
-  Either collapsed to a strip comes back at that width.
+  Either collapsed to a strip comes back at that width. With graphical
+  scroll bars, drag the divider beside the bar. If the frame has no
+  vertical dividers, Roost adds six-pixel dividers between its windows
+  while a sidebar or panel is present. A width you set takes precedence.
 - `roost-sidebar-recent-projects` (3): how many projects with no tasks the
   sidebar lists on each host for a new task; 0 lists none, nor "Other
   directory…".
@@ -1300,8 +1316,8 @@ header line. A failed creation keeps the draft.
   font; make it inherit `default` for one font throughout. `roost-field` is
   for actions and files you can click, plain until the mouse is over them;
   make it inherit `link` to underline them. `roost-current` is the band
-  across the sidebar's row for the task you are working on. Colour is kept
-  for what needs you, so line counts (`roost-diff-added`,
+  across the sidebar's row for the task you are working on. Status colours
+  are kept for what needs you, so line counts (`roost-diff-added`,
   `roost-diff-removed`), an open or merged pull request and passed checks
   are plain; make the line counts inherit `success` and `error` to colour
   them as Magit does.
