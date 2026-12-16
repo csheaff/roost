@@ -5762,7 +5762,9 @@ port is its `:service'."
              (should (eq (alist-get 'stream body) :false))
              (let ((messages (alist-get 'messages body)))
                (should (equal (mapcar (lambda (m) (alist-get 'role m)) messages) '("system" "user")))
-               (should (string-search "Keep notes in the record" (alist-get 'content (nth 1 messages))))
+               ;; Numbered, with no time for the model to read back.
+               (should (string-search "1. Keep notes in the record" (alist-get 'content (nth 1 messages))))
+               (should-not (string-search "2026-10-03" (alist-get 'content (nth 1 messages))))
                (should (string-search "Why: Emacs reads it at each refresh" (alist-get 'content (nth 1 messages))))
                (should (string-search "notes.py (+2 −1)" (alist-get 'content (nth 1 messages))))
                (should (string-search "fix authentication" (alist-get 'content (nth 1 messages))))

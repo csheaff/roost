@@ -12998,7 +12998,7 @@ typed, it asks nothing."
   "You answer the user's questions about one task in Roost, where a coding agent works on it in a Git \
 worktree of its own. You read only what is below: the task's prompts, the agent's plan, the notes it \
 wrote of its choices as it made them, and the files it changed. Answer in a few plain sentences, and say \
-which note an answer rests on. Where the notes don't say, say so rather than guess. The notes are the \
+which note an answer rests on, by its number. Where the notes don't say, say so rather than guess. The notes are the \
 agent's own account of why it chose what it did, not proof that its work is right."
   "What the model that answers `roost-ask' is told it does.")
 
@@ -13022,15 +13022,17 @@ agent's own account of why it chose what it did, not proof that its work is righ
             (when-let* ((plan (roost--decision-plan task)))
               (concat "The agent's plan: " plan))
             (if-let* ((notes (reverse (roost--decisions task))))
+                ;; Numbered for the answer to name, with no times: a model
+                ;; that has them reads them back to you, as they are.
                 (concat "The agent's decisions, oldest first:\n"
                         (mapconcat
-                         (lambda (note)
-                           (concat "- " (alist-get 'decision note)
-                                   (if (stringp (alist-get 'at note)) (format " (%s)" (alist-get 'at note)) "")
-                                   "\n  Why: " (alist-get 'why note)
-                                   (if-let* ((instead (alist-get 'instead note)) ((stringp instead)))
-                                       (concat "\n  Ruled out: " instead)
-                                     "")))
+                         (let ((number 0))
+                           (lambda (note)
+                             (concat (format "%d. " (setq number (1+ number))) (alist-get 'decision note)
+                                     "\n  Why: " (alist-get 'why note)
+                                     (if-let* ((instead (alist-get 'instead note)) ((stringp instead)))
+                                         (concat "\n  Ruled out: " instead)
+                                       ""))))
                          notes "\n"))
               "The agent has noted no decisions.")
             (when-let* ((files (roost--field task 'files)))
