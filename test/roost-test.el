@@ -17807,6 +17807,13 @@ note after, for any task, so a restart lost them all."
       (magit-refresh)
       (should (equal (roost-test--shown-notes) '(("-line 5" . "Removed?")))))))
 
+(ert-deftest roost-the-note-box-is-a-window-where-a-child-frame-keeps-the-keyboard ()
+  ;; A text terminal has no child frames, and pgtk can lose the keyboard.
+  (pcase-dolist (`(,graphic ,system ,floats) '((t pgtk nil) (t x t) (t ns t) (nil nil nil)))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) graphic))
+              ((symbol-function 'window-system) (lambda (&rest _) system)))
+      (should (eq (roost--note-box-floats-p) floats)))))
+
 (ert-deftest roost-the-note-box-cancels-and-keeps-what-you-wrote ()
   (roost-test--with-magit-task
     (roost-test--write-lines "a.txt" (number-sequence 1 10) "new line\n")

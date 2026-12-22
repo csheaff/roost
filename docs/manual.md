@@ -1006,7 +1006,7 @@ With the mouse, a `+` shows beside the diff line under the pointer: click it
 to write a note on that line, or drag from it along lines for a note on
 them. Click a note for a menu that edits it, sends it alone to the agent, or
 discards it. The box is a child frame over room left under the line; in a
-terminal, it opens in a window below.
+terminal, or with Emacs's pgtk build (Wayland), it opens in a window below.
 
 `M-x roost-discard-notes` drops a task's notes unsent. In a task's panel, `e`
 also drafts a prompt holding them.
