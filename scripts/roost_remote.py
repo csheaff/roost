@@ -299,17 +299,24 @@ def tmux(socket, *args, check=True, input=None, timeout=TMUX_SECONDS):
                    timeout=timeout, env=env)
 
 
+def pinned_socket(task):
+    """A socket verified for this run, not one an older helper left behind."""
+    path = text(task.get("socketPath"))
+    if path and os.path.isabs(path) and task.get("socketRunId") == task.get("runId"):
+        return path
+    return None
+
+
 def task_socket(task):
     """The server TASK was launched on, not a name resolved by today's
     TMUX_TMPDIR. Old records still read as labels until located."""
-    path = text(task.get("socketPath"))
-    return path if path and os.path.isabs(path) else task.get("socket")
+    return pinned_socket(task) or task.get("socket")
 
 
 def same_task_socket(first, second):
     # Old shared sessions can contain one record not yet migrated. Match
     # their labels conservatively until both paths are known.
-    if not first.get("socketPath") or not second.get("socketPath"):
+    if not pinned_socket(first) or not pinned_socket(second):
         return first.get("socket") == second.get("socket")
     return task_socket(first) == task_socket(second)
 
@@ -501,7 +508,7 @@ class History:
 # What every helper wrote in every record, which listing tasks takes for
 # granted, and what is text whenever it is there.
 RECORD_TEXT = ("name", "status", "repo", "worktree", "branch", "baseCommit", "socket")
-RECORD_OPTIONAL_TEXT = ("integrationBranch", "paneId", "windowId", "startCommit", "socketPath")
+RECORD_OPTIONAL_TEXT = ("integrationBranch", "paneId", "windowId", "startCommit", "socketPath", "socketRunId")
 
 
 def listable(task):
@@ -2617,6 +2624,7 @@ def spawn(store, task, resume=False, size=()):
     if not os.path.isabs(path):
         raise RoostError("tmux did not report an absolute socket path")
     task["socketPath"] = socket = os.path.realpath(path)
+    task["socketRunId"] = task["runId"]
     task.update(windowId=window, paneId=pane, windowIndex=int(index), session=session, panePid=int(pid),
                 status="starting", updatedAt=now(), error=None)
     # Before the agent starts, which is when it asks.
@@ -3722,12 +3730,12 @@ def list_tasks(store, request):
             tasks.append(task)
     taken_offers(store, tasks)
     inventories = {}
-    runners = None  # Read once, only for records from before socketPath.
+    runners = None  # Read once, only for records without a verified socket.
     table = None  # The process table, read only when a request may have been approved.
     for task in tasks:
-        if not task.get("socketPath"):
+        if not pinned_socket(task):
             if runners is None:
-                runners = task_runners({t["id"] for t in tasks if not t.get("socketPath")})
+                runners = task_runners({t["id"] for t in tasks if not pinned_socket(t)})
             try:
                 locate_legacy_socket(store, task, runners, inventories)
             except RoostError:
@@ -5364,6 +5372,9 @@ def candidate_sockets(task, runners):
     paths = {tmux_path(name), tmux_path(name, "/tmp"),
              tmux_path(name, str(Path.home() / ".tmux-sock"))}
     paths.update(path for path in runners.values() if path)
+    # A previous run may have left a live pane on a nonstandard root.
+    if task.get("socketPath"):
+        paths.add(task["socketPath"])
     return sorted(paths)
 
 
@@ -5374,8 +5385,9 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     successful spawn, which records the socket it actually used. Return
     False only for explicit forget when an unreadable server leaves the
     location unknown: discard no Git work and do not close any panes."""
-    if task.get("socketPath"):
+    if pinned_socket(task):
         return True
+    previous = task.get("socketPath")
     runners = (task_runners({task["id"]}) if runners is None else runners).get(task["id"], {})
     inventories = {} if inventories is None else inventories
     found, other, unreadable = [], False, False
@@ -5392,8 +5404,15 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
             found.append(path)
         elif any(pane["task"] == task["id"] and not pane["dead"] for pane in inventory.values()):
             other = True
-    if len(found) == 1:
+    # Do not erase our only reference to an older server where an extra
+    # task pane still lives, or one we cannot read. It may not be in the
+    # usual roots and its runner may already have exited.
+    prior = inventories.get(previous) if previous and previous not in found else {}
+    prior_unsafe = prior is None or any(pane["task"] == task["id"] and not pane["dead"]
+                                         for pane in (prior or {}).values())
+    if len(found) == 1 and not prior_unsafe:
         task["socketPath"] = found[0]
+        task["socketRunId"] = task.get("runId")
         store.save(task)
     elif allow_unreadable and unreadable and not found and not other:
         return False
@@ -12011,7 +12030,7 @@ def require_not_removing(store, task, action):
 
 # Kept in task records for the helper's own use, and not sent to Emacs.
 PRIVATE = ("lastReply", "transcript", "requestFrom", "requestCall", "requestQuestion", "activityFrom", "hookAt",
-           "panePid", "endedRun", "integrating", "deletingBranch")
+           "panePid", "endedRun", "integrating", "deletingBranch", "socketRunId")
 
 
 def outgoing(result):
@@ -12023,10 +12042,11 @@ def outgoing(result):
         if isinstance(task, dict) and "id" in task and "status" in task:
             task["repliedAt"] = replied
         if isinstance(task, dict):
-            if task.get("socketPath"):
-                # Emacs (including older clients) identifies the terminal by
-                # the socket it receives. New clients attach to this path.
+            if pinned_socket(task):
+                # Emacs identifies the terminal by the socket it receives.
                 task["socket"] = task_socket(task)
+            else:
+                task.pop("socketPath", None)
             for field in PRIVATE:
                 task.pop(field, None)
             if "offers" in task:

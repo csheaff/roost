@@ -1389,7 +1389,7 @@ Open: none.
 ### A run and its pane
 
 Kind: implicit. Lives in: `runId`, `paneId`, `panePid`, `windowId`, `windowIndex`,
-`session`, `shellPaneId`, `helper`, `socketPath`; the pane option `@roost_task_id`;
+`session`, `shellPaneId`, `helper`, `socketPath`, `socketRunId`; the pane option `@roost_task_id`;
 `remain-on-exit`; tmux itself.
 Which process is this task's agent, and whether Roost may touch it.
 
@@ -1422,7 +1422,10 @@ Invariants:
 - The server is part of a run's identity. `spawn` records the absolute
   socket path tmux reports, and every operation and terminal attach uses it
   even after Emacs changes `TMUX_TMPDIR`. An older record is pinned only
-  when its owned pane is located (`locate_legacy_socket`).
+  when its owned pane is located (`locate_legacy_socket`). The pin is
+  valid only for its recorded run ID; if an older helper writes another
+  run, locate its owned pane anew without forgetting a live or unreadable
+  previous server.
 - I3. `runId` changes at each `spawn`, before the window starts; the runner waits
   on the lock until it is saved, and closes its window if the record names
   another run.
