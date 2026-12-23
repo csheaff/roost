@@ -5367,16 +5367,18 @@ def candidate_sockets(task, runners):
     return sorted(paths)
 
 
-def locate_legacy_socket(store, task, runners=None, inventories=None):
+def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unreadable=False):
     """Pin a pre-upgrade task only to a server with its owned pane.
     An old runner without a verified owner is not a crashed agent to
     resume. With no evidence it is alive, leave the name for the next
-    successful spawn, which records the socket it actually used."""
+    successful spawn, which records the socket it actually used. Return
+    False only for explicit forget when an unreadable server leaves the
+    location unknown: discard no Git work and do not close any panes."""
     if task.get("socketPath"):
-        return
+        return True
     runners = (task_runners({task["id"]}) if runners is None else runners).get(task["id"], {})
     inventories = {} if inventories is None else inventories
-    found, other = [], False
+    found, other, unreadable = [], False, False
     candidates = candidate_sockets(task, runners)
     for path in candidates:
         if path not in inventories:
@@ -5385,7 +5387,7 @@ def locate_legacy_socket(store, task, runners=None, inventories=None):
             inventories[path] = pane_inventory(path)
         inventory = inventories[path]
         if inventory is None:
-            other = True
+            unreadable = True
         elif owned_pane(task, inventory):
             found.append(path)
         elif any(pane["task"] == task["id"] and not pane["dead"] for pane in inventory.values()):
@@ -5393,12 +5395,15 @@ def locate_legacy_socket(store, task, runners=None, inventories=None):
     if len(found) == 1:
         task["socketPath"] = found[0]
         store.save(task)
-    elif found or other or runners:
+    elif allow_unreadable and unreadable and not found and not other:
+        return False
+    elif found or other or runners or unreadable:
         raise RoostError("Cannot locate the task's recorded tmux pane unambiguously; looked at %s. "
                          "Check its other tmux servers before resuming or stopping" % ", ".join(candidates))
+    return True
 
 
-def refuse_extra_panes(task, inventory):
+def refuse_extra_panes(task, inventory, allow_unreadable=False):
     """Do not resume or remove a task while another run could write into it.
     A different socket may reuse a pane ID, so compare runner PIDs, not
     pane IDs, across this host's servers. The tracked shell is not an
@@ -5437,6 +5442,9 @@ def refuse_extra_panes(task, inventory):
     for path in candidate_sockets(task, runners):
         if path != current:
             alternate = pane_inventory(path)
+            if alternate is None and not allow_unreadable:
+                raise RoostError("tmux did not answer on alternate socket %r; check it before resuming or removing the task"
+                                 % path)
             if alternate and any(p["task"] == task["id"] and not p["dead"] for p in alternate.values()):
                 paths.add(path)
     if extra or elsewhere or paths:
@@ -9423,18 +9431,19 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
     return task
 
 
-def forget(store, task, offers=None):
+def forget(store, task, offers=None, close_others_named=None):
     """Drop Roost's record without touching Git, closing an ended task's window.
     The escape hatch for tasks Roost can no longer retire. OFFERS is the IDs
     of the offers the question named, and a task whose agent has offered
     another since is kept (`require_offers_named`)."""
-    inventory = pane_inventory(task_socket(task))
+    located = locate_legacy_socket(store, task, allow_unreadable=True)
+    inventory = pane_inventory(task_socket(task)) if located else None
     pane = owned_pane(task, inventory) if inventory else None
     # Forget deliberately remains an escape hatch if tmux cannot answer;
     # it removes no Git work. On a readable server, keep the record if an
     # extra run is known, rather than losing track of it.
     if inventory is not None:
-        refuse_extra_panes(task, inventory)
+        refuse_extra_panes(task, inventory, allow_unreadable=True)
     if pane and not pane["dead"]:
         raise RoostError("The agent is running; stop the task before forgetting it")
     require_offers_named(task, offers, "forgetting")
@@ -9450,6 +9459,8 @@ def forget(store, task, offers=None):
         left.append("branch " + task["branch"])
     store.remove(task["id"])
     task.update(status="forgotten", updatedAt=now(), leftBehind=left, live=False)
+    if inventory is not None:
+        close_others(task, close_others_named)
     return task
 
 
@@ -12054,7 +12065,8 @@ TASK_ACTIONS = {
                                                  still_open=request.get("stillOpen") is True,
                                                  expect=text(request.get("expect")),
                                                  offers=request.get("offers")),
-    "forget": lambda store, task, request: forget(store, task, request.get("offers")),
+    "forget": lambda store, task, request: forget(store, task, request.get("offers"),
+                                                  None if request.get("dryRun") else request.get("closeOthers")),
     "discard": lambda store, task, request: discard(store, task, request.get("expect"),
                                                     request.get("dryRun") is True,
                                                     text(request.get("teardown")),
@@ -12199,11 +12211,11 @@ def answer(request):
                     raise RoostError("Task is retired")
                 require_not_removing(store, task, action)
                 if action in ("resume", "stop", "send", "shell", "inspect", "rename",
-                              "retire", "merge", "discard", "forget", "update", "attach"):
+                              "retire", "merge", "discard", "update", "attach"):
                     locate_legacy_socket(store, task)
                 result = TASK_ACTIONS[action](store, task, request)
                 # Once it is finished, and not before, as one refused goes on.
-                if action in FINISHING and not request.get("dryRun"):
+                if action in FINISHING and action != "forget" and not request.get("dryRun"):
                     close_others(task, request.get("closeOthers"))
             else:
                 raise RoostError("Unknown action: " + str(action))

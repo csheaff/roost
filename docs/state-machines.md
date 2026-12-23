@@ -1412,8 +1412,11 @@ Invariants:
 - I2. One agent per task. `resume` refuses a live pane, an agent started by
   hand in the task's session (`agent_elsewhere`), or another live tagged
   pane or Roost runner (`refuse_extra_panes`). Stopping and finishing also
-  refuse while these extra runs live, rather than deleting work underneath
-  one. A pane ID on another server says nothing about ownership.
+  refuse while these extra runs live or an alternate server cannot be
+  inspected, rather than deleting work underneath one. Explicit forget
+  remains a non-destructive escape hatch when tmux cannot answer; it
+  leaves unverifiable panes alone. A pane ID on another server says
+  nothing about ownership.
 - The server is part of a run's identity. `spawn` records the absolute
   socket path tmux reports, and every operation and terminal attach uses it
   even after Emacs changes `TMUX_TMPDIR`. An older record is pinned only
@@ -1439,7 +1442,7 @@ Invariants:
 | Owned, live | `resume` | | refused | "still running" | `resume` |
 | Owned | `stop` | no extra run | No run | `close_panes` | `stop` |
 | Gone, Reused, Respawned | `stop` | no extra run | No run | only the task's shell closed; IDs forgotten | `stop` |
-| any | resume, stop, finish | another live run | refused | nothing closed or removed | `refuse_extra_panes` |
+| any | resume, stop, finish | another live run, or an unreadable alternate server (except explicit forget) | refused | nothing closed or removed | `refuse_extra_panes` |
 | Owned, live | runner ends | | Owned, dead | | `remain-on-exit` |
 | Owned, live | tmux restarts | | Gone or Reused | runner killed by SIGHUP, with no end recorded | |
 | Owned, live | `kill-pane` | | Gone | shell pane, if any, stays in its window | |

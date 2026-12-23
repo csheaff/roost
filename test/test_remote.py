@@ -121,6 +121,41 @@ class SocketIdentity(unittest.TestCase):
             with self.assertRaisesRegex(roost.RoostError, "another live pane.*" + self.first):
                 roost.refuse_extra_panes(self.task, {"%0": self.pane})
 
+    def test_unreadable_alternate_blocks_cleanup_but_not_explicit_forget(self):
+        self.task["socketPath"] = self.first
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "pane_inventory", return_value=None):
+            with self.assertRaisesRegex(roost.RoostError, "alternate socket"):
+                roost.refuse_extra_panes(self.task, {})
+            roost.refuse_extra_panes(self.task, {}, allow_unreadable=True)
+        # Forget may leave an unreadable server alone, but not ignore a
+        # duplicate that can actually be seen.
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "candidate_sockets", return_value=[self.second]), \
+                patch.object(roost, "pane_inventory", return_value={"%0": self.pane}):
+            with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                roost.refuse_extra_panes(self.task, {}, allow_unreadable=True)
+
+    def test_legacy_forget_never_closes_panes_on_an_unreadable_server(self):
+        store = unittest.mock.MagicMock()
+        task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "pane_inventory", side_effect=[{}, None]):
+            with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                roost.locate_legacy_socket(store, task)
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "pane_inventory", side_effect=[{}, None]), \
+                patch.object(roost, "untrash", return_value=[]), \
+                patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+            result = roost.forget(store, task, close_others_named=[{"pane": "%0", "pid": 123}])
+        self.assertEqual(result["status"], "forgotten")
+        close.assert_not_called()
+        others.assert_not_called()
+        store.remove.assert_called_once_with(self.id)
+
     def test_runner_below_the_panes_shell_is_the_owned_run(self):
         self.task["socketPath"] = self.first
         with patch.object(roost, "processes", return_value={123: (1, "sh"), 456: (123, "python")}), \
