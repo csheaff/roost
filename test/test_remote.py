@@ -204,6 +204,32 @@ class SocketIdentity(unittest.TestCase):
             with self.assertRaisesRegex(roost.RoostError, "another live pane"):
                 roost.refuse_extra_panes(self.task, {}, allow_unreadable=True)
 
+    def test_forget_unreadable_primary_refuses_a_known_alternate_run(self):
+        store = unittest.mock.MagicMock()
+        task = dict(self.task, socketPath=self.first, socketRunId=self.run_id,
+                    repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        for alternate, runners in (({"%0": self.pane}, {}), ({}, {456: self.second})):
+            with self.subTest(alternate=alternate, runners=runners):
+                with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                        patch.object(roost, "task_runners", return_value={self.id: runners}), \
+                        patch.object(roost, "pane_inventory", side_effect=[None, alternate]), \
+                        patch.object(roost, "untrash", return_value=[]):
+                    with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                        roost.forget(store, dict(task))
+                store.remove.assert_not_called()
+        # Explicit forget still leaves an unreadable primary alone when
+        # there is no positive evidence of a competing server.
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={self.id: {123: self.first}}), \
+                patch.object(roost, "pane_inventory", side_effect=[None, None]), \
+                patch.object(roost, "untrash", return_value=[]), \
+                patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+            result = roost.forget(store, dict(task))
+        self.assertEqual(result["status"], "forgotten")
+        close.assert_not_called()
+        others.assert_not_called()
+        store.remove.assert_called_once_with(self.id)
+
     def test_legacy_forget_never_closes_panes_on_an_unreadable_server(self):
         store = unittest.mock.MagicMock()
         task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")

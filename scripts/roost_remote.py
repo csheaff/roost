@@ -5444,7 +5444,13 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
     pane IDs, across this host's servers. The tracked shell is not an
     extra agent. An old shell left by moving the agent is allowed for
     non-removal actions, but must be ended before removing the worktree.
-    Refuse rather than kill a run Roost no longer owns."""
+    Refuse rather than kill a run Roost no longer owns. For explicit
+    forget with an unreadable primary, only positive evidence on a
+    different server can establish another run."""
+    unknown = inventory is None
+    inventory = inventory or {}
+    current = task_socket(task)
+    current = os.path.realpath(current) if os.path.isabs(current) else tmux_path(current)
     ours = closing_panes(task, inventory)
     extra = [pane["index"] for pane_id, pane in inventory.items()
              if pane_id not in ours and pane_id != task.get("paneId")
@@ -5469,13 +5475,12 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
             pid = table.get(pid, (None, ""))[0]
         return False
 
-    elsewhere = {pid: path for pid, path in runners.items() if not in_owned_pane(pid)}
+    elsewhere = {pid: path for pid, path in runners.items()
+                 if not in_owned_pane(pid) and (not unknown or path and path != current)}
     paths = {path for path in elsewhere.values() if path}
     # In the common two-root failure, a former runner might already have
     # exited while its pane still holds a process. Inspect the known
     # alternate servers too, without comparing their reused pane IDs.
-    current = task_socket(task)
-    current = os.path.realpath(current) if os.path.isabs(current) else tmux_path(current)
     for path in candidate_sockets(task, runners):
         if path != current:
             alternate = pane_inventory(path)
@@ -9477,9 +9482,11 @@ def forget(store, task, offers=None, close_others_named=None):
     inventory = pane_inventory(task_socket(task)) if located else None
     pane = owned_pane(task, inventory) if inventory else None
     # Forget deliberately remains an escape hatch if tmux cannot answer;
-    # it removes no Git work. On a readable server, keep the record if an
-    # extra run is known, rather than losing track of it.
-    if inventory is not None:
+    # it removes no Git work. Even if the primary server is unreadable,
+    # retain a record when another live run is positively identified.
+    # For an unlocated legacy record, the locator has already checked
+    # the candidate servers before permitting the escape hatch.
+    if located:
         refuse_extra_panes(task, inventory, allow_unreadable=True, allow_untracked_shell=True)
     if pane and not pane["dead"]:
         raise RoostError("The agent is running; stop the task before forgetting it")

@@ -1417,7 +1417,8 @@ Invariants:
   work, a live tagged shell left behind by moving the agent must also
   be ended; plain stop leaves that shell as it was. Explicit forget
   remains a non-destructive escape hatch when tmux cannot answer; it
-  leaves unverifiable panes alone. A pane ID on another server says
+  leaves unverifiable panes alone but refuses a positively identified
+  extra run on another server, even if the recorded server is unreadable. A pane ID on another server says
   nothing about ownership.
 - The server is part of a run's identity. `spawn` records the absolute
   socket path tmux reports, and every operation and terminal attach uses it
