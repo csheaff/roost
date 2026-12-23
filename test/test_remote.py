@@ -51,6 +51,89 @@ def tmux_socket_path(name):
     return Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / ("tmux-%d" % os.getuid()) / name
 
 
+class SocketIdentity(unittest.TestCase):
+    """Protocol and safety guards, independent of the real tmux suite."""
+    def setUp(self):
+        self.id = "a" * 16
+        self.run_id = "b" * 32
+        self.task = dict(id=self.id, socket="main", status="ready", paneId="%0", panePid=123,
+                         session="roost-task", name="task", worktree="/tmp/work")
+        self.pane = dict(task=self.id, pid=123, dead=False, index=0,
+                         session="$0", session_name="roost-task", window="@0")
+        self.first = "/tmp/one/tmux-1000/main"
+        self.second = "/tmp/two/tmux-1000/main"
+
+    def test_explicit_socket_ignores_the_callers_environment(self):
+        self.task["socketPath"] = self.first
+        with patch.dict(os.environ, TMUX_TMPDIR="/different"), patch.object(roost, "execute") as execute:
+            roost.tmux(roost.task_socket(self.task), "list-panes")
+            self.assertEqual(execute.call_args.args[0], ["tmux", "-u", "-S", self.first, "list-panes"])
+        self.assertEqual(roost.outgoing(dict(self.task))["socket"], self.first)
+        self.assertEqual(self.task["socket"], "main")
+
+    def test_making_a_session_after_tmp_is_cleared_uses_the_old_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = str(Path(root) / ("tmux-%d" % os.getuid()) / "main")
+            with patch.dict(os.environ, TMUX_TMPDIR="/different"), patch.object(roost, "execute") as execute:
+                roost.tmux(path, "new-session", "-d")
+                self.assertEqual(execute.call_args.args[0], ["tmux", "-u", "-L", "main", "new-session", "-d"])
+                self.assertEqual(execute.call_args.kwargs["env"]["TMUX_TMPDIR"], root)
+                self.assertEqual(os.environ["TMUX_TMPDIR"], "/different")
+
+    def test_new_spawn_records_the_server_tmux_reports(self):
+        store = unittest.mock.MagicMock()
+        ran = subprocess.CompletedProcess([], 0, "@0\t%0\t0\t123\troost-task\t" + self.first + "\n", "")
+        with patch.object(roost, "tmux", return_value=ran) as tmux, patch.object(roost, "enable_extended_keys"), \
+                patch.object(roost, "prune_helpers"):
+            roost.spawn(store, self.task)
+        self.assertEqual(self.task["socketPath"], self.first)
+        self.assertEqual(store.save.call_args.args[0]["socketPath"], self.first)
+        self.assertEqual(tmux.call_args.args[0], self.first)
+
+    def test_legacy_lookup_uses_ownership_not_a_reused_pane_id(self):
+        store = unittest.mock.MagicMock()
+        inventories = {self.first: {"%0": self.pane},
+                       self.second: {"%0": dict(self.pane, pid=999, task="someone-else")}}
+        with patch.object(roost, "candidate_sockets", return_value=[self.second, self.first]):
+            roost.locate_legacy_socket(store, self.task, {self.id: {123: self.first}}, inventories)
+        self.assertEqual(self.task["socketPath"], self.first)
+        store.save.assert_called_once()
+        # The same runner without a verified pane is not safe to resume.
+        self.task.pop("socketPath")
+        with patch.object(roost, "candidate_sockets", return_value=[self.second]):
+            with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                roost.locate_legacy_socket(store, self.task, {self.id: {123: self.first}}, inventories)
+
+    def test_alternate_runner_blocks_stop_even_with_a_reused_pane_id(self):
+        self.task["socketPath"] = self.second
+        with patch.object(roost, "task_runners", return_value={self.id: {123: self.second, 456: self.first}}), \
+                patch.object(roost, "candidate_sockets", return_value=[]):
+            with self.assertRaisesRegex(roost.RoostError, "another live pane.*" + self.first):
+                roost.refuse_extra_panes(self.task, {"%0": self.pane})
+
+    def test_runner_below_the_panes_shell_is_the_owned_run(self):
+        self.task["socketPath"] = self.first
+        with patch.object(roost, "processes", return_value={123: (1, "sh"), 456: (123, "python")}), \
+                patch.object(roost, "task_runners", return_value={self.id: {456: self.first}}), \
+                patch.object(roost, "candidate_sockets", return_value=[]):
+            roost.refuse_extra_panes(self.task, {"%0": self.pane})
+
+    def test_extra_tagged_pane_blocks_resume_but_not_a_repurposed_original(self):
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "task_environment", return_value=[]), \
+                patch.object(roost, "candidate_sockets", return_value=[]):
+            roost.refuse_extra_panes(self.task, {"%0": dict(self.pane, pid=456)})
+            with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                roost.refuse_extra_panes(self.task, {"%0": self.pane, "%1": dict(self.pane, pid=456)})
+
+    def test_runner_detection_uses_its_environment_not_the_callers(self):
+        command = "/usr/bin/python3 -X utf8 /state with spaces/remote-0123456789abcdef.py run /state with spaces "
+        command += self.id + " " + self.run_id + " resume"
+        with patch.object(roost, "processes", return_value={123: (1, command), 456: (1, "vim " + self.id)}), \
+                patch.object(roost, "task_environment", return_value=[b"TMUX=" + os.fsencode(self.first) + b",9,0"]):
+            self.assertEqual(roost.task_runners({self.id}), {self.id: {123: self.first}})
+
+
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="roost test ' $ ")
@@ -7320,6 +7403,102 @@ class Lifecycle(unittest.TestCase):
                                  ("protocol version mismatch (client 8, server 7)\n", None)):
             with patch.object(roost, "tmux", return_value=subprocess.CompletedProcess([], 1, "", stderr)):
                 self.assertEqual(roost.pane_inventory("s"), expected, stderr)
+
+    @contextlib.contextmanager
+    def two_socket_directories(self):
+        # Short paths fit Unix sockets on macOS as well as Linux. Each
+        # test owns both servers and never changes the user's tmux.
+        with tempfile.TemporaryDirectory(prefix="rs-a-", dir="/tmp") as a, tempfile.TemporaryDirectory(prefix="rs-b-", dir="/tmp") as b:
+            try:
+                yield a, b
+            finally:
+                for directory in (a, b):
+                    with patch.dict(os.environ, TMUX_TMPDIR=directory):
+                        roost.tmux(self.socket, "kill-server", check=False)
+
+    def test_task_keeps_its_tmux_server_across_environment_changes(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                path = str(tmux_socket_path(self.socket))
+                self.assertEqual(roost.Store(str(self.state)).read(task["id"])["socketPath"],
+                                 os.path.realpath(path))
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                listed = self.request("list")["result"][0]
+                self.assertTrue(listed["live"], listed)
+                self.assertEqual(listed["socket"], os.path.realpath(path))
+                self.assertIn("still running", self.request("resume", id=task["id"])["error"])
+                self.assertTrue(self.request("send", id=task["id"], text="hello")["ok"])
+                self.wait(task, "ready")
+                self.assertTrue(self.request("stop", id=task["id"])["ok"])
+                self.assertTrue(self.request("resume", id=task["id"])["ok"])
+                self.wait(task, "ready")
+                self.assertEqual(roost.pane_inventory(self.socket), {})
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                self.assertTrue(self.request("list")["result"][0]["live"])
+
+    def test_legacy_task_finds_its_live_runner_on_the_original_socket(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                path = os.path.realpath(tmux_socket_path(self.socket))
+                store = roost.Store(str(self.state))
+                record = store.read(task["id"])
+                record.pop("socketPath", None)
+                store.save(record)
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                listed = self.request("list")["result"][0]
+                self.assertTrue(listed["live"], listed)
+                self.assertEqual(store.read(task["id"])["socketPath"], path)
+                self.assertIn("still running", self.request("resume", id=task["id"])["error"])
+                self.assertEqual(roost.pane_inventory(self.socket), {})
+
+    def test_duplicate_runner_on_a_second_server_blocks_removal(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                store = roost.Store(str(self.state))
+                first_record = store.read(task["id"])
+                first_path = first_record["socketPath"]
+            # Simulate the older helper starting a second run, bypassing
+            # resume's guard, and recording only the second pane.
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                with store.locked():
+                    second = dict(first_record)
+                    second.pop("socketPath")
+                    roost.spawn(store, second, resume=True)
+                self.wait(task, "ready")
+                self.assertNotEqual(store.read(task["id"])["socketPath"], first_path)
+                held = self.request("stop", id=task["id"])
+                self.assertFalse(held["ok"], held)
+                self.assertIn(first_path, held["error"])
+                preview = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+                held = self.request("discard", id=task["id"], expect=preview["commit"])
+                self.assertFalse(held["ok"], held)
+                self.assertTrue(Path(task["worktree"]).is_dir())
+                self.assertTrue(self.request("list")["result"][0]["live"])
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                self.assertIn(first_record["paneId"], roost.pane_inventory(self.socket))
+
+    def test_live_extra_tagged_pane_blocks_resume_and_discard(self):
+        task = self.create()
+        # A former run in a second window, as from an old helper. Using
+        # sleep also proves a run during setup or a custom agent is unsafe.
+        extra = roost.tmux(self.socket, "new-window", "-d", "-P", "-F", "#{pane_id}",
+                           "-t", task["session"] + ":", "sleep 60").stdout.strip()
+        roost.tmux(self.socket, "set-option", "-p", "-t", extra, "@roost_task_id", task["id"])
+        roost.tmux(self.socket, "kill-pane", "-t", task["paneId"])
+        held = self.request("resume", id=task["id"])
+        self.assertFalse(held["ok"], held)
+        self.assertIn("another live pane", held["error"])
+        preview = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+        held = self.request("discard", id=task["id"], expect=preview["commit"])
+        self.assertFalse(held["ok"], held)
+        self.assertIn("another live pane", held["error"])
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        self.assertFalse(roost.pane_inventory(self.socket)[extra]["dead"])
+        roost.tmux(self.socket, "kill-pane", "-t", extra)
+        self.assertTrue(self.request("discard", id=task["id"], expect=preview["commit"])["ok"])
 
     def test_no_tmux_server_means_crashed(self):
         task = self.create()

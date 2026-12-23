@@ -1284,7 +1284,10 @@ header line. A failed creation keeps the draft.
 - `roost-state-directory`: where each host keeps task records, the helper and
   worktrees; default `~/.local/share/roost`.
 - `roost-socket-name`: the tmux socket (default `main`). Each task has a
-  session of its own, named after its project and task.
+  session of its own, named after its project and task. Roost remembers
+  the server's absolute socket path for each task, even if a later Emacs
+  has a different `TMUX_TMPDIR`. If an older task still has another run,
+  resume and removal refuse until you end the duplicate yourself.
 - `roost-sidebar-width` (30), `roost-task-panel-width` (44): the sidebar and
   the panel docked beside a task's terminal. Drag either's edge to change it
   for every task, until Emacs exits; a task's workspace doesn't keep its own.

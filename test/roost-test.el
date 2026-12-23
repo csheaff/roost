@@ -14787,6 +14787,12 @@ nil), it is discarded."
          (setq answer "\0roost-socket\0/home/me/.tmux/tmux-1000/roost\0")
          (should (equal (roost-ghostel-tmux--socket "away" "roost") "/home/me/.tmux/tmux-1000/roost"))
          (should (equal (roost-test--host-setting "away" 'ghostel-tmux-program) "/usr/bin/tmux"))
+         ;; A modern record already names the socket; never apply the
+         ;; remote name-to-path setup to it a second time.
+         (cl-letf (((symbol-function 'process-file)
+                    (lambda (&rest _) (ert-fail "Re-resolved the recorded path"))))
+           (should (equal (roost-ghostel-tmux--socket "away" "/tmp/old root/tmux-1000/main")
+                          "/tmp/old root/tmux-1000/main")))
          ;; A login script that prints on stdout, before the answer or after,
          ;; a path too.
          (setq answer "Welcome to the host\n\0roost-socket\0/home/me/.tmux/tmux-1000/roost\0/etc/motd: read\n")
@@ -19611,6 +19617,15 @@ it of the same ID's, or nil for the first."
          (roost-copy-attach-command remote)
          (should (string-prefix-p "ssh -t me\\@dev tmux\\ -L\\ main\\ attach" copied))
          (should (string-search "roost-12" copied))
+         ;; Modern helpers return the absolute socket on each host, so
+         ;; neither another shell's nor another Emacs's environment matters.
+         (let ((pinned (roost--cache-task nil
+                                         (append '((session . "roost-pinned")
+                                                   (socket . "/tmp/with space/tmux-1000/work")
+                                                   (live . t))
+                                                 (roost-test--task "4444444444444444" "ready")))))
+           (roost-copy-attach-command pinned)
+           (should (equal copied "tmux -S /tmp/with\\ space/tmux-1000/work attach -t \\=roost-pinned")))
          ;; With no window, there is nothing to attach to.
          (setq copied nil)
          (should-error (roost-copy-attach-command stopped) :type 'user-error)

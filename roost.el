@@ -209,7 +209,8 @@ Existing tasks keep their branch."
   :type 'string)
 
 (defcustom roost-socket-name nil
-  "Tmux socket, or nil for \"main\"."
+  "Tmux socket name for new tasks, or nil for \"main\".
+Existing tasks remember the absolute path of their server."
   :type '(choice (const nil) string))
 
 (defvar roost-terminal-backend)
@@ -9748,8 +9749,10 @@ terminal detaches."
     (user-error "%s's agent isn't running, so there is no terminal to attach to; resume it first"
                 (roost--field task 'name)))
   (let* ((host (roost--field task 'host))
-         (attach (format "tmux -L %s attach -t %s"
-                         (shell-quote-argument (or (roost--field task 'socket) "main"))
+         (socket (or (roost--field task 'socket) "main"))
+         (attach (format "tmux %s %s attach -t %s"
+                         (if (file-name-absolute-p socket) "-S" "-L")
+                         (shell-quote-argument socket)
                          ;; By its whole name, not one that starts as it does.
                          (shell-quote-argument (concat "=" (roost--field task 'session)))))
          (command (if host

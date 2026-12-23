@@ -285,7 +285,49 @@ INVENTORY_SECONDS = 2
 def tmux(socket, *args, check=True, input=None, timeout=TMUX_SECONDS):
     # As a UTF-8 client, whatever the locale: under LC_ALL=C or POSIX tmux
     # prints the tabs between fields, and what isn't ASCII, as underscores.
-    return execute(["tmux", "-u", "-L", socket, *args], check=check, input=input, timeout=timeout)
+    option = "-S" if os.path.isabs(socket) else "-L"
+    env = None
+    # /tmp may have been cleared since the task was stopped. Let tmux
+    # recreate its own private directory, on the recorded server's root,
+    # rather than falling back to the environment of the calling Emacs.
+    parent = Path(socket).parent
+    if (option == "-S" and args and args[0] == "new-session"
+            and parent.name == "tmux-%d" % os.getuid() and not parent.exists()):
+        option, socket = "-L", Path(socket).name
+        env = dict(os.environ, TMUX_TMPDIR=str(parent.parent))
+    return execute(["tmux", "-u", option, socket, *args], check=check, input=input,
+                   timeout=timeout, env=env)
+
+
+def task_socket(task):
+    """The server TASK was launched on, not a name resolved by today's
+    TMUX_TMPDIR. Old records still read as labels until located."""
+    path = text(task.get("socketPath"))
+    return path if path and os.path.isabs(path) else task.get("socket")
+
+
+def same_task_socket(first, second):
+    # Old shared sessions can contain one record not yet migrated. Match
+    # their labels conservatively until both paths are known.
+    if not first.get("socketPath") or not second.get("socketPath"):
+        return first.get("socket") == second.get("socket")
+    return task_socket(first) == task_socket(second)
+
+
+def tmux_path(name, root=None):
+    """Name as tmux resolves -L under a root, or today's TMUX_TMPDIR."""
+    return os.path.realpath(os.path.join(root or os.environ.get("TMUX_TMPDIR") or "/tmp",
+                                        "tmux-%d" % os.getuid(), name))
+
+
+def runner_socket(environment):
+    """The absolute socket in a tmux pane's TMUX=path,pid,index."""
+    for entry in environment or ():
+        if entry.startswith(b"TMUX="):
+            path = os.fsdecode(entry[5:].rsplit(b",", 2)[0])
+            if os.path.isabs(path):
+                return os.path.realpath(path)
+    return None
 
 
 def enable_extended_keys(socket):
@@ -451,13 +493,14 @@ class History:
 # What every helper wrote in every record, which listing tasks takes for
 # granted, and what is text whenever it is there.
 RECORD_TEXT = ("name", "status", "repo", "worktree", "branch", "baseCommit", "socket")
-RECORD_OPTIONAL_TEXT = ("integrationBranch", "paneId", "windowId", "startCommit")
+RECORD_OPTIONAL_TEXT = ("integrationBranch", "paneId", "windowId", "startCommit", "socketPath")
 
 
 def listable(task):
     """Whether TASK's record holds what listing it takes for granted."""
     return (all(isinstance(task.get(field), str) for field in RECORD_TEXT)
             and all(isinstance(task.get(field), (str, type(None))) for field in RECORD_OPTIONAL_TEXT)
+            and (not task.get("socketPath") or os.path.isabs(task["socketPath"]))
             and all(isinstance(task.get(field), (list, type(None))) for field in ("agentWorktrees", "agentMade")))
 
 
@@ -681,10 +724,11 @@ def pane_inventory(socket):
 
 def inventory_for(task):
     """The pane inventory for TASK's socket, or an error when tmux is unreadable."""
-    inventory = pane_inventory(task["socket"])
+    inventory = pane_inventory(task_socket(task))
     if inventory is None:
-        raise RoostError("tmux did not answer on socket %r; check `tmux -L %s ls` on the host"
-                         % (task["socket"], task["socket"]))
+        socket = task_socket(task)
+        raise RoostError("tmux did not answer on socket %r; check `tmux %s %s ls` on the host"
+                         % (socket, "-S" if os.path.isabs(socket) else "-L", shlex.quote(socket)))
     return inventory
 
 
@@ -730,11 +774,11 @@ def session_others(task, inventory, tasks):
              if pane["session_name"] == session and pane_id not in ours}
     if (not panes or any(pane["task"] not in ("", task["id"]) for pane in inventory.values()
                          if pane["session_name"] == session)
-            or any(other["id"] != task["id"] and other.get("socket") == task["socket"]
+            or any(other["id"] != task["id"] and same_task_socket(other, task)
                    and other.get("session") == session for other in tasks)):
         return []
     # Asked only of a session that holds more, which few do.
-    found = session_panes(task["socket"], session)
+    found = session_panes(task_socket(task), session)
     if found is None:
         return []
     return [dict(pane=pane_id, window=pane["index"], command=found[pane_id]["command"], pid=found[pane_id]["pid"])
@@ -776,10 +820,10 @@ def close_others(task, named):
         return
     for other in named:
         pane_id = other.get("pane") if isinstance(other, dict) else None
-        pane = (session_panes(task["socket"], session) or {}).get(pane_id) if isinstance(pane_id, str) else None
+        pane = (session_panes(task_socket(task), session) or {}).get(pane_id) if isinstance(pane_id, str) else None
         if (pane and pane["pid"] is not None and other.get("pid") == pane["pid"] and not pane["linked"]
                 and pane["task"] in ("", task["id"])):
-            tmux(task["socket"], "kill-pane", "-t", pane_id, check=False)
+            tmux(task_socket(task), "kill-pane", "-t", pane_id, check=False)
 
 
 def close_panes(task, inventory, check=True):
@@ -787,16 +831,16 @@ def close_panes(task, inventory, check=True):
     now: each one's window with it, unless something else is in that window,
     which stays. INVENTORY may be from before a slow step, as a merge, and a
     read now says what is there, if tmux answers."""
-    current = pane_inventory(task["socket"])
+    current = pane_inventory(task_socket(task))
     inventory = inventory if current is None else current
     ours = closing_panes(task, inventory)
     for window in sorted({inventory[pane_id]["window"] for pane_id in ours}):
         beside = {pane_id for pane_id, pane in inventory.items() if pane["window"] == window}
         if beside <= ours:
-            tmux(task["socket"], "kill-window", "-t", window, check=check)
+            tmux(task_socket(task), "kill-window", "-t", window, check=check)
         else:
             for pane_id in sorted(beside & ours):
-                tmux(task["socket"], "kill-pane", "-t", pane_id, check=check)
+                tmux(task_socket(task), "kill-pane", "-t", pane_id, check=check)
 
 
 def unmade(task):
@@ -2527,7 +2571,7 @@ def size_options(request):
 
 
 def spawn(store, task, resume=False, size=()):
-    socket = task["socket"]
+    socket = task_socket(task)
     session = task["session"]
     script = str(Path(__file__).resolve())
     task["runId"] = uuid.uuid4().hex
@@ -2543,7 +2587,8 @@ def spawn(store, task, resume=False, size=()):
     # The runner waits on the registry lock, held here, until its stable pane
     # ID is saved, so the agent starts only after this is done. tmux reads
     # the name and the directory as formats, where # starts one.
-    window_options = ["-P", "-F", "#{window_id}\t#{pane_id}\t#{window_index}\t#{pane_pid}\t#{session_name}",
+    window_options = ["-P", "-F", "#{window_id}\t#{pane_id}\t#{window_index}\t#{pane_pid}\t"
+                      "#{session_name}\t#{socket_path}",
                       "-n", task["name"].replace("#", "##"), "-c", task["worktree"].replace("#", "##"),
                       shlex.join(argv)]
     if tmux(socket, "has-session", "-t", "=" + session, check=False).returncode:
@@ -2558,7 +2603,11 @@ def spawn(store, task, resume=False, size=()):
         result = tmux(socket, "new-window", "-d", "-t", session + ":", *window_options)
     # Noted at once, so a failure from here on closes the window. tmux may
     # have changed the session's name, as it does ":" and ".".
-    window, pane, index, pid, session = result.stdout.strip().split("\t", 4)
+    window, pane, index, pid, session, path = result.stdout.rstrip("\n").split("\t", 5)
+    # tmux reports the socket actually used, even on a custom root.
+    if not os.path.isabs(path):
+        raise RoostError("tmux did not report an absolute socket path")
+    task["socketPath"] = socket = os.path.realpath(path)
     task.update(windowId=window, paneId=pane, windowIndex=int(index), session=session, panePid=int(pid),
                 status="starting", updatedAt=now(), error=None)
     # Before the agent starts, which is when it asks.
@@ -2588,9 +2637,11 @@ def prune_helpers(store):
         return  # A task whose helper is unknown might still call any of them.
     keep = {Path(__file__).resolve().name} | {Path(task["helper"]).name for task in tasks}
     cutoff = datetime.datetime.now().timestamp() - HELPER_KEEP_SECONDS
+    running = [command for _, command in processes().values() if ".py run " in command]
     for path in store.root.glob("remote-*.py"):
         with contextlib.suppress(OSError):
-            if path.name not in keep and path.stat().st_mtime < cutoff:
+            if (path.name not in keep and path.stat().st_mtime < cutoff
+                    and not any(str(path.resolve()) + " run " in command for command in running)):
                 path.unlink()
 
 
@@ -3324,7 +3375,7 @@ def abandon(store, task):
     # the offer of a record that names one (`taken_offers`).
     task.pop("offer", None)
     if task.get("windowId"):
-        tmux(task["socket"], "kill-window", "-t", task["windowId"], check=False)
+        tmux(task_socket(task), "kill-window", "-t", task["windowId"], check=False)
     # Never force-remove: a runner could already have written real work.
     # Git removes untracked files with it when your config's
     # status.showUntrackedFiles hides them, so they count here.
@@ -3660,9 +3711,18 @@ def list_tasks(store, request):
             tasks.append(task)
     taken_offers(store, tasks)
     inventories = {}
+    runners = None  # Read once, only for records from before socketPath.
     table = None  # The process table, read only when a request may have been approved.
     for task in tasks:
-        socket = task["socket"]
+        if not task.get("socketPath"):
+            if runners is None:
+                runners = task_runners({t["id"] for t in tasks if not t.get("socketPath")})
+            try:
+                locate_legacy_socket(store, task, runners, inventories)
+            except RoostError:
+                task["live"] = None
+                continue
+        socket = task_socket(task)
         if socket not in inventories:
             inventories[socket] = pane_inventory(socket)
         inventory = inventories[socket]
@@ -5270,6 +5330,108 @@ def task_environment(pid):
     return macos_environment(pid) if sys.platform == "darwin" else None
 
 
+# A runner's command ends in its task and run IDs. It can be on a server
+# other than the one the record names, after an older helper resumed it.
+RUNNER_COMMAND = re.compile(r"(?:/|^)(?:roost_remote|remote-[^/\s]+)\.py run .+ "
+                            r"([0-9a-f]{16}) [0-9a-f]{32}(?: resume)?$")
+
+
+def task_runners(task_ids, table=None):
+    """Live Roost runners by task ID, with their own tmux socket, if readable."""
+    runners = collections.defaultdict(dict)
+    for pid, (_, command) in (processes() if table is None else table).items():
+        match = RUNNER_COMMAND.search(command)
+        if match and match[1] in task_ids:
+            runners[match[1]][pid] = runner_socket(task_environment(pid))
+    return runners
+
+
+def candidate_sockets(task, runners):
+    """Sockets an older task could be on. Probe only its name in the
+    usual roots and the sockets of its actual runner processes."""
+    name = task["socket"]
+    paths = {tmux_path(name), tmux_path(name, "/tmp"),
+             tmux_path(name, str(Path.home() / ".tmux-sock"))}
+    paths.update(path for path in runners.values() if path)
+    return sorted(paths)
+
+
+def locate_legacy_socket(store, task, runners=None, inventories=None):
+    """Pin a pre-upgrade task only to a server with its owned pane.
+    An old runner without a verified owner is not a crashed agent to
+    resume. With no evidence it is alive, leave the name for the next
+    successful spawn, which records the socket it actually used."""
+    if task.get("socketPath"):
+        return
+    runners = (task_runners({task["id"]}) if runners is None else runners).get(task["id"], {})
+    inventories = {} if inventories is None else inventories
+    found, other = [], False
+    candidates = candidate_sockets(task, runners)
+    for path in candidates:
+        if path not in inventories:
+            inventories[path] = pane_inventory(path) if os.path.exists(path) else {}
+        inventory = inventories[path]
+        if inventory is None:
+            other = True
+        elif owned_pane(task, inventory):
+            found.append(path)
+        elif any(pane["task"] == task["id"] and not pane["dead"] for pane in inventory.values()):
+            other = True
+    if len(found) == 1:
+        task["socketPath"] = found[0]
+        store.save(task)
+    elif found or other or runners:
+        raise RoostError("Cannot locate the task's recorded tmux pane unambiguously; looked at %s. "
+                         "Check its other tmux servers before resuming or stopping" % ", ".join(candidates))
+
+
+def refuse_extra_panes(task, inventory):
+    """Do not resume or remove a task while another run could write into it.
+    A different socket may reuse a pane ID, so compare runner PIDs, not
+    pane IDs, across this host's servers. The tracked shell is not an
+    extra agent. Refuse rather than kill a run Roost no longer owns."""
+    ours = closing_panes(task, inventory)
+    extra = [pane["index"] for pane_id, pane in inventory.items()
+             if pane_id not in ours and pane_id != task.get("paneId")
+             and pane["task"] == task["id"] and not pane["dead"]
+             and (not pane["pid"] or
+                  ("ROOST_TASK_SHELL=" + task["id"]).encode() not in (task_environment(pane["pid"]) or ()))]
+    pane = owned_pane(task, inventory)
+    table = processes()
+    runners = task_runners({task["id"]}, table).get(task["id"], {})
+
+    def in_owned_pane(pid):
+        # A shell may have stayed as the pane's parent process instead of
+        # exec'ing the runner. Accept that runner only under the verified
+        # live pane's process, not merely for sharing its tmux pane ID.
+        if not pane or pane["dead"]:
+            return False
+        seen = set()
+        while pid and pid not in seen:
+            if pid == pane["pid"]:
+                return True
+            seen.add(pid)
+            pid = table.get(pid, (None, ""))[0]
+        return False
+
+    elsewhere = {pid: path for pid, path in runners.items() if not in_owned_pane(pid)}
+    paths = {path for path in elsewhere.values() if path}
+    # In the common two-root failure, a former runner might already have
+    # exited while its pane still holds a process. Inspect the known
+    # alternate servers too, without comparing their reused pane IDs.
+    current = task_socket(task)
+    current = os.path.realpath(current) if os.path.isabs(current) else tmux_path(current)
+    for path in candidate_sockets(task, runners):
+        if path != current and os.path.exists(path):
+            alternate = pane_inventory(path)
+            if alternate and any(p["task"] == task["id"] and not p["dead"] for p in alternate.values()):
+                paths.add(path)
+    if extra or elsewhere or paths:
+        where = ", ".join(sorted(paths))
+        raise RoostError("The task has another live pane%s; exit the extra run there, then try again"
+                         % (" on " + where if where else ""))
+
+
 def left_running(task_id, sessions, own):
     """The PIDs of what TASK_ID's stop ends, by this rule, the one place
     it is said:
@@ -5353,9 +5515,10 @@ def stop(store, task, inventory=None):
     """Close the agent's pane and shell, as `close_panes` does, and end what
     they left running (`end_left_running`). Work is kept."""
     # As they are now: INVENTORY may be from before a slow step.
-    current = pane_inventory(task["socket"])
+    current = pane_inventory(task_socket(task))
     if current is None:
         current = inventory if inventory is not None else inventory_for(task)
+    refuse_extra_panes(task, current)
     sessions = pane_sessions(task, current)
     # Noted before the panes close, with what an earlier stop noted: once
     # they have, nothing leads to a command still running in a session of
@@ -5448,7 +5611,7 @@ def agent_elsewhere(task, inventory, own, tasks):
     # the others' agents, and perhaps yours: as their panes say, or, for
     # one stopped, its record.
     if (any(pane["task"] not in ("", task["id"]) for _, pane in panes)
-            or any(other["id"] != task["id"] and other.get("socket") == task["socket"]
+            or any(other["id"] != task["id"] and same_task_socket(other, task)
                    and other.get("session") == task.get("session") for other in tasks)):
         return None
     live = sorted(((pane_id, pane) for pane_id, pane in panes if not pane["dead"] and pane["pid"]),
@@ -5472,6 +5635,7 @@ def resume(store, task, program_status=None, size=(), terminal_images=None):
     pane = owned_pane(task, inventory)
     if pane and not pane["dead"]:
         raise RoostError("The agent is still running; open the existing task")
+    refuse_extra_panes(task, inventory)
     elsewhere = agent_elsewhere(task, inventory, pane, store.all())
     if elsewhere:
         raise RoostError("The agent is running outside Roost in %s; exit it there, then resume" % elsewhere)
@@ -5642,7 +5806,7 @@ def rename(store, task, name):
     task["live"] = bool(pane and not pane["dead"])
     if pane:
         # A name may start with -, which tmux would take for an option.
-        tmux(task["socket"], "rename-window", "-t", pane["window"], "--", name.replace("#", "##"),
+        tmux(task_socket(task), "rename-window", "-t", pane["window"], "--", name.replace("#", "##"),
              check=False)
     return task
 
@@ -5709,21 +5873,21 @@ def send(store, task, text, force=False, send_id=None):
     if not text.strip():
         raise RoostError("Empty prompt")
     buffer = "roost-" + uuid.uuid4().hex
-    tmux(task["socket"], "load-buffer", "-b", buffer, "-", input=text)
+    tmux(task_socket(task), "load-buffer", "-b", buffer, "-", input=text)
     try:
         paste = ["-p", "-d", "-b", buffer, "-t", task["paneId"]]
         # tmux newer than 3.6 pastes a form feed as the two characters ^L
         # unless told -S, a flag older ones don't know and refuse before
         # they paste. Refused for another reason, or unanswered, it may
         # have pasted, so it is not pasted again.
-        raw = tmux(task["socket"], "paste-buffer", "-S", *paste, check=False) if "\f" in text else None
+        raw = tmux(task_socket(task), "paste-buffer", "-S", *paste, check=False) if "\f" in text else None
         if raw and raw.returncode and "unknown flag" not in raw.stderr:
             raise RoostError(raw.stderr.strip() or "tmux could not paste the prompt")
         if not raw or raw.returncode:
-            tmux(task["socket"], "paste-buffer", *paste)
-        tmux(task["socket"], "send-keys", "-t", task["paneId"], "Enter")
+            tmux(task_socket(task), "paste-buffer", *paste)
+        tmux(task_socket(task), "send-keys", "-t", task["paneId"], "Enter")
     finally:
-        tmux(task["socket"], "delete-buffer", "-b", buffer, check=False)
+        tmux(task_socket(task), "delete-buffer", "-b", buffer, check=False)
     if send_id:
         task["sendIds"] = (sent + [send_id])[-SEND_IDS_KEPT:]
         # It went, and a full disk is no reason to say otherwise.
@@ -6910,14 +7074,14 @@ def shell(store, task):
         check_worktree(store, task, branch=False)
         require_worktree(task)
         if pane and pane["dead"]:
-            tmux(task["socket"], "kill-pane", "-t", task["shellPaneId"])
+            tmux(task_socket(task), "kill-pane", "-t", task["shellPaneId"])
         # tmux reads the directory as a format, where # starts one.
         # Marked, as the agent is by ROOST_TASK_ID, so that stopping the
         # task ends what you leave running from it (`left_running`).
-        pane_id = tmux(task["socket"], "split-window", "-h", "-d", "-P", "-F", "#{pane_id}",
+        pane_id = tmux(task_socket(task), "split-window", "-h", "-d", "-P", "-F", "#{pane_id}",
                        "-e", "ROOST_TASK_SHELL=" + task["id"],
                        "-t", task["paneId"], "-c", task["worktree"].replace("#", "##")).stdout.strip()
-        tmux(task["socket"], "set-option", "-p", "-t", pane_id, "@roost_task_id", task["id"])
+        tmux(task_socket(task), "set-option", "-p", "-t", pane_id, "@roost_task_id", task["id"])
         task["shellPaneId"] = pane_id
     task.update(session=owner["session_name"], windowIndex=owner["index"], windowId=owner["window"])
     store.save(task)
@@ -8658,6 +8822,7 @@ def retire(store, task, merge=False, merged_head=None, squash=False, teardown=No
     began = time.monotonic()
     inventory = inventory_for(task)
     pane = owned_pane(task, inventory)
+    refuse_extra_panes(task, inventory)
     require_finished(task, pane)
     if task.get("paneId") in inventory and not pane:
         raise RoostError("Task's tmux ownership changed; stop or forget the task instead")
@@ -8719,6 +8884,7 @@ def retire(store, task, merge=False, merged_head=None, squash=False, teardown=No
         task = store.read_to_act_on(task["id"])
         try:
             inventory = inventory_for(task)
+            refuse_extra_panes(task, inventory)
             require_finished(task, owned_pane(task, inventory))
             require_offers_named(task, offers, "retiring")
             if worktree_exists:
@@ -8976,7 +9142,9 @@ def update(store, task):
     integration = task.get("integrationBranch")
     if not integration:
         raise RoostError("The task has no integration branch to update from")
-    require_finished(task, owned_pane(task, inventory_for(task)))
+    inventory = inventory_for(task)
+    refuse_extra_panes(task, inventory)
+    require_finished(task, owned_pane(task, inventory))
     if unmade(task):
         raise RoostError(UNMADE)
     worktree = check_worktree(store, task)
@@ -9247,8 +9415,13 @@ def forget(store, task, offers=None):
     The escape hatch for tasks Roost can no longer retire. OFFERS is the IDs
     of the offers the question named, and a task whose agent has offered
     another since is kept (`require_offers_named`)."""
-    inventory = pane_inventory(task["socket"])
+    inventory = pane_inventory(task_socket(task))
     pane = owned_pane(task, inventory) if inventory else None
+    # Forget deliberately remains an escape hatch if tmux cannot answer;
+    # it removes no Git work. On a readable server, keep the record if an
+    # extra run is known, rather than losing track of it.
+    if inventory is not None:
+        refuse_extra_panes(task, inventory)
     if pane and not pane["dead"]:
         raise RoostError("The agent is running; stop the task before forgetting it")
     require_offers_named(task, offers, "forgetting")
@@ -11663,7 +11836,8 @@ def runner(root, task_id, run_id, resume_conversation=False):
             # The request that made this window stopped before saying so:
             # nothing knows of it, so it mustn't stay once this exits.
             if os.environ.get("TMUX_PANE"):
-                tmux(task["socket"], "set-option", "-p", "-t", os.environ["TMUX_PANE"], "remain-on-exit", "off",
+                tmux(runner_socket([os.fsencode("TMUX=" + os.environ.get("TMUX", ""))])
+                     or task_socket(task), "set-option", "-p", "-t", os.environ["TMUX_PANE"], "remain-on-exit", "off",
                      check=False)
             return 0
     env = os.environ.copy()
@@ -11823,6 +11997,10 @@ def outgoing(result):
         if isinstance(task, dict) and "id" in task and "status" in task:
             task["repliedAt"] = replied
         if isinstance(task, dict):
+            if task.get("socketPath"):
+                # Emacs (including older clients) identifies the terminal by
+                # the socket it receives. New clients attach to this path.
+                task["socket"] = task_socket(task)
             for field in PRIVATE:
                 task.pop(field, None)
             if "offers" in task:
@@ -12007,6 +12185,9 @@ def answer(request):
                 if task["status"] == "retired":
                     raise RoostError("Task is retired")
                 require_not_removing(store, task, action)
+                if action in ("resume", "stop", "send", "shell", "inspect", "rename",
+                              "retire", "merge", "discard", "forget", "update", "attach"):
+                    locate_legacy_socket(store, task)
                 result = TASK_ACTIONS[action](store, task, request)
                 # Once it is finished, and not before, as one refused goes on.
                 if action in FINISHING and not request.get("dryRun"):

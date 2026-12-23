@@ -232,13 +232,14 @@ for HOST yourself is left as it is."
 
 (defun roost-ghostel-tmux--socket (host socket)
   "SOCKET on HOST as `ghostel-tmux-attach' takes it: a name, or a path.
-On a remote host, the path `roost--remote-tmux-socket-setup' puts
-it at, asked of the host once: Roost's helper runs that setup before
-tmux, and ghostel-tmux has no command to run first."
+A task's recorded absolute path needs no resolution. For an older
+remote record with a name, ask where `roost--remote-tmux-socket-setup' puts
+it: the helper runs that setup before tmux, and ghostel-tmux cannot."
   (if (not host)
       socket
     (roost-ghostel-tmux--prepare-host host)
-    (or (gethash (cons host socket) roost-ghostel-tmux--socket-paths)
+    (or (and (file-name-absolute-p socket) socket)
+        (gethash (cons host socket) roost-ghostel-tmux--socket-paths)
         (let ((default-directory (format "/ssh:%s:" host)))
           (with-temp-buffer
             ;; stdout alone, the record it marks between NULs: what
