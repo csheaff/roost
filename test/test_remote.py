@@ -71,6 +71,16 @@ class SocketIdentity(unittest.TestCase):
         self.assertEqual(roost.outgoing(dict(self.task))["socket"], self.first)
         self.assertEqual(self.task["socket"], "main")
 
+    def test_only_labels_can_be_supplied_when_creating_a_task(self):
+        for name in ("/tmp/another.sock", "../main", "foo/bar", "..", ".", "x\0y"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(roost.RoostError, "Invalid tmux socket name"):
+                    roost.make_task(unittest.mock.MagicMock(), dict(socket=name), None)
+                with self.assertRaisesRegex(roost.RoostError, "Invalid tmux socket name"):
+                    roost.tmux_path(name)
+        for name in ("main", "other name", "two\nlines"):
+            self.assertTrue(roost.valid_socket_label(name))
+
     def test_making_a_session_after_tmp_is_cleared_uses_the_old_root(self):
         with tempfile.TemporaryDirectory() as root:
             path = str(Path(root) / ("tmux-%d" % os.getuid()) / "main")

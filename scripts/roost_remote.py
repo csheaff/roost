@@ -287,12 +287,12 @@ def tmux(socket, *args, check=True, input=None, timeout=TMUX_SECONDS):
     # prints the tabs between fields, and what isn't ASCII, as underscores.
     option = "-S" if os.path.isabs(socket) else "-L"
     env = None
-    # /tmp may have been cleared since the task was stopped. Let tmux
-    # recreate its own private directory, on the recorded server's root,
-    # rather than falling back to the environment of the calling Emacs.
+    # For a recorded -L layout, let tmux check and (if /tmp was cleared)
+    # recreate its own private directory on exactly the recorded root.
+    # Roost need not inspect or create filesystem paths from task records.
     parent = Path(socket).parent
     if (option == "-S" and args and args[0] == "new-session"
-            and parent.name == "tmux-%d" % os.getuid() and not parent.exists()):
+            and parent.name == "tmux-%d" % os.getuid()):
         option, socket = "-L", Path(socket).name
         env = dict(os.environ, TMUX_TMPDIR=str(parent.parent))
     return execute(["tmux", "-u", option, socket, *args], check=check, input=input,
@@ -314,8 +314,16 @@ def same_task_socket(first, second):
     return task_socket(first) == task_socket(second)
 
 
+def valid_socket_label(name):
+    """Only tmux -L labels, never a path supplied in a create request."""
+    return (isinstance(name, str) and bool(name) and name not in (".", "..")
+            and "/" not in name and "\0" not in name)
+
+
 def tmux_path(name, root=None):
     """Name as tmux resolves -L under a root, or today's TMUX_TMPDIR."""
+    if not valid_socket_label(name):
+        raise RoostError("Invalid tmux socket name; set a name, not a path")
     return os.path.realpath(os.path.join(root or os.environ.get("TMUX_TMPDIR") or "/tmp",
                                         "tmux-%d" % os.getuid(), name))
 
@@ -500,7 +508,8 @@ def listable(task):
     """Whether TASK's record holds what listing it takes for granted."""
     return (all(isinstance(task.get(field), str) for field in RECORD_TEXT)
             and all(isinstance(task.get(field), (str, type(None))) for field in RECORD_OPTIONAL_TEXT)
-            and (not task.get("socketPath") or os.path.isabs(task["socketPath"]))
+            and valid_socket_label(task["socket"])
+            and (not task.get("socketPath") or (os.path.isabs(task["socketPath"]) and "\0" not in task["socketPath"]))
             and all(isinstance(task.get(field), (list, type(None))) for field in ("agentWorktrees", "agentMade")))
 
 
@@ -3006,6 +3015,9 @@ def make_task(store, request, create_id):
     attempt asked for beside one of its group made from other words is not
     made: the reply is that other task, marked `alreadyMade`, as `create`
     answers for a creation ID asked with before."""
+    socket = text(request.get("socket")) or "main"
+    if not valid_socket_label(socket):
+        raise RoostError("Invalid tmux socket name; set a name, not a path")
     began, asked = time.monotonic(), time.time()
     conversation = request.get("conversation") is True
     # Before anything is made.
@@ -3108,7 +3120,6 @@ def make_task(store, request, create_id):
     worktree = store.root / "worktrees" / repo_hash / (slug + "-" + task_id[:6])
     worktree.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     remember_repository(store, repo)
-    socket = text(request.get("socket")) or "main"
     prompt = text(request.get("prompt"))
     # The prompt is one argument to the agent, and Linux refuses one of 128 KB.
     if prompt and len(prompt.encode()) > PROMPT_ARGUMENT_LIMIT:
@@ -5369,7 +5380,9 @@ def locate_legacy_socket(store, task, runners=None, inventories=None):
     candidates = candidate_sockets(task, runners)
     for path in candidates:
         if path not in inventories:
-            inventories[path] = pane_inventory(path) if os.path.exists(path) else {}
+            # A probe never starts a server; tmux itself says whether the
+            # socket is absent, including when its parent no longer exists.
+            inventories[path] = pane_inventory(path)
         inventory = inventories[path]
         if inventory is None:
             other = True
@@ -5422,7 +5435,7 @@ def refuse_extra_panes(task, inventory):
     current = task_socket(task)
     current = os.path.realpath(current) if os.path.isabs(current) else tmux_path(current)
     for path in candidate_sockets(task, runners):
-        if path != current and os.path.exists(path):
+        if path != current:
             alternate = pane_inventory(path)
             if alternate and any(p["task"] == task["id"] and not p["dead"] for p in alternate.values()):
                 paths.add(path)
