@@ -1788,6 +1788,15 @@ A reply to create read before then can come after.")
   (dolist (field '(pushed alreadySent alreadyMade alreadyTold stale note repliedAt))
     (setq task (assq-delete-all field task)))
   (when-let* ((old (gethash (roost--key task) roost--tasks)))
+    ;; Pinning an older record to its server is not an agent event.  A
+    ;; late reply from before that migration can have the same updatedAt.
+    ;; Keep the verified path for this run; another run may have moved.
+    (when (and (roost--field old 'socketPath)
+               (not (roost--field task 'socketPath))
+               (stringp (roost--field old 'runId))
+               (equal (roost--field old 'runId) (roost--field task 'runId)))
+      (dolist (field '(socket socketPath))
+        (setq task (cons (assq field old) (assq-delete-all field task)))))
     ;; Looks and the agent's events move apart: the newer of each counts.
     (let ((looked (roost--newer-look old task)))
       (setq task (roost--kept-reviews

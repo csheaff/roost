@@ -8306,6 +8306,23 @@ CachedTasks.FindingCreateReplyLate.cfg found it."
        (should-not (gethash '("dev" "2222222222222222") roost--tasks))
        (should-not opened)))))
 
+(ert-deftest roost-late-legacy-reply-keeps-migrated-socket ()
+  ;; Migration is not an agent event, so both replies have the same updatedAt.
+  (roost-test--isolated
+   (let ((legacy (append '((runId . "old-run") (socket . "main"))
+                         (roost-test--task)))
+         (path "/tmp/old/tmux-1000/main"))
+     (roost--cache-task nil (append `((socket . ,path) (socketPath . ,path)) legacy))
+     (let ((late (roost--cache-task nil (copy-tree legacy))))
+       (should (equal (roost--field late 'socket) path))
+       (should (equal (roost--field late 'socketPath) path)))
+     ;; A new run from an old helper is not the one that was pinned.
+     (let ((fresh (roost--cache-task nil (append '((runId . "new-run")
+                                                  (updatedAt . "2099-01-01T00:00:00+00:00"))
+                                                legacy))))
+       (should (equal (roost--field fresh 'socket) "main"))
+       (should-not (roost--field fresh 'socketPath))))))
+
 (ert-deftest roost-a-poll-of-a-reply-it-cannot-read-is-reported-and-asked-again ()
   ;; The list a host sends is polled for, every few seconds: an error in
   ;; reading it would say nothing, and stop that host being asked again.
