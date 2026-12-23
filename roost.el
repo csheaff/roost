@@ -1787,6 +1787,11 @@ A reply to create read before then can come after.")
   (roost--note-host-clock host task)
   (dolist (field '(pushed alreadySent alreadyMade alreadyTold stale note repliedAt))
     (setq task (assq-delete-all field task)))
+  ;; An old helper passes unknown record fields through, even after it
+  ;; resumed the task on another server. Only a helper that supplies the
+  ;; verified path as the actual socket has confirmed the pin.
+  (unless (equal (roost--field task 'socketPath) (roost--field task 'socket))
+    (setq task (assq-delete-all 'socketPath task)))
   (when-let* ((old (gethash (roost--key task) roost--tasks)))
     ;; Pinning an older record to its server is not an agent event.  A
     ;; late reply from before that migration can have the same updatedAt.

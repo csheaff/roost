@@ -109,14 +109,22 @@ def text(value):
     return value if isinstance(value, str) and value else None
 
 
-def execute(argv, cwd=None, check=True, input=None, env=None, timeout=None):
+def execute(argv, cwd=None, check=True, input=None, env=None, timeout=None, preserve_newlines=False):
     """Run ARGV, for at most TIMEOUT seconds if given: then it is killed,
     and counts as having failed."""
     # A file name that is not UTF-8, possible on Linux, must not fail every
     # listing of the host: undecodable bytes are replaced, here and below.
     try:
-        result = subprocess.run(argv, cwd=cwd, input=input, text=True, errors="replace", env=env, timeout=timeout,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if preserve_newlines:
+            # tmux's socket path is a filename, not a line of text whose
+            # carriage returns can be translated by universal newlines.
+            result = subprocess.run(argv, cwd=cwd, input=None if input is None else input.encode(),
+                                    env=env, timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            result.stdout = result.stdout.decode(errors="replace")
+            result.stderr = result.stderr.decode(errors="replace")
+        else:
+            result = subprocess.run(argv, cwd=cwd, input=input, text=True, errors="replace", env=env, timeout=timeout,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except subprocess.TimeoutExpired:
         result = subprocess.CompletedProcess(argv, 124, "", "%s did not answer in %d seconds" % (argv[0], timeout))
     if check and result.returncode:
@@ -296,7 +304,8 @@ def tmux(socket, *args, check=True, input=None, timeout=TMUX_SECONDS):
         option, socket = "-L", Path(socket).name
         env = dict(os.environ, TMUX_TMPDIR=str(parent.parent))
     return execute(["tmux", "-u", option, socket, *args], check=check, input=input,
-                   timeout=timeout, env=env)
+                   timeout=timeout, env=env,
+                   preserve_newlines=bool(args and args[0] in ("new-session", "new-window")))
 
 
 def pinned_socket(task):

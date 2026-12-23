@@ -8309,17 +8309,23 @@ CachedTasks.FindingCreateReplyLate.cfg found it."
 (ert-deftest roost-late-legacy-reply-keeps-migrated-socket ()
   ;; Migration is not an agent event, so both replies have the same updatedAt.
   (roost-test--isolated
-   (let ((legacy (append '((runId . "old-run") (socket . "main"))
-                         (roost-test--task)))
+   (let ((legacy (append '((runId . "old-run")) (roost-test--task)))
          (path "/tmp/old/tmux-1000/main"))
-     (roost--cache-task nil (append `((socket . ,path) (socketPath . ,path)) legacy))
+     (roost--cache-task nil (append `((socket . ,path) (socketPath . ,path))
+                                    (assq-delete-all 'socket (copy-tree legacy))))
      (let ((late (roost--cache-task nil (copy-tree legacy))))
        (should (equal (roost--field late 'socket) path))
        (should (equal (roost--field late 'socketPath) path)))
-     ;; A new run from an old helper is not the one that was pinned.
-     (let ((fresh (roost--cache-task nil (append '((runId . "new-run")
-                                                  (updatedAt . "2099-01-01T00:00:00+00:00"))
-                                                legacy))))
+     ;; An older helper may pass through the field without using it.
+     (let ((late (roost--cache-task nil (append `((socketPath . ,path)) (copy-tree legacy)))))
+       (should (equal (roost--field late 'socket) path))
+       (should (equal (roost--field late 'socketPath) path)))
+     ;; A new run from an old helper is not the one that was pinned, even
+     ;; when that helper passes through the old pin's unknown field.
+     (let ((fresh (roost--cache-task nil (append `((runId . "new-run")
+                                                   (updatedAt . "2099-01-01T00:00:00+00:00")
+                                                   (socketPath . ,path))
+                                                 (assq-delete-all 'runId (assq-delete-all 'updatedAt (copy-tree legacy)))))))
        (should (equal (roost--field fresh 'socket) "main"))
        (should-not (roost--field fresh 'socketPath))))))
 

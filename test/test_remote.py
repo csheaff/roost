@@ -110,6 +110,20 @@ class SocketIdentity(unittest.TestCase):
         self.assertEqual(self.task["socketPath"], path)
         self.assertEqual(tmux.call_args.args[0], path)
 
+    def test_spawn_output_does_not_translate_carriage_returns_in_paths(self):
+        path = self.first + "\r"
+        output = "@0\t%0\t0\t123\troost-task\t" + path + "\n"
+        # Exercise the subprocess decoder as well as the spawn parser.
+        ran = roost.execute([sys.executable, "-c", "import sys; sys.stdout.buffer.write(" + repr(output.encode()) + ")"],
+                            preserve_newlines=True)
+        self.assertEqual(ran.stdout, output)
+        store = unittest.mock.MagicMock()
+        with patch.object(roost, "tmux", return_value=ran) as tmux, patch.object(roost, "enable_extended_keys"), \
+                patch.object(roost, "prune_helpers"):
+            roost.spawn(store, self.task)
+        self.assertEqual(self.task["socketPath"], path)
+        self.assertEqual(tmux.call_args.args[0], path)
+
     def test_untracked_shell_blocks_removal_but_not_stop(self):
         self.task.update(socketPath=self.first, socketRunId=self.run_id)
         self.task["shellPaneId"] = "%1"
