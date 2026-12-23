@@ -109,22 +109,14 @@ def text(value):
     return value if isinstance(value, str) and value else None
 
 
-def execute(argv, cwd=None, check=True, input=None, env=None, timeout=None, preserve_newlines=False):
+def execute(argv, cwd=None, check=True, input=None, env=None, timeout=None):
     """Run ARGV, for at most TIMEOUT seconds if given: then it is killed,
     and counts as having failed."""
     # A file name that is not UTF-8, possible on Linux, must not fail every
     # listing of the host: undecodable bytes are replaced, here and below.
     try:
-        if preserve_newlines:
-            # tmux's socket path is a filename, not a line of text whose
-            # carriage returns can be translated by universal newlines.
-            result = subprocess.run(argv, cwd=cwd, input=None if input is None else input.encode(),
-                                    env=env, timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            result.stdout = result.stdout.decode(errors="replace")
-            result.stderr = result.stderr.decode(errors="replace")
-        else:
-            result = subprocess.run(argv, cwd=cwd, input=input, text=True, errors="replace", env=env, timeout=timeout,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = subprocess.run(argv, cwd=cwd, input=input, text=True, errors="replace", env=env, timeout=timeout,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except subprocess.TimeoutExpired:
         result = subprocess.CompletedProcess(argv, 124, "", "%s did not answer in %d seconds" % (argv[0], timeout))
     if check and result.returncode:
@@ -303,9 +295,24 @@ def tmux(socket, *args, check=True, input=None, timeout=TMUX_SECONDS):
             and parent.name == "tmux-%d" % os.getuid()):
         option, socket = "-L", Path(socket).name
         env = dict(os.environ, TMUX_TMPDIR=str(parent.parent))
+    if args and args[0] in ("new-session", "new-window"):
+        # The spawn reply includes a filename. Do not let universal
+        # newline decoding translate carriage returns inside that path.
+        # Use the fixed tmux executable, never an arbitrary program.
+        try:
+            result = subprocess.run(["tmux", "-u", option, socket, *args],
+                                    input=None if input is None else input.encode(),
+                                    env=env, timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            result.stdout = result.stdout.decode(errors="replace")
+            result.stderr = result.stderr.decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            result = subprocess.CompletedProcess(["tmux"], 124, "", "tmux did not answer in %d seconds" % timeout)
+        if check and result.returncode:
+            raise RoostError(result.stderr.strip() or result.stdout.strip()
+                             or "Command failed: " + shlex.join(["tmux", "-u", option, socket, *args]))
+        return result
     return execute(["tmux", "-u", option, socket, *args], check=check, input=input,
-                   timeout=timeout, env=env,
-                   preserve_newlines=bool(args and args[0] in ("new-session", "new-window")))
+                   timeout=timeout, env=env)
 
 
 def pinned_socket(task):

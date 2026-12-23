@@ -84,10 +84,11 @@ class SocketIdentity(unittest.TestCase):
     def test_making_a_session_after_tmp_is_cleared_uses_the_old_root(self):
         with tempfile.TemporaryDirectory() as root:
             path = str(Path(root) / ("tmux-%d" % os.getuid()) / "main")
-            with patch.dict(os.environ, TMUX_TMPDIR="/different"), patch.object(roost, "execute") as execute:
+            ran = subprocess.CompletedProcess([], 0, b"", b"")
+            with patch.dict(os.environ, TMUX_TMPDIR="/different"), patch.object(roost.subprocess, "run", return_value=ran) as run:
                 roost.tmux(path, "new-session", "-d")
-                self.assertEqual(execute.call_args.args[0], ["tmux", "-u", "-L", "main", "new-session", "-d"])
-                self.assertEqual(execute.call_args.kwargs["env"]["TMUX_TMPDIR"], root)
+                self.assertEqual(run.call_args.args[0], ["tmux", "-u", "-L", "main", "new-session", "-d"])
+                self.assertEqual(run.call_args.kwargs["env"]["TMUX_TMPDIR"], root)
                 self.assertEqual(os.environ["TMUX_TMPDIR"], "/different")
 
     def test_new_spawn_records_the_server_tmux_reports(self):
@@ -113,9 +114,14 @@ class SocketIdentity(unittest.TestCase):
     def test_spawn_output_does_not_translate_carriage_returns_in_paths(self):
         path = self.first + "\r"
         output = "@0\t%0\t0\t123\troost-task\t" + path + "\n"
-        # Exercise the subprocess decoder as well as the spawn parser.
-        ran = roost.execute([sys.executable, "-c", "import sys; sys.stdout.buffer.write(" + repr(output.encode()) + ")"],
-                            preserve_newlines=True)
+        # Exercise the actual tmux-creation output decoder with a fake
+        # executable, without opening a server or touching real tasks.
+        with tempfile.TemporaryDirectory() as root:
+            fake = Path(root) / "tmux"
+            fake.write_text("#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(" + repr(output.encode()) + ")\n")
+            fake.chmod(0o700)
+            with patch.dict(os.environ, PATH=root + os.pathsep + os.environ["PATH"]):
+                ran = roost.tmux("main", "new-session", "-d")
         self.assertEqual(ran.stdout, output)
         store = unittest.mock.MagicMock()
         with patch.object(roost, "tmux", return_value=ran) as tmux, patch.object(roost, "enable_extended_keys"), \
