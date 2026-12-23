@@ -13,6 +13,10 @@ needs you, and you review and merge their work with Magit.
 
 ![Emacs with three columns: Roost's sidebar listing nine agents on two hosts, the one you are on marked with a band, six ready, one working and one asking permission, with what it asks under it, and a button at its top that collapses it; that agent's Pi terminal, named local › spending-chart in its mode line, where it has read the chart it drew, and the bar chart shows above its reply; and the task's panel, which says to review its changes in Magit and lists the file it changed](docs/images/roost-hero.png)
 
+For a calmer graphical interface, [Bezel](https://github.com/csheaff/emacs-bezel)
+is an optional companion that styles Roost and the rest of Emacs
+(Emacs 30.1+ with SVG support).
+
 ## A task, start to finish
 
 1. **Start where the work is.** `C-c r c` on an Org heading, a region or an
@@ -24,6 +28,9 @@ needs you, and you review and merge their work with Magit.
    for you. Answer it in its own terminal.
 3. **Read what it said.** `C-c r V`, or Read in the task's panel, sets the
    conversation as a page in place of the terminal. Back brings it back.
+   Press `a` for the agent's recorded decisions; optionally
+   [ask another model](docs/manual.md#a-day-with-roost) about them
+   without interrupting the task.
 
    ![The same three columns, with the task's terminal swapped for its conversation set as a page: your question in a quiet bubble, then the agent's answer in a serif, a table of spending by category with each one's share, and a short list of what stands out; the panel's row of views ends in V Back](docs/images/roost-read.png)
 
@@ -89,6 +96,7 @@ straight.el, Doom, Emacs 29 and Evil.
 | `RET` | The agent's terminal | `m` | Merge, and retire it |
 | `e` | Send a prompt | `P` | Open a pull request |
 | `/` | Search conversations | `?` | Every command |
+| `a` | Decisions, and ask | `!` | Setup check |
 
 They work in the menu, and alone in the dashboard, the sidebar and a task's
 panel.
