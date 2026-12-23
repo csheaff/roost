@@ -1413,7 +1413,9 @@ Invariants:
   hand in the task's session (`agent_elsewhere`), or another live tagged
   pane or Roost runner (`refuse_extra_panes`). Stopping and finishing also
   refuse while these extra runs live or an alternate server cannot be
-  inspected, rather than deleting work underneath one. Explicit forget
+  inspected, rather than deleting work underneath one. Before removing
+  work, a live tagged shell left behind by moving the agent must also
+  be ended; plain stop leaves that shell as it was. Explicit forget
   remains a non-destructive escape hatch when tmux cannot answer; it
   leaves unverifiable panes alone. A pane ID on another server says
   nothing about ownership.

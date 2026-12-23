@@ -1288,6 +1288,9 @@ header line. A failed creation keeps the draft.
   the server's absolute socket path for each task, even if a later Emacs
   has a different `TMUX_TMPDIR`. If an older task still has another run,
   resume and removal refuse until you end the duplicate yourself.
+  Before removal, also close an old task shell left behind when you
+  moved the agent to another window; simply stopping the task leaves
+  such a shell alone.
   If a candidate server will not answer, Roost also refuses those
   actions; you can still explicitly forget the record, leaving Git work
   and any panes whose ownership it cannot verify alone.

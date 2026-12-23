@@ -2612,7 +2612,7 @@ def spawn(store, task, resume=False, size=()):
         result = tmux(socket, "new-window", "-d", "-t", session + ":", *window_options)
     # Noted at once, so a failure from here on closes the window. tmux may
     # have changed the session's name, as it does ":" and ".".
-    window, pane, index, pid, session, path = result.stdout.rstrip("\n").split("\t", 5)
+    window, pane, index, pid, session, path = result.stdout.removesuffix("\n").split("\t", 5)
     # tmux reports the socket actually used, even on a custom root.
     if not os.path.isabs(path):
         raise RoostError("tmux did not report an absolute socket path")
@@ -5403,17 +5403,19 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     return True
 
 
-def refuse_extra_panes(task, inventory, allow_unreadable=False):
+def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_shell=False):
     """Do not resume or remove a task while another run could write into it.
     A different socket may reuse a pane ID, so compare runner PIDs, not
     pane IDs, across this host's servers. The tracked shell is not an
-    extra agent. Refuse rather than kill a run Roost no longer owns."""
+    extra agent. An old shell left by moving the agent is allowed for
+    non-removal actions, but must be ended before removing the worktree.
+    Refuse rather than kill a run Roost no longer owns."""
     ours = closing_panes(task, inventory)
     extra = [pane["index"] for pane_id, pane in inventory.items()
              if pane_id not in ours and pane_id != task.get("paneId")
              and pane["task"] == task["id"] and not pane["dead"]
-             and (not pane["pid"] or
-                  ("ROOST_TASK_SHELL=" + task["id"]).encode() not in (task_environment(pane["pid"]) or ()))]
+             and not (allow_untracked_shell and pane["pid"] and
+                      ("ROOST_TASK_SHELL=" + task["id"]).encode() in (task_environment(pane["pid"]) or ()))]
     pane = owned_pane(task, inventory)
     table = processes()
     runners = task_runners({task["id"]}, table).get(task["id"], {})
@@ -5532,14 +5534,14 @@ def end_left_running(task_id, sessions, known=()):
     return sorted([pid, start] for pid, start in process_starts(left).items())
 
 
-def stop(store, task, inventory=None):
+def stop(store, task, inventory=None, removing=False):
     """Close the agent's pane and shell, as `close_panes` does, and end what
     they left running (`end_left_running`). Work is kept."""
     # As they are now: INVENTORY may be from before a slow step.
     current = pane_inventory(task_socket(task))
     if current is None:
         current = inventory if inventory is not None else inventory_for(task)
-    refuse_extra_panes(task, current)
+    refuse_extra_panes(task, current, allow_untracked_shell=not removing)
     sessions = pane_sessions(task, current)
     # Noted before the panes close, with what an earlier stop noted: once
     # they have, nothing leads to a command still running in a session of
@@ -5656,7 +5658,7 @@ def resume(store, task, program_status=None, size=(), terminal_images=None):
     pane = owned_pane(task, inventory)
     if pane and not pane["dead"]:
         raise RoostError("The agent is still running; open the existing task")
-    refuse_extra_panes(task, inventory)
+    refuse_extra_panes(task, inventory, allow_untracked_shell=True)
     elsewhere = agent_elsewhere(task, inventory, pane, store.all())
     if elsewhere:
         raise RoostError("The agent is running outside Roost in %s; exit it there, then resume" % elsewhere)
@@ -8928,7 +8930,7 @@ def retire(store, task, merge=False, merged_head=None, squash=False, teardown=No
     # With a merge's own time in it: `merge` says how much that was.
     store.note_time(task, "checks", time.monotonic() - began)
     with store.timed(task, "stop"):
-        stop(store, task, inventory)
+        stop(store, task, inventory, removing=True)
     # With the agent stopped, so nothing it writes goes uncounted, and,
     # for a worktree, once its teardown command has run, without the
     # registry lock, as copying files may take a while.
@@ -9164,7 +9166,7 @@ def update(store, task):
     if not integration:
         raise RoostError("The task has no integration branch to update from")
     inventory = inventory_for(task)
-    refuse_extra_panes(task, inventory)
+    refuse_extra_panes(task, inventory, allow_untracked_shell=True)
     require_finished(task, owned_pane(task, inventory))
     if unmade(task):
         raise RoostError(UNMADE)
@@ -9402,7 +9404,7 @@ def discard(store, task, expect=None, dry_run=False, teardown=None, told=None, o
             store.save(task)
     store.note_time(task, "checks", time.monotonic() - began)
     with store.timed(task, "stop"):
-        stop(store, task)
+        stop(store, task, removing=True)
     # Again, now that nothing the agent left running writes there: what it
     # wrote as you were asked, or since the count above, is counted too.
     with store.timed(task, "recount"):
@@ -9443,7 +9445,7 @@ def forget(store, task, offers=None, close_others_named=None):
     # it removes no Git work. On a readable server, keep the record if an
     # extra run is known, rather than losing track of it.
     if inventory is not None:
-        refuse_extra_panes(task, inventory, allow_unreadable=True)
+        refuse_extra_panes(task, inventory, allow_unreadable=True, allow_untracked_shell=True)
     if pane and not pane["dead"]:
         raise RoostError("The agent is running; stop the task before forgetting it")
     require_offers_named(task, offers, "forgetting")
@@ -12211,7 +12213,7 @@ def answer(request):
                     raise RoostError("Task is retired")
                 require_not_removing(store, task, action)
                 if action in ("resume", "stop", "send", "shell", "inspect", "rename",
-                              "retire", "merge", "discard", "update", "attach"):
+                              "retire", "merge", "discard", "update", "attach", "tell"):
                     locate_legacy_socket(store, task)
                 result = TASK_ACTIONS[action](store, task, request)
                 # Once it is finished, and not before, as one refused goes on.

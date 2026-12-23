@@ -100,6 +100,28 @@ class SocketIdentity(unittest.TestCase):
         self.assertEqual(store.save.call_args.args[0]["socketPath"], self.first)
         self.assertEqual(tmux.call_args.args[0], self.first)
 
+    def test_spawn_preserves_a_trailing_newline_in_the_socket_path(self):
+        store = unittest.mock.MagicMock()
+        path = self.first + "\n"
+        ran = subprocess.CompletedProcess([], 0, "@0\t%0\t0\t123\troost-task\t" + path + "\n", "")
+        with patch.object(roost, "tmux", return_value=ran) as tmux, patch.object(roost, "enable_extended_keys"), \
+                patch.object(roost, "prune_helpers"):
+            roost.spawn(store, self.task)
+        self.assertEqual(self.task["socketPath"], path)
+        self.assertEqual(tmux.call_args.args[0], path)
+
+    def test_untracked_shell_blocks_removal_but_not_stop(self):
+        self.task["socketPath"] = self.first
+        self.task["shellPaneId"] = "%1"
+        inventory = {"%0": self.pane, "%1": dict(self.pane, pid=456), "%2": dict(self.pane, pid=789)}
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "candidate_sockets", return_value=[]), \
+                patch.object(roost, "task_environment", return_value=[("ROOST_TASK_SHELL=" + self.id).encode()]):
+            roost.refuse_extra_panes(self.task, inventory, allow_untracked_shell=True)
+            with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                roost.refuse_extra_panes(self.task, inventory)
+            roost.refuse_extra_panes(self.task, {"%0": self.pane, "%1": inventory["%1"]})
+
     def test_legacy_lookup_uses_ownership_not_a_reused_pane_id(self):
         store = unittest.mock.MagicMock()
         inventories = {self.first: {"%0": self.pane},
@@ -5456,6 +5478,11 @@ class Lifecycle(unittest.TestCase):
         panes = roost.pane_inventory(self.socket)
         self.assertEqual(panes[shell["shellPaneId"]]["window"], pane["window"])
         self.assertIn(old, panes)
+        preview = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+        refused = self.request("discard", id=task["id"], expect=preview["commit"])
+        self.assertFalse(refused["ok"], refused)
+        self.assertIn("another live pane", refused["error"])
+        self.assertTrue(Path(task["worktree"]).is_dir())
         self.assertTrue(self.request("stop", id=task["id"])["ok"])
         self.assertEqual(list(roost.pane_inventory(self.socket)), [old])
 
@@ -7497,6 +7524,24 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(store.read(task["id"])["socketPath"], path)
                 self.assertIn("still running", self.request("resume", id=task["id"])["error"])
                 self.assertEqual(roost.pane_inventory(self.socket), {})
+
+    def test_tell_migrates_legacy_task_without_a_list_first(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                self.assertTrue(self.request("leave", id=task["id"], on=True)["ok"])
+                store = roost.Store(str(self.state))
+                record = store.read(task["id"])
+                path = record.pop("socketPath")
+                store.save(record)
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                told = self.tell_agent(task)
+                self.assertTrue(told["ok"], told)
+                self.assertEqual(store.read(task["id"])["socketPath"], path)
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                line = "Roost: 2 checks failed on #12. Fix them."
+                self.wait_for_pastes(task, line, 1)
+                self.assertEqual(self.pastes(task, line), 1)
 
     def test_duplicate_runner_on_a_second_server_blocks_removal(self):
         with self.two_socket_directories() as (a, b):
@@ -11351,9 +11396,9 @@ print(json.dumps(dict(data=data)))
         (aside / "draft").write_text("not committed\n")
         stop = roost.stop
 
-        def back(*args):
+        def back(*args, **kwargs):
             os.rename(aside, wt)
-            return stop(*args)
+            return stop(*args, **kwargs)
         with patch.object(roost, "stop", back):
             self.assertIn("checked out in another worktree", self.request("merge", id=task["id"])["error"])
         self.assertEqual((wt / "draft").read_text(), "not committed\n")
