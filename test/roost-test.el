@@ -8329,6 +8329,30 @@ CachedTasks.FindingCreateReplyLate.cfg found it."
        (should (equal (roost--field fresh 'socket) "main"))
        (should-not (roost--field fresh 'socketPath))))))
 
+(ert-deftest roost-socket-pin-survives-newer-events-in-either-order ()
+  (dolist (pin-first '(nil t))
+    (roost-test--isolated
+     (let* ((path "/tmp/old/tmux-1000/main")
+            (pinned (append `((runId . "same-run") (socket . ,path) (socketPath . ,path))
+                            (assq-delete-all 'socket (roost-test--task))))
+            (legacy (append '((runId . "same-run") (updatedAt . "2026-10-03T20:01:00+00:00"))
+                            (assq-delete-all 'updatedAt (roost-test--task nil "running")))))
+       (roost--cache-task nil (copy-tree (if pin-first pinned legacy)))
+       (let ((merged (roost--cache-task nil (copy-tree (if pin-first legacy pinned)))))
+         (should (equal (roost--field merged 'updatedAt) "2026-10-03T20:01:00+00:00"))
+         (should (equal (roost--field merged 'status) "running"))
+         (should (equal (roost--field merged 'socket) path))
+         (should (equal (roost--field merged 'socketPath) path)))
+       ;; A late verified path from another run cannot replace the label
+       ;; of a newer run, even if both replies name the same task.
+       (let ((new-run (copy-tree legacy)))
+         (setf (alist-get 'runId new-run) "different-run")
+         (setf (alist-get 'updatedAt new-run) "2026-10-03T20:02:00+00:00")
+         (roost--cache-task nil new-run)
+         (let ((late (roost--cache-task nil (copy-tree pinned))))
+           (should (equal (roost--field late 'socket) "main"))
+           (should-not (roost--field late 'socketPath))))))))
+
 (ert-deftest roost-a-poll-of-a-reply-it-cannot-read-is-reported-and-asked-again ()
   ;; The list a host sends is polled for, every few seconds: an error in
   ;; reading it would say nothing, and stop that host being asked again.

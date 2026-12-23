@@ -1793,17 +1793,11 @@ A reply to create read before then can come after.")
   (unless (equal (roost--field task 'socketPath) (roost--field task 'socket))
     (setq task (assq-delete-all 'socketPath task)))
   (when-let* ((old (gethash (roost--key task) roost--tasks)))
-    ;; Pinning an older record to its server is not an agent event.  A
-    ;; late reply from before that migration can have the same updatedAt.
-    ;; Keep the verified path for this run; another run may have moved.
-    (when (and (roost--field old 'socketPath)
-               (not (roost--field task 'socketPath))
-               (stringp (roost--field old 'runId))
-               (equal (roost--field old 'runId) (roost--field task 'runId)))
-      (dolist (field '(socket socketPath))
-        (setq task (cons (assq field old) (assq-delete-all field task)))))
-    ;; Looks and the agent's events move apart: the newer of each counts.
-    (let ((looked (roost--newer-look old task)))
+    ;; Pinning an older record is not an agent event. Keep a verified
+    ;; socket from either reply for this run, independently of which
+    ;; reply has the newer event. A different run may have moved.
+    (let ((pin (if (roost--field task 'socketPath) task old))
+          (looked (roost--newer-look old task)))
       (setq task (roost--kept-reviews
                   (roost--newer-look (roost--newer-left
                                       (roost--newer-shown
@@ -1816,7 +1810,14 @@ A reply to create read before then can come after.")
                                        old)
                                       old)
                                      looked)
-                  old))))
+                  old))
+      (when (and (not (roost--field task 'socketPath))
+                 (roost--field pin 'socketPath)
+                 (equal (roost--field pin 'socketPath) (roost--field pin 'socket))
+                 (stringp (roost--field pin 'runId))
+                 (equal (roost--field pin 'runId) (roost--field task 'runId)))
+        (dolist (field '(socket socketPath))
+          (setq task (cons (assq field pin) (assq-delete-all field task)))))))
   (roost--note-events task (gethash (roost--key task) roost--tasks))
   (let* ((key (roost--key task))
          (old (gethash key roost--tasks))
