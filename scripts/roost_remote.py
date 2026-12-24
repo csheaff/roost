@@ -534,6 +534,7 @@ def listable(task):
             and valid_socket_label(task["socket"])
             and (not task.get("socketPath") or (os.path.isabs(task["socketPath"]) and "\0" not in task["socketPath"]))
             and all(isinstance(task.get(field), (list, type(None))) for field in ("agentWorktrees", "agentMade"))
+            and isinstance(task.get("unlocatedAlternateRun", False), bool)
             and all(isinstance(task.get(field, []), list) and
                     all(isinstance(path, str) and os.path.isabs(path) and "\0" not in path
                         for path in task.get(field, []))
@@ -3758,13 +3759,17 @@ def list_tasks(store, request):
     taken_offers(store, tasks)
     inventories = {}
     runners = None  # Read once, only for records without a verified socket.
+    runner_table, shell_sockets = None, None
     runner_scan_failed = False
     table = None  # The process table, read only when a request may have been approved.
     for task in tasks:
         if not pinned_socket(task):
             if runners is None and not runner_scan_failed:
                 try:
-                    runners = task_runners({t["id"] for t in tasks if not pinned_socket(t)})
+                    ids = {t["id"] for t in tasks if not pinned_socket(t)}
+                    runner_table = processes(required=True)
+                    runners = task_runners(ids, runner_table)
+                    shell_sockets = task_shell_sockets(ids, runner_table)
                 except (RoostError, OSError):
                     runner_scan_failed = True
             if runner_scan_failed:
@@ -3775,7 +3780,8 @@ def list_tasks(store, request):
             # not hide the other tasks on the host.
             located = dict(task)
             try:
-                locate_legacy_socket(store, located, runners, inventories)
+                locate_legacy_socket(store, located, runners, inventories,
+                                     table=runner_table, shell_sockets=shell_sockets)
             except (RoostError, OSError):
                 task["live"] = None
                 continue
@@ -5413,13 +5419,63 @@ def task_runners(task_ids, table=None):
     return runners
 
 
-def candidate_sockets(task, runners):
+def task_shell_sockets(task_ids, table):
+    """Discover sockets of supporting task shells even after their runner
+    exits. A live tmux pane is a terminal session leader, including when
+    the shell execs a build. Inspect only leaders, not every descendant.
+    Match the environment marker, not the command name or arguments."""
+    sockets = collections.defaultdict(set)
+    for pid in table:
+        try:
+            if os.getsid(pid) != pid:
+                continue
+        except OSError:
+            continue
+        env = task_environment(pid) or ()
+        for entry in env:
+            if entry.startswith(b"ROOST_TASK_SHELL="):
+                task_id = os.fsdecode(entry[len(b"ROOST_TASK_SHELL="):])
+                if task_id in task_ids:
+                    path = runner_socket(env)
+                    if path:
+                        sockets[task_id].add(path)
+    return sockets
+
+
+def in_pane_process(pid, pane, table):
+    """Accept a runner only under the verified live pane's process."""
+    if not pane or pane["dead"]:
+        return False
+    seen = set()
+    while pid and pid not in seen:
+        if pid == pane["pid"]:
+            return True
+        seen.add(pid)
+        pid = table.get(pid, (None, ""))[0]
+    return False
+
+
+def remember_unlocated_run(store, task):
+    if not task.get("unlocatedAlternateRun"):
+        task["unlocatedAlternateRun"] = True
+        if store is not None:
+            store.save(task)
+
+
+def require_located_runs(task, allow_unreadable):
+    if task.get("unlocatedAlternateRun") and not allow_unreadable:
+        raise RoostError("Roost could not locate another observed run; check and end it in tmux. "
+                         "Forget the task to leave its Git work and unverified panes alone")
+
+
+def candidate_sockets(task, runners, shell_paths=()):
     """Sockets an older task could be on. Probe only its name in the
-    usual roots and the sockets of its actual runner processes."""
+    usual roots and the sockets of its actual runners and task shells."""
     name = task["socket"]
     paths = {tmux_path(name), tmux_path(name, "/tmp"),
              tmux_path(name, str(Path.home() / ".tmux-sock"))}
     paths.update(path for path in runners.values() if path)
+    paths.update(shell_paths)
     paths.update(task.get("alternateSocketPaths", []))
     paths.update(task.get("unverifiedSocketPaths", []))
     # A previous run may have left a live pane on a nonstandard root.
@@ -5446,7 +5502,8 @@ def remember_socket_paths(store, task, alternates, unverified):
         store.save(task)
 
 
-def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unreadable=False):
+def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unreadable=False,
+                         table=None, shell_sockets=None):
     """Pin a pre-upgrade task only to a server with its owned pane.
     An old runner without a verified owner is not a crashed agent to
     resume. With no evidence it is alive, leave the name for the next
@@ -5456,7 +5513,10 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     if pinned_socket(task):
         return True
     previous = task.get("socketPath")
-    runners = (task_runners({task["id"]}) if runners is None else runners).get(task["id"], {})
+    table = processes(required=True) if table is None else table
+    runners = (task_runners({task["id"]}, table) if runners is None else runners).get(task["id"], {})
+    shell_paths = (task_shell_sockets({task["id"]}, table) if shell_sockets is None
+                   else shell_sockets).get(task["id"], set())
     inventories = {} if inventories is None else inventories
     found, other, unreadable = [], False, False
     remembered = set(task.get("alternateSocketPaths", []))
@@ -5464,7 +5524,7 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     runner_paths = {path for path in runners.values() if path}
     active_alternates = set()
     unverified = set()
-    candidates = candidate_sockets(task, runners)
+    candidates = candidate_sockets(task, runners, shell_paths)
     for path in candidates:
         if path not in inventories:
             # A probe never starts a server; tmux itself says whether the
@@ -5475,14 +5535,14 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
             unreadable = True
             if path in remembered:
                 active_alternates.add(path)
-            elif path in suspect or path in runner_paths:
+            elif path in suspect or path in runner_paths or path in shell_paths:
                 unverified.add(path)
         elif owned_pane(task, inventory):
             found.append(path)
         elif any(pane["task"] == task["id"] and not pane["dead"] for pane in inventory.values()):
             other = True
             active_alternates.add(path)
-        elif path in runner_paths:
+        elif path in runner_paths or path in shell_paths:
             # The runner is live even if no pane matching the record was
             # identified. Keep probing its socket until it is accounted for.
             if path in remembered:
@@ -5502,17 +5562,33 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     # verified owner, are positive evidence that must survive a retry.
     if found or len(runners) > 1:
         active_alternates.update(runner_paths - set(found))
+    # A live tagged shell on a server without our owner is evidence of
+    # work there, even if the runner is gone or the inventory unreadable.
+    active_alternates.update(shell_paths - set(found))
+    missing = {pid for pid, path in runners.items() if not path}
+    if len(found) == 1:
+        owner = owned_pane(task, inventories[found[0]])
+        missing = {pid for pid in missing if not in_pane_process(pid, owner, table)}
+        unlocated = bool(missing)
+    else:
+        unlocated = bool(missing and len(runners) > 1)
+    if unlocated:
+        remember_unlocated_run(store, task)
     # A record predating panePid can match the same tagged pane ID on
     # multiple servers. None can be picked as the owner; retain them all
     # until the conflicting panes are confirmed gone.
     if len(found) > 1:
         active_alternates.update(found)
     remember_socket_paths(store, task, active_alternates, unverified)
+    if unlocated:
+        raise RoostError("Roost could not locate another live run unambiguously; check its tmux servers")
+    require_located_runs(task, allow_unreadable)
     if len(found) == 1 and not prior_unsafe and not other and not active_alternates:
         task["socketPath"] = found[0]
         task["socketRunId"] = task.get("runId")
         store.save(task)
-    elif allow_unreadable and unreadable and not found and not other and not active_alternates and len(runners) <= 1:
+    elif (allow_unreadable and (unreadable or task.get("unlocatedAlternateRun"))
+          and not found and not other and not active_alternates and len(runners) <= 1):
         # Forget cannot establish a pane on an unreadable server. A
         # second detected runner is still positive evidence of a duplicate.
         return False
@@ -5545,24 +5621,15 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
     table = processes(required=True)
     runners = task_runners({task["id"]}, table).get(task["id"], {})
 
-    def in_owned_pane(pid):
-        # A shell may have stayed as the pane's parent process instead of
-        # exec'ing the runner. Accept that runner only under the verified
-        # live pane's process, not merely for sharing its tmux pane ID.
-        if not pane or pane["dead"]:
-            return False
-        seen = set()
-        while pid and pid not in seen:
-            if pid == pane["pid"]:
-                return True
-            seen.add(pid)
-            pid = table.get(pid, (None, ""))[0]
-        return False
-
+    shell_paths = task_shell_sockets({task["id"]}, table).get(task["id"], set())
     elsewhere = {pid: path for pid, path in runners.items()
-                 if not in_owned_pane(pid) and
+                 if not in_pane_process(pid, pane, table) and
                  (not unknown or len(runners) > 1 or path and path != current)}
+    unlocated = any(not path for path in elsewhere.values())
+    if unlocated:
+        remember_unlocated_run(store, task)
     paths = {path for path in elsewhere.values() if path}
+    paths.update(shell_paths - {current})
     # In the common two-root failure, a former runner might already have
     # exited while its pane still holds a process. Inspect the known
     # alternate servers too, without comparing their reused pane IDs.
@@ -5570,7 +5637,7 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
     suspect = set(task.get("unverifiedSocketPaths", []))
     unverified = set()
     unreadable = []
-    for path in candidate_sockets(task, runners):
+    for path in candidate_sockets(task, runners, shell_paths):
         if path != current:
             alternate = pane_inventory(path)
             if alternate is None:
@@ -5584,6 +5651,7 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
                 paths.add(path)
     if store is not None:
         remember_socket_paths(store, task, paths - {current}, unverified)
+    require_located_runs(task, allow_unreadable)
     if unreadable:
         raise RoostError("tmux did not answer on alternate socket %r; check it before resuming or removing the task"
                          % unreadable[0])
@@ -12151,7 +12219,8 @@ def require_not_removing(store, task, action):
 
 # Kept in task records for the helper's own use, and not sent to Emacs.
 PRIVATE = ("lastReply", "transcript", "requestFrom", "requestCall", "requestQuestion", "activityFrom", "hookAt",
-           "panePid", "endedRun", "integrating", "deletingBranch", "socketRunId", "alternateSocketPaths", "unverifiedSocketPaths")
+           "panePid", "endedRun", "integrating", "deletingBranch", "socketRunId", "alternateSocketPaths", "unverifiedSocketPaths",
+           "unlocatedAlternateRun")
 
 
 def outgoing(result):

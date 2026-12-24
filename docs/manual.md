@@ -1293,7 +1293,10 @@ header line. A failed creation keeps the draft.
   such a shell alone.
   If a candidate server will not answer, Roost also refuses those
   actions; you can still explicitly forget the record, leaving Git work
-  and any panes whose ownership it cannot verify alone.
+  and any panes whose ownership it cannot verify alone. If Roost saw an
+  extra runner but could not establish its socket, it retains that warning
+  even after the runner disappears. End any remaining runs by hand and
+  use `X` to forget the record without deleting Git work.
 - `roost-sidebar-width` (30), `roost-task-panel-width` (44): the sidebar and
   the panel docked beside a task's terminal. Drag either's edge to change it
   for every task, until Emacs exits; a task's workspace doesn't keep its own.
