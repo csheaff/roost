@@ -179,7 +179,14 @@ class SocketIdentity(unittest.TestCase):
                 with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
                     roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.second}}, inventories)
             self.assertEqual(self.task["socketPath"], self.first)
-            store.save.assert_not_called()
+            self.assertEqual(self.task["socketRunId"], "c" * 32)
+            if prior is None:
+                store.save.assert_not_called()
+            else:
+                # Seeing a live alternate is evidence to retain; it must
+                # never replace the existing primary pin during migration.
+                self.assertIn(self.first, self.task["alternateSocketPaths"])
+                store.save.assert_called_once()
 
     def test_alternate_runner_blocks_stop_even_with_a_reused_pane_id(self):
         self.task.update(socketPath=self.second, socketRunId=self.run_id)
@@ -320,6 +327,116 @@ class SocketIdentity(unittest.TestCase):
                     result = roost.forget(store, store.read(self.task_id))
                     self.assertEqual(result["status"], "forgotten")
                     self.assertIsNone(store.recorded(self.task_id))
+
+    def test_legacy_runner_discovered_unreadable_socket_survives_retry_without_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            store.save(task)
+            alternate = self.second
+            inventories = {self.first: {}, alternate: None}
+            runners = {self.task_id: {456: alternate}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                    patch.object(roost, "untrash", return_value=[]) as untrash:
+                with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(alternate, record.get("unverifiedSocketPaths", []))
+                self.assertNotIn("unverifiedSocketPaths", roost.outgoing(dict(record)))
+                runners.clear()
+                # No owner, no runner, and still no inventory cannot establish
+                # the worktree is safe. Re-read the task as a separate request.
+                with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                inventories[alternate] = {"%1": dict(self.pane, pid=456)}
+                with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(alternate, record["alternateSocketPaths"])
+                self.assertNotIn(alternate, record.get("unverifiedSocketPaths", []))
+                inventories[alternate] = None
+                with self.assertRaises(roost.RoostError):
+                    roost.forget(store, store.read_to_act_on(self.task_id))
+                untrash.assert_not_called()
+                # A readable inventory with no task pane and no runner clears
+                # the evidence, even for an older record with no owner.
+                inventories[alternate] = {}
+                self.assertTrue(roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id)))
+                self.assertNotIn("alternateSocketPaths", store.read_to_act_on(self.task_id))
+
+    def test_one_unverified_discovered_socket_does_not_disable_explicit_forget(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            store.save(task)
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", return_value={self.task_id: {456: self.second}}), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: None if path == self.second else {}), \
+                    patch.object(roost, "untrash", return_value=[]), \
+                    patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(self.second, record["unverifiedSocketPaths"])
+                self.assertEqual(roost.forget(store, record)["status"], "forgotten")
+                close.assert_not_called()
+                others.assert_not_called()
+
+    def test_unverified_socket_survives_primary_pin_then_blocks_destructive_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            store.save(task)
+            inventories = {self.first: {}, self.second: None}
+            runners = {self.task_id: {456: self.second}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})):
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                runners.clear()
+                # The genuine owner becomes readable; the earlier uncertain
+                # candidate still has no readable inventory.
+                inventories[self.first] = {"%0": self.pane}
+                record = store.read_to_act_on(self.task_id)
+                self.assertTrue(roost.locate_legacy_socket(store, record))
+                self.assertEqual(record["socketPath"], self.first)
+                self.assertIn(self.second, record["unverifiedSocketPaths"])
+                # An ordinary removal/stop is refused, unlike explicit forget.
+                with self.assertRaisesRegex(roost.RoostError, "alternate socket"):
+                    roost.refuse_extra_panes(store.read_to_act_on(self.task_id), inventories[self.first], store=store)
+                self.assertIn(self.second, store.read_to_act_on(self.task_id)["unverifiedSocketPaths"])
+                inventories[self.second] = {"%1": dict(self.pane, pid=456)}
+                with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                    roost.refuse_extra_panes(store.read_to_act_on(self.task_id), inventories[self.first], store=store)
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(self.second, record["alternateSocketPaths"])
+                self.assertNotIn(self.second, record.get("unverifiedSocketPaths", []))
+                inventories[self.second] = {}
+                roost.refuse_extra_panes(record, inventories[self.first], store=store)
+                self.assertNotIn("alternateSocketPaths", store.read_to_act_on(self.task_id))
+
+    def test_known_alternate_not_downgraded_while_runner_still_lives(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40,
+                        alternateSocketPaths=[self.second])
+            store.save(task)
+            inventories = {self.first: {}, self.second: {}}
+            runners = {self.task_id: {456: self.second}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                    patch.object(roost, "untrash", return_value=[]) as untrash:
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                self.assertIn(self.second, store.read_to_act_on(self.task_id).get("alternateSocketPaths", []))
+                inventories[self.second] = None
+                with self.assertRaises(roost.RoostError):
+                    roost.forget(store, store.read_to_act_on(self.task_id))
+                untrash.assert_not_called()
 
     def test_runner_below_the_panes_shell_is_the_owned_run(self):
         self.task.update(socketPath=self.first, socketRunId=self.run_id)

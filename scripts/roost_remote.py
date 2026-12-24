@@ -534,9 +534,10 @@ def listable(task):
             and valid_socket_label(task["socket"])
             and (not task.get("socketPath") or (os.path.isabs(task["socketPath"]) and "\0" not in task["socketPath"]))
             and all(isinstance(task.get(field), (list, type(None))) for field in ("agentWorktrees", "agentMade"))
-            and isinstance(task.get("alternateSocketPaths", []), list)
-            and all(isinstance(path, str) and os.path.isabs(path) and "\0" not in path
-                    for path in task.get("alternateSocketPaths", [])))
+            and all(isinstance(task.get(field, []), list) and
+                    all(isinstance(path, str) and os.path.isabs(path) and "\0" not in path
+                        for path in task.get(field, []))
+                    for field in ("alternateSocketPaths", "unverifiedSocketPaths")))
 
 
 def own_record(record, task_id):
@@ -5400,23 +5401,29 @@ def candidate_sockets(task, runners):
              tmux_path(name, str(Path.home() / ".tmux-sock"))}
     paths.update(path for path in runners.values() if path)
     paths.update(task.get("alternateSocketPaths", []))
+    paths.update(task.get("unverifiedSocketPaths", []))
     # A previous run may have left a live pane on a nonstandard root.
     if task.get("socketPath"):
         paths.add(task["socketPath"])
     return sorted(paths)
 
 
-def remember_alternate_sockets(store, task, paths):
-    """Retain evidence of a live extra pane across actions, even if the
-    runner used to discover its nonstandard socket exits."""
-    paths = sorted(paths)
-    if paths != task.get("alternateSocketPaths", []):
-        if paths:
-            task["alternateSocketPaths"] = paths
-        else:
-            task.pop("alternateSocketPaths", None)
-        if store is not None:
-            store.save(task)
+def remember_socket_paths(store, task, alternates, unverified):
+    """Retain discovered sockets across actions until they can be checked.
+    Distinguish evidence of another run from a location we could not verify:
+    explicit forget is allowed only for the latter when no duplicate is known."""
+    changed = False
+    for field, paths in (("alternateSocketPaths", alternates),
+                         ("unverifiedSocketPaths", unverified - alternates)):
+        paths = sorted(paths)
+        if paths != task.get(field, []):
+            if paths:
+                task[field] = paths
+            else:
+                task.pop(field, None)
+            changed = True
+    if changed and store is not None:
+        store.save(task)
 
 
 def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unreadable=False):
@@ -5433,7 +5440,10 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     inventories = {} if inventories is None else inventories
     found, other, unreadable = [], False, False
     remembered = set(task.get("alternateSocketPaths", []))
+    suspect = set(task.get("unverifiedSocketPaths", []))
+    runner_paths = {path for path in runners.values() if path}
     active_alternates = set()
+    unverified = set()
     candidates = candidate_sockets(task, runners)
     for path in candidates:
         if path not in inventories:
@@ -5445,11 +5455,20 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
             unreadable = True
             if path in remembered:
                 active_alternates.add(path)
+            elif path in suspect or path in runner_paths:
+                unverified.add(path)
         elif owned_pane(task, inventory):
             found.append(path)
         elif any(pane["task"] == task["id"] and not pane["dead"] for pane in inventory.values()):
             other = True
             active_alternates.add(path)
+        elif path in runner_paths:
+            # The runner is live even if no pane matching the record was
+            # identified. Keep probing its socket until it is accounted for.
+            if path in remembered:
+                active_alternates.add(path)
+            else:
+                unverified.add(path)
     # Do not erase our only reference to an older server where an extra
     # task pane still lives, or one we cannot read. It may not be in the
     # usual roots and its runner may already have exited.
@@ -5457,13 +5476,13 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     prior_unsafe = (prior is None or any(pane["task"] == task["id"] and not pane["dead"]
                                          for pane in (prior or {}).values())
                     or previous and previous not in found and previous in runners.values())
-    # Runner-discovered alternates may vanish from the process table
-    # before the pane ends. Preserve every observed alternate independently
-    # of the primary pin; the previous primary itself is already recorded.
-    if found:
-        active_alternates.update(path for path in runners.values() if path and path not in found)
-    active_alternates.discard(previous)
-    remember_alternate_sockets(store, task, active_alternates)
+    # Preserve even an unverified runner-discovered socket before
+    # returning a refusal. A single runner may be the missing owner, not
+    # a duplicate. Multiple runners, or a distinct runner beside a
+    # verified owner, are positive evidence that must survive a retry.
+    if found or len(runners) > 1:
+        active_alternates.update(runner_paths - set(found))
+    remember_socket_paths(store, task, active_alternates, unverified)
     if len(found) == 1 and not prior_unsafe and not other and not active_alternates:
         task["socketPath"] = found[0]
         task["socketRunId"] = task.get("runId")
@@ -5523,6 +5542,8 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
     # exited while its pane still holds a process. Inspect the known
     # alternate servers too, without comparing their reused pane IDs.
     remembered = set(task.get("alternateSocketPaths", []))
+    suspect = set(task.get("unverifiedSocketPaths", []))
+    unverified = set()
     unreadable = []
     for path in candidate_sockets(task, runners):
         if path != current:
@@ -5530,12 +5551,14 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
             if alternate is None:
                 if path in remembered:
                     paths.add(path)
+                elif path in suspect:
+                    unverified.add(path)
                 if not allow_unreadable:
                     unreadable.append(path)
             elif any(p["task"] == task["id"] and not p["dead"] for p in alternate.values()):
                 paths.add(path)
     if store is not None:
-        remember_alternate_sockets(store, task, paths - {current})
+        remember_socket_paths(store, task, paths - {current}, unverified)
     if unreadable:
         raise RoostError("tmux did not answer on alternate socket %r; check it before resuming or removing the task"
                          % unreadable[0])
@@ -12103,7 +12126,7 @@ def require_not_removing(store, task, action):
 
 # Kept in task records for the helper's own use, and not sent to Emacs.
 PRIVATE = ("lastReply", "transcript", "requestFrom", "requestCall", "requestQuestion", "activityFrom", "hookAt",
-           "panePid", "endedRun", "integrating", "deletingBranch", "socketRunId", "alternateSocketPaths")
+           "panePid", "endedRun", "integrating", "deletingBranch", "socketRunId", "alternateSocketPaths", "unverifiedSocketPaths")
 
 
 def outgoing(result):
