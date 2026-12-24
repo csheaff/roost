@@ -8438,9 +8438,11 @@ elif args[:2] == ["auth", "status"]:
         tip = self.commit_in(task)
         listed = self.request("list", full=[task["id"]])["result"][0]
         self.assertEqual(listed["branchTip"], tip)
-        # As of this reply, so no record keeps it.
+        # As of this reply, so no record keeps it. Save the transient
+        # measurement into the actual record, not the public RPC row
+        # (whose socket and private fields differ from the record).
         store = roost.Store(str(self.state))
-        store.save(listed)
+        store.save(dict(store.read(task["id"]), branchTip=listed["branchTip"]))
         self.assertNotIn("branchTip", store.read(task["id"]))
         # Not measured, it isn't said.
         self.assertNotIn("branchTip", self.request("list", full=False)["result"][0])
