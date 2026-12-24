@@ -51,6 +51,530 @@ def tmux_socket_path(name):
     return Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / ("tmux-%d" % os.getuid()) / name
 
 
+class SocketIdentity(unittest.TestCase):
+    """Protocol and safety guards, independent of the real tmux suite."""
+    def setUp(self):
+        self.task_id = "a" * 16
+        self.run_id = "b" * 32
+        self.task = dict(id=self.task_id, runId=self.run_id, socket="main", status="ready", paneId="%0", panePid=123,
+                         session="roost-task", name="task", worktree="/tmp/work")
+        self.pane = dict(task=self.task_id, pid=123, dead=False, index=0,
+                         session="$0", session_name="roost-task", window="@0")
+        self.first = "/tmp/one/tmux-1000/main"
+        self.second = "/tmp/two/tmux-1000/main"
+
+    def test_explicit_socket_ignores_the_callers_environment(self):
+        self.task.update(socketPath=self.first, socketRunId=self.run_id)
+        with patch.dict(os.environ, TMUX_TMPDIR="/different"), patch.object(roost, "execute") as execute:
+            roost.tmux(roost.task_socket(self.task), "list-panes")
+            self.assertEqual(execute.call_args.args[0], ["tmux", "-u", "-S", self.first, "list-panes"])
+        self.assertEqual(roost.outgoing(dict(self.task))["socket"], self.first)
+        self.assertEqual(self.task["socket"], "main")
+
+    def test_only_labels_can_be_supplied_when_creating_a_task(self):
+        for name in ("/tmp/another.sock", "../main", "foo/bar", "..", ".", "x\0y"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(roost.RoostError, "Invalid tmux socket name"):
+                    roost.make_task(unittest.mock.MagicMock(), dict(socket=name), None)
+                with self.assertRaisesRegex(roost.RoostError, "Invalid tmux socket name"):
+                    roost.tmux_path(name)
+        for name in ("main", "other name", "two\nlines"):
+            self.assertTrue(roost.valid_socket_label(name))
+
+    def test_making_a_session_after_tmp_is_cleared_uses_the_old_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = str(Path(root) / ("tmux-%d" % os.getuid()) / "main")
+            ran = subprocess.CompletedProcess([], 0, b"", b"")
+            with patch.dict(os.environ, TMUX_TMPDIR="/different"), patch.object(roost.subprocess, "run", return_value=ran) as run:
+                roost.tmux(path, "new-session", "-d")
+                self.assertEqual(run.call_args.args[0], ["tmux", "-u", "-L", "main", "new-session", "-d"])
+                self.assertEqual(run.call_args.kwargs["env"]["TMUX_TMPDIR"], root)
+                self.assertEqual(os.environ["TMUX_TMPDIR"], "/different")
+
+    def test_new_spawn_records_the_server_tmux_reports(self):
+        store = unittest.mock.MagicMock()
+        ran = subprocess.CompletedProcess([], 0, "@0\t%0\t0\t123\troost-task\t" + self.first + "\n", "")
+        with patch.object(roost, "tmux", return_value=ran) as tmux, patch.object(roost, "enable_extended_keys"), \
+                patch.object(roost, "prune_helpers"):
+            roost.spawn(store, self.task)
+        self.assertEqual(self.task["socketPath"], self.first)
+        self.assertEqual(store.save.call_args.args[0]["socketPath"], self.first)
+        self.assertEqual(tmux.call_args.args[0], self.first)
+
+    def test_spawn_preserves_a_trailing_newline_in_the_socket_path(self):
+        store = unittest.mock.MagicMock()
+        path = self.first + "\n"
+        ran = subprocess.CompletedProcess([], 0, "@0\t%0\t0\t123\troost-task\t" + path + "\n", "")
+        with patch.object(roost, "tmux", return_value=ran) as tmux, patch.object(roost, "enable_extended_keys"), \
+                patch.object(roost, "prune_helpers"):
+            roost.spawn(store, self.task)
+        self.assertEqual(self.task["socketPath"], path)
+        self.assertEqual(tmux.call_args.args[0], path)
+
+    def test_spawn_output_does_not_translate_carriage_returns_in_paths(self):
+        path = self.first + "\r"
+        output = "@0\t%0\t0\t123\troost-task\t" + path + "\n"
+        # Exercise the actual tmux-creation output decoder with a fake
+        # executable, without opening a server or touching real tasks.
+        with tempfile.TemporaryDirectory() as root:
+            fake = Path(root) / "tmux"
+            fake.write_text("#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(" + repr(output.encode()) + ")\n")
+            fake.chmod(0o700)
+            with patch.dict(os.environ, PATH=root + os.pathsep + os.environ["PATH"]):
+                ran = roost.tmux("main", "new-session", "-d")
+        self.assertEqual(ran.stdout, output)
+        store = unittest.mock.MagicMock()
+        with patch.object(roost, "tmux", return_value=ran) as tmux, patch.object(roost, "enable_extended_keys"), \
+                patch.object(roost, "prune_helpers"):
+            roost.spawn(store, self.task)
+        self.assertEqual(self.task["socketPath"], path)
+        self.assertEqual(tmux.call_args.args[0], path)
+
+    def test_untracked_shell_blocks_removal_but_not_stop(self):
+        self.task.update(socketPath=self.first, socketRunId=self.run_id)
+        self.task["shellPaneId"] = "%1"
+        inventory = {"%0": self.pane, "%1": dict(self.pane, pid=456), "%2": dict(self.pane, pid=789)}
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "candidate_sockets", return_value=[]), \
+                patch.object(roost, "task_environment", return_value=[("ROOST_TASK_SHELL=" + self.task_id).encode()]):
+            roost.refuse_extra_panes(self.task, inventory, allow_untracked_shell=True)
+            with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                roost.refuse_extra_panes(self.task, inventory)
+            roost.refuse_extra_panes(self.task, {"%0": self.pane, "%1": inventory["%1"]})
+
+    def test_legacy_lookup_uses_ownership_not_a_reused_pane_id(self):
+        store = unittest.mock.MagicMock()
+        inventories = {self.first: {"%0": self.pane},
+                       self.second: {"%0": dict(self.pane, pid=999, task="someone-else")}}
+        with patch.object(roost, "candidate_sockets", return_value=[self.second, self.first]):
+            roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.first}}, inventories)
+        self.assertEqual(self.task["socketPath"], self.first)
+        store.save.assert_called_once()
+        # The same runner without a verified pane is not safe to resume.
+        self.task.pop("socketPath")
+        with patch.object(roost, "candidate_sockets", return_value=[self.second]):
+            with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.first}}, inventories)
+
+    def test_mismatched_run_id_relocates_an_old_helpers_new_run(self):
+        store = unittest.mock.MagicMock()
+        self.task.update(socketPath=self.first, socketRunId="c" * 32)
+        self.assertEqual(roost.task_socket(self.task), "main")
+        self.assertNotIn("socketPath", roost.outgoing(dict(self.task)))
+        with patch.dict(os.environ, TMUX_TMPDIR="/different"):
+            self.assertIn(self.first, roost.candidate_sockets(self.task, {}))
+        inventories = {self.first: {}, self.second: {"%0": self.pane}}
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]):
+            roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.second}}, inventories)
+        self.assertEqual(roost.task_socket(self.task), self.second)
+        self.assertEqual(self.task["socketRunId"], self.run_id)
+        store.save.assert_called_once()
+
+    def test_migration_does_not_forget_an_unreadable_or_live_old_server(self):
+        self.task.update(socketPath=self.first, socketRunId="c" * 32)
+        for prior in (None, {"%1": dict(self.pane, pid=456)}):
+            store = unittest.mock.MagicMock()
+            inventories = {self.first: prior, self.second: {"%0": self.pane}}
+            with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]):
+                with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                    roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.second}}, inventories)
+            self.assertEqual(self.task["socketPath"], self.first)
+            self.assertEqual(self.task["socketRunId"], "c" * 32)
+            if prior is None:
+                store.save.assert_not_called()
+            else:
+                # Seeing a live alternate is evidence to retain; it must
+                # never replace the existing primary pin during migration.
+                self.assertIn(self.first, self.task["alternateSocketPaths"])
+                store.save.assert_called_once()
+
+    def test_alternate_runner_blocks_stop_even_with_a_reused_pane_id(self):
+        self.task.update(socketPath=self.second, socketRunId=self.run_id)
+        with patch.object(roost, "task_runners", return_value={self.task_id: {123: self.second, 456: self.first}}), \
+                patch.object(roost, "candidate_sockets", return_value=[]):
+            with self.assertRaisesRegex(roost.RoostError, "another live pane.*" + self.first):
+                roost.refuse_extra_panes(self.task, {"%0": self.pane})
+
+    def test_unreadable_alternate_blocks_cleanup_but_not_explicit_forget(self):
+        self.task.update(socketPath=self.first, socketRunId=self.run_id)
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "pane_inventory", return_value=None):
+            with self.assertRaisesRegex(roost.RoostError, "alternate socket"):
+                roost.refuse_extra_panes(self.task, {})
+            roost.refuse_extra_panes(self.task, {}, allow_unreadable=True)
+        # Forget may leave an unreadable server alone, but not ignore a
+        # duplicate that can actually be seen.
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "candidate_sockets", return_value=[self.second]), \
+                patch.object(roost, "pane_inventory", return_value={"%0": self.pane}):
+            with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                roost.refuse_extra_panes(self.task, {}, allow_unreadable=True)
+
+    def test_forget_unreadable_primary_refuses_a_known_alternate_run(self):
+        store = unittest.mock.MagicMock()
+        task = dict(self.task, socketPath=self.first, socketRunId=self.run_id,
+                    repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        for alternate, runners in (({"%0": self.pane}, {}), ({}, {456: self.second})):
+            with self.subTest(alternate=alternate, runners=runners):
+                with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                        patch.object(roost, "task_runners", return_value={self.task_id: runners}), \
+                        patch.object(roost, "pane_inventory", side_effect=[None, alternate]), \
+                        patch.object(roost, "untrash", return_value=[]):
+                    with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                        roost.forget(store, dict(task))
+                store.remove.assert_not_called()
+        # Explicit forget still leaves an unreadable primary alone when
+        # there is no positive evidence of a competing server.
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={self.task_id: {123: self.first}}), \
+                patch.object(roost, "pane_inventory", side_effect=[None, None]), \
+                patch.object(roost, "untrash", return_value=[]), \
+                patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+            result = roost.forget(store, dict(task))
+        self.assertEqual(result["status"], "forgotten")
+        close.assert_not_called()
+        others.assert_not_called()
+        store.remove.assert_called_once_with(self.task_id)
+
+    def test_forget_with_unreadable_servers_keeps_a_record_with_multiple_runners(self):
+        task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        for pinned in (False, True):
+            record = dict(task, socketPath=self.first, socketRunId=self.run_id) if pinned else task
+            for paths in ((self.first, self.second), (self.first, self.first), (None, None), (self.first, None)):
+                with self.subTest(pinned=pinned, paths=paths):
+                    store = unittest.mock.MagicMock()
+                    with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                            patch.object(roost, "task_runners", return_value={self.task_id: dict(zip((123, 456), paths))}), \
+                            patch.object(roost, "pane_inventory", return_value=None), \
+                            patch.object(roost, "untrash", return_value=[]) as untrash, \
+                            patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+                        with self.assertRaisesRegex(roost.RoostError, "another live pane|unambiguously"):
+                            roost.forget(store, dict(record))
+                    store.remove.assert_not_called()
+                    untrash.assert_not_called()
+                    close.assert_not_called()
+                    others.assert_not_called()
+
+    def test_legacy_forget_with_one_unreadable_runner_remains_an_escape_hatch(self):
+        store = unittest.mock.MagicMock()
+        task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={self.task_id: {123: self.first}}), \
+                patch.object(roost, "pane_inventory", return_value=None), \
+                patch.object(roost, "untrash", return_value=[]), \
+                patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+            result = roost.forget(store, task)
+        self.assertEqual(result["status"], "forgotten")
+        store.remove.assert_called_once_with(self.task_id)
+        close.assert_not_called()
+        others.assert_not_called()
+
+    def test_legacy_forget_never_closes_panes_on_an_unreadable_server(self):
+        store = unittest.mock.MagicMock()
+        task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "pane_inventory", side_effect=[{}, None]):
+            with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                roost.locate_legacy_socket(store, task)
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "pane_inventory", side_effect=[{}, None]), \
+                patch.object(roost, "untrash", return_value=[]), \
+                patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+            result = roost.forget(store, task, close_others_named=[{"pane": "%0", "pid": 123}])
+        self.assertEqual(result["status"], "forgotten")
+        close.assert_not_called()
+        others.assert_not_called()
+        store.remove.assert_called_once_with(self.task_id)
+
+    def test_discovered_extra_socket_survives_runner_exit_and_a_later_action(self):
+        for pinned in (False, True):
+            with self.subTest(pinned=pinned), tempfile.TemporaryDirectory() as root:
+                store = roost.Store(root)
+                task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+                if pinned:
+                    task.update(socketPath=self.first, socketRunId=self.run_id)
+                store.save(task)
+                alternate = self.second
+                inventories = {self.first: {"%0": self.pane},
+                               alternate: {"%1": dict(self.pane, pid=456)}}
+                runners = {self.task_id: {123: self.first, 456: alternate}}
+                with patch.object(roost, "tmux_path", return_value=self.first), \
+                        patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                        patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                        patch.object(roost, "untrash", return_value=[]) as untrash, \
+                        patch.object(roost, "close_panes"), patch.object(roost, "close_others"):
+                    # The first discovery sees the alternate via its runner.
+                    with self.assertRaises(roost.RoostError):
+                        roost.forget(store, store.read(self.task_id))
+                    self.assertIn(alternate, store.read(self.task_id).get("alternateSocketPaths", []))
+                    # Its runner is gone, but a tagged pane remains alive.
+                    runners[self.task_id].pop(456)
+                    with self.assertRaises(roost.RoostError):
+                        roost.forget(store, store.read(self.task_id))
+                    self.assertIn(alternate, store.read(self.task_id)["alternateSocketPaths"])
+                    # Unreadable is not proof the previously observed run ended.
+                    inventories[alternate] = None
+                    with self.assertRaises(roost.RoostError):
+                        roost.forget(store, store.read(self.task_id))
+                    untrash.assert_not_called()
+                    # Only after both panes and runners have ended is cleanup safe.
+                    inventories[alternate] = {}
+                    inventories[self.first]["%0"] = dict(self.pane, dead=True)
+                    runners.clear()
+                    result = roost.forget(store, store.read(self.task_id))
+                    self.assertEqual(result["status"], "forgotten")
+                    self.assertIsNone(store.recorded(self.task_id))
+
+    def test_legacy_runner_discovered_unreadable_socket_survives_retry_without_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            store.save(task)
+            alternate = self.second
+            inventories = {self.first: {}, alternate: None}
+            runners = {self.task_id: {456: alternate}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                    patch.object(roost, "untrash", return_value=[]) as untrash:
+                with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(alternate, record.get("unverifiedSocketPaths", []))
+                self.assertNotIn("unverifiedSocketPaths", roost.outgoing(dict(record)))
+                runners.clear()
+                # No owner, no runner, and still no inventory cannot establish
+                # the worktree is safe. Re-read the task as a separate request.
+                with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                inventories[alternate] = {"%1": dict(self.pane, pid=456)}
+                with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(alternate, record["alternateSocketPaths"])
+                self.assertNotIn(alternate, record.get("unverifiedSocketPaths", []))
+                inventories[alternate] = None
+                with self.assertRaises(roost.RoostError):
+                    roost.forget(store, store.read_to_act_on(self.task_id))
+                untrash.assert_not_called()
+                # A readable inventory with no task pane and no runner clears
+                # the evidence, even for an older record with no owner.
+                inventories[alternate] = {}
+                self.assertTrue(roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id)))
+                self.assertNotIn("alternateSocketPaths", store.read_to_act_on(self.task_id))
+
+    def test_one_unverified_discovered_socket_does_not_disable_explicit_forget(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            store.save(task)
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", return_value={self.task_id: {456: self.second}}), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: None if path == self.second else {}), \
+                    patch.object(roost, "untrash", return_value=[]), \
+                    patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(self.second, record["unverifiedSocketPaths"])
+                self.assertEqual(roost.forget(store, record)["status"], "forgotten")
+                close.assert_not_called()
+                others.assert_not_called()
+
+    def test_unverified_socket_survives_primary_pin_then_blocks_destructive_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            store.save(task)
+            inventories = {self.first: {}, self.second: None}
+            runners = {self.task_id: {456: self.second}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})):
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                runners.clear()
+                # The genuine owner becomes readable; the earlier uncertain
+                # candidate still has no readable inventory.
+                inventories[self.first] = {"%0": self.pane}
+                record = store.read_to_act_on(self.task_id)
+                self.assertTrue(roost.locate_legacy_socket(store, record))
+                self.assertEqual(record["socketPath"], self.first)
+                self.assertIn(self.second, record["unverifiedSocketPaths"])
+                # An ordinary removal/stop is refused, unlike explicit forget.
+                with self.assertRaisesRegex(roost.RoostError, "alternate socket"):
+                    roost.refuse_extra_panes(store.read_to_act_on(self.task_id), inventories[self.first], store=store)
+                self.assertIn(self.second, store.read_to_act_on(self.task_id)["unverifiedSocketPaths"])
+                inventories[self.second] = {"%1": dict(self.pane, pid=456)}
+                with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                    roost.refuse_extra_panes(store.read_to_act_on(self.task_id), inventories[self.first], store=store)
+                record = store.read_to_act_on(self.task_id)
+                self.assertIn(self.second, record["alternateSocketPaths"])
+                self.assertNotIn(self.second, record.get("unverifiedSocketPaths", []))
+                inventories[self.second] = {}
+                roost.refuse_extra_panes(record, inventories[self.first], store=store)
+                self.assertNotIn("alternateSocketPaths", store.read_to_act_on(self.task_id))
+
+    def test_known_alternate_not_downgraded_while_runner_still_lives(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40,
+                        alternateSocketPaths=[self.second])
+            store.save(task)
+            inventories = {self.first: {}, self.second: {}}
+            runners = {self.task_id: {456: self.second}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                    patch.object(roost, "untrash", return_value=[]) as untrash:
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                self.assertIn(self.second, store.read_to_act_on(self.task_id).get("alternateSocketPaths", []))
+                inventories[self.second] = None
+                with self.assertRaises(roost.RoostError):
+                    roost.forget(store, store.read_to_act_on(self.task_id))
+                untrash.assert_not_called()
+
+    def test_legacy_without_pane_pid_remembers_both_matching_servers(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            task.pop("panePid")
+            store.save(task)
+            inventories = {self.first: {"%0": self.pane},
+                           self.second: {"%0": dict(self.pane, pid=456)}}
+            runners = {self.task_id: {123: self.first, 456: self.second}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})):
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertEqual(set(record.get("alternateSocketPaths", [])), {self.first, self.second})
+                self.assertNotIn("socketPath", record)
+                # One of the runners exited, but its pane still has work.
+                runners[self.task_id].pop(456)
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                self.assertNotIn("socketPath", store.read_to_act_on(self.task_id))
+                inventories[self.second] = {}
+                record = store.read_to_act_on(self.task_id)
+                self.assertTrue(roost.locate_legacy_socket(store, record))
+                self.assertEqual(record["socketPath"], self.first)
+                self.assertNotIn("alternateSocketPaths", record)
+
+    def test_legacy_pin_write_failure_does_not_hide_other_tasks_or_send_unsaved_pin(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            first = dict(self.task, repo=root, branch="task", baseCommit="c" * 40, worktreeComplete=True)
+            other_id = "f" * 16
+            second = dict(first, id=other_id, socket="other", socketPath=self.second, socketRunId=self.run_id,
+                          paneId="%1", panePid=456)
+            store.save(first)
+            store.save(second)
+            inventories = {self.first: {"%0": self.pane},
+                           self.second: {"%1": dict(self.pane, task=other_id, pid=456)}}
+            save = store.save
+            def save_only_healthy(task):
+                if task["id"] == self.task_id:
+                    raise OSError("simulated full state directory")
+                return save(task)
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", return_value={self.task_id: {123: self.first}}), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                    patch.object(store, "save", side_effect=save_only_healthy):
+                listing = {row["id"]: row for row in roost.outgoing(roost.list_tasks(store, {}))}
+                self.assertEqual(set(listing), {self.task_id, other_id})
+                self.assertIsNone(listing[self.task_id]["live"])
+                self.assertEqual(listing[self.task_id]["socket"], self.task["socket"])
+                self.assertNotIn("socketPath", listing[self.task_id])
+                self.assertTrue(listing[other_id]["live"])
+                self.assertEqual(listing[other_id]["socket"], self.second)
+                # Explicit actions still fail rather than operate on an
+                # ownership record that could not be persisted.
+                with self.assertRaises(OSError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+
+    def test_failed_process_scan_does_not_prune_an_old_helper_or_allow_cleanup(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40,
+                        socketPath=self.first, socketRunId=self.run_id, helper=str(SOURCE))
+            store.save(task)
+            old = store.root / "remote-old.py"
+            old.write_text("# old helper")
+            age = time.time() - roost.HELPER_KEEP_SECONDS - 3600
+            os.utime(old, (age, age))
+            for result in (subprocess.CompletedProcess([], 1, "", "ps failed"),
+                           subprocess.CompletedProcess([], 0, "", "")):
+                with self.subTest(result=result), patch.object(roost, "execute", return_value=result):
+                    old.write_text("# old helper")
+                    os.utime(old, (age, age))
+                    roost.prune_helpers(store)
+                    self.assertTrue(old.exists())
+                    with self.assertRaisesRegex(roost.RoostError, "process"):
+                        roost.refuse_extra_panes(task, {"%0": self.pane}, store=store)
+                    with self.assertRaisesRegex(roost.RoostError, "process"):
+                        roost.locate_legacy_socket(store, dict(task, socketPath=None))
+            # A successful process scan lets truly unused old helpers go.
+            running = store.root / "remote-live.py"
+            running.write_text("# an older live runner")
+            os.utime(running, (age, age))
+            process = f"123 1 /usr/bin/python3 -X utf8 {running} run {root} {self.task_id} {self.run_id}\n"
+            with patch.object(roost, "execute", return_value=subprocess.CompletedProcess([], 0, process, "")):
+                roost.prune_helpers(store)
+            self.assertFalse(old.exists())
+            self.assertTrue(running.exists())
+
+    def test_failed_runner_scan_leaves_legacy_liveness_unknown_and_pinned_tasks_visible(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            legacy = dict(self.task, repo=root, branch="task", baseCommit="c" * 40, worktreeComplete=True)
+            other_id = "f" * 16
+            pinned = dict(legacy, id=other_id, socket="other", socketPath=self.second, socketRunId=self.run_id,
+                          paneId="%1", panePid=456)
+            store.save(legacy)
+            store.save(pinned)
+            with patch.object(roost, "task_runners", side_effect=roost.RoostError("Cannot read process table")), \
+                    patch.object(roost, "pane_inventory", return_value={"%1": dict(self.pane, task=other_id, pid=456)}):
+                result = {row["id"]: row for row in roost.list_tasks(store, {})}
+            self.assertIsNone(result[self.task_id]["live"])
+            self.assertTrue(result[other_id]["live"])
+
+    def test_runner_below_the_panes_shell_is_the_owned_run(self):
+        self.task.update(socketPath=self.first, socketRunId=self.run_id)
+        with patch.object(roost, "processes", return_value={123: (1, "sh"), 456: (123, "python")}), \
+                patch.object(roost, "task_runners", return_value={self.task_id: {456: self.first}}), \
+                patch.object(roost, "candidate_sockets", return_value=[]):
+            roost.refuse_extra_panes(self.task, {"%0": self.pane})
+
+    def test_extra_tagged_pane_blocks_resume_but_not_a_repurposed_original(self):
+        with patch.object(roost, "task_runners", return_value={}), \
+                patch.object(roost, "task_environment", return_value=[]), \
+                patch.object(roost, "candidate_sockets", return_value=[]):
+            roost.refuse_extra_panes(self.task, {"%0": dict(self.pane, pid=456)})
+            with self.assertRaisesRegex(roost.RoostError, "another live pane"):
+                roost.refuse_extra_panes(self.task, {"%0": self.pane, "%1": dict(self.pane, pid=456)})
+
+    def test_a_tmux_server_or_command_naming_the_runner_is_not_a_runner(self):
+        command = "/usr/bin/python3 -X utf8 /state with spaces/remote-0123456789abcdef.py run /state with spaces "
+        command += self.task_id + " " + self.run_id
+        table = {123: (1, command), 456: (1, "tmux -L main new-session -d " + command),
+                 789: (1, "sh -c " + command), 987: (1, "/usr/bin/python3 other.py " + command)}
+        with patch.object(roost, "task_environment", side_effect=lambda pid: [b"TMUX=" + os.fsencode(self.first) + b",9,0"] if pid == 123 else None):
+            self.assertEqual(roost.task_runners({self.task_id}, table), {self.task_id: {123: self.first}})
+
+    def test_runner_detection_uses_its_environment_not_the_callers(self):
+        command = "/usr/bin/python3 -X utf8 /state with spaces/remote-0123456789abcdef.py run /state with spaces "
+        command += self.task_id + " " + self.run_id + " resume"
+        with patch.object(roost, "processes", return_value={123: (1, command), 456: (1, "vim " + self.task_id)}), \
+                patch.object(roost, "task_environment", return_value=[b"TMUX=" + os.fsencode(self.first) + b",9,0"]):
+            self.assertEqual(roost.task_runners({self.task_id}), {self.task_id: {123: self.first}})
+
+
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="roost test ' $ ")
@@ -134,6 +658,17 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(record["baseCommit"], self.git("rev-parse", "HEAD"))
         self.assertNotEqual(task["worktree"], str(self.repo))
         self.assertTrue(self.request("inspect", id=task["id"])["ok"])
+        # CI runs a real server. If discovery calls any other process a
+        # runner, show the synthetic task's matching processes and owner.
+        inventory = roost.pane_inventory(roost.task_socket(record))
+        table = roost.processes()
+        runners = roost.task_runners({task["id"]}, table).get(task["id"], {})
+        try:
+            roost.refuse_extra_panes(record, inventory)
+        except roost.RoostError as error:
+            self.fail("%s; owner=%r, candidates=%r" %
+                      (error, roost.owned_pane(record, inventory or {}),
+                       {pid: (path, table.get(pid)) for pid, path in runners.items()}))
         self.assertTrue(self.request("stop", id=task["id"])["ok"])
         self.assertTrue(Path(task["worktree"]).exists())
         self.assertTrue(self.request("resume", id=task["id"])["ok"])
@@ -4953,12 +5488,12 @@ class Lifecycle(unittest.TestCase):
             path.unlink(missing_ok=True)
         hook = self.hook(name, "touch %s\nwhile [ ! -e %s ]; do sleep .02; done"
                          % (shlex.quote(str(started)), shlex.quote(str(release))))
-        process = self.helper_at(action, id=task["id"], **args)
-        deadline = time.monotonic() + 15
-        while not started.exists():
-            self.assertLess(time.monotonic(), deadline, "the hook never ran")
-            time.sleep(.01)
         try:
+            process = self.helper_at(action, id=task["id"], **args)
+            deadline = time.monotonic() + 15
+            while not started.exists():
+                self.assertLess(time.monotonic(), deadline, "the hook never ran")
+                time.sleep(.01)
             yield process
         finally:
             release.touch()
@@ -5328,6 +5863,11 @@ class Lifecycle(unittest.TestCase):
         panes = roost.pane_inventory(self.socket)
         self.assertEqual(panes[shell["shellPaneId"]]["window"], pane["window"])
         self.assertIn(old, panes)
+        preview = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+        refused = self.request("discard", id=task["id"], expect=preview["commit"])
+        self.assertFalse(refused["ok"], refused)
+        self.assertIn("another live pane", refused["error"])
+        self.assertTrue(Path(task["worktree"]).is_dir())
         self.assertTrue(self.request("stop", id=task["id"])["ok"])
         self.assertEqual(list(roost.pane_inventory(self.socket)), [old])
 
@@ -7321,6 +7861,144 @@ class Lifecycle(unittest.TestCase):
             with patch.object(roost, "tmux", return_value=subprocess.CompletedProcess([], 1, "", stderr)):
                 self.assertEqual(roost.pane_inventory("s"), expected, stderr)
 
+    @contextlib.contextmanager
+    def two_socket_directories(self):
+        # Short paths fit Unix sockets on macOS as well as Linux. Each
+        # test owns both servers and never changes the user's tmux.
+        with tempfile.TemporaryDirectory(prefix="rs-a-", dir="/tmp") as a, tempfile.TemporaryDirectory(prefix="rs-b-", dir="/tmp") as b:
+            try:
+                yield a, b
+            finally:
+                for directory in (a, b):
+                    with patch.dict(os.environ, TMUX_TMPDIR=directory):
+                        roost.tmux(self.socket, "kill-server", check=False)
+
+    def test_task_keeps_its_tmux_server_across_environment_changes(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                path = str(tmux_socket_path(self.socket))
+                self.assertEqual(roost.Store(str(self.state)).read(task["id"])["socketPath"],
+                                 os.path.realpath(path))
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                listed = self.request("list")["result"][0]
+                self.assertTrue(listed["live"], listed)
+                self.assertEqual(listed["socket"], os.path.realpath(path))
+                self.assertIn("still running", self.request("resume", id=task["id"])["error"])
+                self.assertTrue(self.request("send", id=task["id"], text="hello")["ok"])
+                self.wait(task, "ready")
+                self.assertTrue(self.request("stop", id=task["id"])["ok"])
+                self.assertTrue(self.request("resume", id=task["id"])["ok"])
+                self.wait(task, "ready")
+                self.assertEqual(roost.pane_inventory(self.socket), {})
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                self.assertTrue(self.request("list")["result"][0]["live"])
+
+    def test_legacy_task_finds_its_live_runner_on_the_original_socket(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                path = os.path.realpath(tmux_socket_path(self.socket))
+                store = roost.Store(str(self.state))
+                record = store.read(task["id"])
+                record.pop("socketPath", None)
+                store.save(record)
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                listed = self.request("list")["result"][0]
+                self.assertTrue(listed["live"], listed)
+                self.assertEqual(store.read(task["id"])["socketPath"], path)
+                self.assertIn("still running", self.request("resume", id=task["id"])["error"])
+                self.assertEqual(roost.pane_inventory(self.socket), {})
+
+    def test_tell_migrates_legacy_task_without_a_list_first(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                self.assertTrue(self.request("leave", id=task["id"], on=True)["ok"])
+                store = roost.Store(str(self.state))
+                record = store.read(task["id"])
+                path = record.pop("socketPath")
+                store.save(record)
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                told = self.tell_agent(task)
+                self.assertTrue(told["ok"], told)
+                self.assertEqual(store.read(task["id"])["socketPath"], path)
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                line = "Roost: 2 checks failed on #12. Fix them."
+                self.wait_for_pastes(task, line, 1)
+                self.assertEqual(self.pastes(task, line), 1)
+
+    def test_old_helper_resuming_on_new_server_invalidates_prior_pin(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                store = roost.Store(str(self.state))
+                first = store.read(task["id"])
+                self.assertTrue(self.request("stop", id=task["id"])["ok"])
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                with store.locked():
+                    record = store.read(task["id"])
+                    record.pop("socketPath")
+                    roost.spawn(store, record, resume=True)
+                    path = record["socketPath"]
+                    # An older helper would have left both pin fields
+                    # untouched while writing the new run and pane IDs.
+                    record.update(socketPath=first["socketPath"], socketRunId=first["runId"])
+                    store.save(record)
+                self.wait(task, "ready")
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                listed = self.request("list")["result"][0]
+                self.assertTrue(listed["live"], listed)
+                self.assertEqual(listed["socket"], path)
+                self.assertEqual(store.read(task["id"])["socketRunId"], listed["runId"])
+
+    def test_duplicate_runner_on_a_second_server_blocks_removal(self):
+        with self.two_socket_directories() as (a, b):
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                task = self.create()
+                store = roost.Store(str(self.state))
+                first_record = store.read(task["id"])
+                first_path = first_record["socketPath"]
+            # Simulate the older helper starting a second run, bypassing
+            # resume's guard, and recording only the second pane.
+            with patch.dict(os.environ, TMUX_TMPDIR=b):
+                with store.locked():
+                    second = dict(first_record)
+                    second.pop("socketPath")
+                    roost.spawn(store, second, resume=True)
+                self.wait(task, "ready")
+                self.assertNotEqual(store.read(task["id"])["socketPath"], first_path)
+                held = self.request("stop", id=task["id"])
+                self.assertFalse(held["ok"], held)
+                self.assertIn(first_path, held["error"])
+                preview = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+                held = self.request("discard", id=task["id"], expect=preview["commit"])
+                self.assertFalse(held["ok"], held)
+                self.assertTrue(Path(task["worktree"]).is_dir())
+                self.assertTrue(self.request("list")["result"][0]["live"])
+            with patch.dict(os.environ, TMUX_TMPDIR=a):
+                self.assertIn(first_record["paneId"], roost.pane_inventory(self.socket))
+
+    def test_live_extra_tagged_pane_blocks_resume_and_discard(self):
+        task = self.create()
+        # A former run in a second window, as from an old helper. Using
+        # sleep also proves a run during setup or a custom agent is unsafe.
+        extra = roost.tmux(self.socket, "new-window", "-d", "-P", "-F", "#{pane_id}",
+                           "-t", task["session"] + ":", "sleep 60").stdout.strip()
+        roost.tmux(self.socket, "set-option", "-p", "-t", extra, "@roost_task_id", task["id"])
+        roost.tmux(self.socket, "kill-pane", "-t", task["paneId"])
+        held = self.request("resume", id=task["id"])
+        self.assertFalse(held["ok"], held)
+        self.assertIn("another live pane", held["error"])
+        preview = self.request("discard", id=task["id"], dryRun=True)["result"]["discard"]
+        held = self.request("discard", id=task["id"], expect=preview["commit"])
+        self.assertFalse(held["ok"], held)
+        self.assertIn("another live pane", held["error"])
+        self.assertTrue(Path(task["worktree"]).is_dir())
+        self.assertFalse(roost.pane_inventory(self.socket)[extra]["dead"])
+        roost.tmux(self.socket, "kill-pane", "-t", extra)
+        self.assertTrue(self.request("discard", id=task["id"], expect=preview["commit"])["ok"])
+
     def test_no_tmux_server_means_crashed(self):
         task = self.create()
         roost.tmux(self.socket, "kill-server")
@@ -8055,9 +8733,11 @@ elif args[:2] == ["auth", "status"]:
         tip = self.commit_in(task)
         listed = self.request("list", full=[task["id"]])["result"][0]
         self.assertEqual(listed["branchTip"], tip)
-        # As of this reply, so no record keeps it.
+        # As of this reply, so no record keeps it. Save the transient
+        # measurement into the actual record, not the public RPC row
+        # (whose socket and private fields differ from the record).
         store = roost.Store(str(self.state))
-        store.save(listed)
+        store.save(dict(store.read(task["id"]), branchTip=listed["branchTip"]))
         self.assertNotIn("branchTip", store.read(task["id"]))
         # Not measured, it isn't said.
         self.assertNotIn("branchTip", self.request("list", full=False)["result"][0])
@@ -11127,9 +11807,9 @@ print(json.dumps(dict(data=data)))
         (aside / "draft").write_text("not committed\n")
         stop = roost.stop
 
-        def back(*args):
+        def back(*args, **kwargs):
             os.rename(aside, wt)
-            return stop(*args)
+            return stop(*args, **kwargs)
         with patch.object(roost, "stop", back):
             self.assertIn("checked out in another worktree", self.request("merge", id=task["id"])["error"])
         self.assertEqual((wt / "draft").read_text(), "not committed\n")
@@ -13544,6 +14224,29 @@ console.log(JSON.stringify(seen));
         reply = self.request("retire", id=task["id"], offers=[offer["id"] for offer in record["offers"]])
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(self.request("list")["result"], [])
+
+
+class HookFixture(unittest.TestCase):
+    def test_a_late_hook_is_released_when_waiting_for_it_times_out(self):
+        # A slow worker can reach the hook after the waiter's deadline.
+        # The fixture must still release it and remove the temporary hook.
+        with tempfile.TemporaryDirectory() as root:
+            case = Lifecycle()
+            case.root = Path(root)
+            hook = case.root / "pre-commit"
+
+            def install(name, body):
+                hook.write_text(body)
+                return hook
+
+            with patch.object(case, "hook", side_effect=install), \
+                    patch.object(case, "helper_at"), \
+                    patch.object(time, "monotonic", side_effect=[0, 16]):
+                with self.assertRaisesRegex(AssertionError, "the hook never ran"):
+                    with case.stopped_in_a_hook(dict(id="task"), "pre-commit"):
+                        self.fail("the late hook should not have started")
+            self.assertTrue((case.root / "release").exists())
+            self.assertFalse(hook.exists())
 
 
 class WorktreeInclude(unittest.TestCase):

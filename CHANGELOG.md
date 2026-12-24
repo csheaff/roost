@@ -4,6 +4,12 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Tasks remember the full path of their tmux server, so starting Emacs
+  from the Dock or a shell with a different `TMUX_TMPDIR` does not start
+  another agent. Roost locates older tasks by their owned panes, and
+  refuses to resume or remove a task while an extra run remains live.
+  Exit any duplicate runs by hand before resuming or discarding.
+
 - Drag the divider beside a scroll bar to resize a pane. Roost supplies
   one on frames without dividers while a pane is present. Reloading
   `roost.el` updates the sidebar's `RET` binding, dashboard header and

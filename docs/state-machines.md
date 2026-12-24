@@ -275,18 +275,18 @@ Invariants:
 | None | spawn failed | files there | Failed creation | `abandon` | `make_task` |
 | None | spawn failed | clean | None | `abandon`, `Store.remove` | `make_task` |
 | None | cut short | files there | Failed creation | `undo_creation` | `settle_creation` |
-| Live | stop | | Ended | agent's pane and shell closed, status `stopped` | `stop` |
+| Live | stop | no extra run | Ended | agent's pane and shell closed, status `stopped` | `stop` |
 | Live | agent exits | | Ended | `exited` or `failed` | `runner` |
 | Live | pane missing | | Ended | `crashed`, with `statusBeforeCrash` | `list_tasks` |
-| Ended | resume | worktree there, or yet to be made (`worktreeComplete` false) | Live | new `runId` | `resume`, `spawn` |
+| Ended | resume | worktree there, or yet to be made (`worktreeComplete` false); no extra run | Live | new `runId` | `resume`, `spawn` |
 | Ended (`crashed`) | pane found | | Live | status restored | `list_tasks` |
-| Live, Ended | retire, merge | checks pass | Finishing | save `retiringCommit` | `retire` |
+| Live, Ended | retire, merge | checks pass; no extra run | Finishing | save `retiringCommit` | `retire` |
 | Finishing | | | Ended, then Removing | `stop`, then marker | `retire`, `remove_worktrees` |
 | Removing | done | | Gone | delete branch, `Store.remove` | `retire`, `discard` |
 | Removing | refused | | Ended | marker cleared; agent stays stopped | `remove_worktrees` |
 | Removing | helper dies | | Removal cut short | marker stays | |
 | Removal cut short | retire, merge, discard | | Removing | `put_back_removed` first | `retire`, `discard` |
-| any but Removing | forget | no live pane, and no offer its question didn't name | Gone | window closed; Git left | `forget` |
+| any but Removing | forget | no live pane or extra run when tmux answers, and no offer its question didn't name | Gone | window closed; Git left | `forget` |
 | Ended | retire, merge | a step after the checkpoint fails | Finishing, still stopped | `retiringCommit` stays | `retire` |
 | Live, Ended | retarget | not Merging, Removing or Removal cut short; a branch other than its own | as it was | `integrationBranch`, `baseCommit` and `retargetedAt` saved, whole under the lock; `startCommit` kept, or written for a record without one | `retarget` |
 
@@ -1071,8 +1071,8 @@ Invariants:
 | From | Event | Guard | To | Effect | Code |
 | --- | --- | --- | --- | --- | --- |
 | (none) | create | | `starting` | record saved, then spawned, under one lock | `make_task` |
-| any | resume | pane not live; no agent elsewhere; worktree there | `starting` | new `runId`, `error` None, request forgotten; `lastEvent`, `exitCode`, `statusBeforeCrash` left as they were | `resume`, `spawn` |
-| any but `retired` | stop | | `stopped` | agent's pane and shell closed if owned, and what they left running ended; `paneId`, `windowId` None; seen carried over | `stop` |
+| any | resume | pane not live; no agent elsewhere or extra run; worktree there | `starting` | new `runId`, `error` None, request forgotten; `lastEvent`, `exitCode`, `statusBeforeCrash` left as they were | `resume`, `spawn` |
+| any but `retired` | stop | no extra run | `stopped` | agent's pane and shell closed if owned, and what they left running ended; `paneId`, `windowId` None; seen carried over | `stop` |
 | not `stopped`/`retired`, this run | agent's process ended | | `exited` if code 0, else `failed` | `exitCode`, `error`, `endedRun`; after `finish()` | `runner` |
 | same | setup, copy or submodules failed | | `failed` | `error` is the reason; pane shows it | `runner` |
 | not `ENDED` | poll: pane not live | tmux answered | `crashed` | `statusBeforeCrash`, `seenBeforeCrash` | `list_tasks` |
@@ -1389,7 +1389,8 @@ Open: none.
 ### A run and its pane
 
 Kind: implicit. Lives in: `runId`, `paneId`, `panePid`, `windowId`, `windowIndex`,
-`session`, `shellPaneId`, `helper`; the pane option `@roost_task_id`;
+`session`, `shellPaneId`, `helper`, `socketPath`, `socketRunId`,
+`alternateSocketPaths`, `unverifiedSocketPaths`; the pane option `@roost_task_id`;
 `remain-on-exit`; tmux itself.
 Which process is this task's agent, and whether Roost may touch it.
 
@@ -1402,15 +1403,35 @@ Which process is this task's agent, and whether Roost may touch it.
 | Reused | Another pane has the ID, after tmux restarted | ID there, tag differs |
 | Moved | Owned, in another window or session | `windowId`, `windowIndex` and `session` follow it at the next `list`, `inspect` or `shell` |
 | Respawned | Another process in the run's pane | ID and tag match, `panePid` doesn't: not owned. Once that process ends, tmux newer than 3.6 names none, and the pane reads Owned, dead |
-| Unknown | tmux didn't answer | `pane_inventory` None; `live` None |
+| Unknown | tmux didn't answer, or an older record's server can't be located unambiguously | `pane_inventory` None or `locate_legacy_socket` refused; `live` None |
 
 Invariants:
 
 - I1. Roost steers or kills only a pane it owns: its tag "prevents steering or
   killing an unrelated process with the same ID" (`owned_pane`), which is all that
   tells panes apart after tmux restarts, when window IDs start over too.
-- I2. One agent per task. `resume` refuses a live pane, and an agent started by
-  hand in the task's session (`agent_elsewhere`).
+- I2. One agent per task. `resume` refuses a live pane, an agent started by
+  hand in the task's session (`agent_elsewhere`), or another live tagged
+  pane or Roost runner (`refuse_extra_panes`). Stopping and finishing also
+  refuse while these extra runs live or an alternate server cannot be
+  inspected, rather than deleting work underneath one. Before removing
+  work, a live tagged shell left behind by moving the agent must also
+  be ended; plain stop leaves that shell as it was. Explicit forget
+  remains a non-destructive escape hatch when tmux cannot answer; it
+  leaves unverifiable panes alone but refuses a positively identified
+  extra run on another server, even if the recorded server is unreadable. A pane ID on another server says
+  nothing about ownership.
+- The server is part of a run's identity. `spawn` records the absolute
+  socket path tmux reports, and every operation and terminal attach uses it
+  even after Emacs changes `TMUX_TMPDIR`. An older record is pinned only
+  when its owned pane is located (`locate_legacy_socket`). The pin is
+  valid only for its recorded run ID; if an older helper writes another
+  run, locate its owned pane anew without forgetting a live or unreadable
+  previous server. Discovered alternate servers remain recorded while
+  their tagged panes or runners live, or until they can be checked again.
+  A discovered but unverified socket is also retained for later probes,
+  including when no owned pane can be found. Only positive evidence of
+  another run rules out the explicit forget escape hatch.
 - I3. `runId` changes at each `spawn`, before the window starts; the runner waits
   on the lock until it is saved, and closes its window if the record names
   another run.
@@ -1428,10 +1449,11 @@ Invariants:
 
 | From | Event | Guard | To | Effect | Code |
 | --- | --- | --- | --- | --- | --- |
-| No run, Gone, Reused, Respawned, Owned dead | `resume` | | Owned, live | dead pane and the task's shell closed; new `runId`; session named for the task; `shellPaneId` gone | `resume`, `spawn` |
+| No run, Gone, Reused, Respawned, Owned dead | `resume` | no extra run | Owned, live | dead pane and the task's shell closed; new `runId`; session named for the task; `shellPaneId` gone | `resume`, `spawn` |
 | Owned, live | `resume` | | refused | "still running" | `resume` |
-| Owned | `stop` | | No run | `close_panes` | `stop` |
-| Gone, Reused, Respawned | `stop` | | No run | only the task's shell closed; IDs forgotten | `stop` |
+| Owned | `stop` | no extra run | No run | `close_panes` | `stop` |
+| Gone, Reused, Respawned | `stop` | no extra run | No run | only the task's shell closed; IDs forgotten | `stop` |
+| any | resume, stop, finish | another live run, or an unreadable alternate server (except explicit forget) | refused | nothing closed or removed | `refuse_extra_panes` |
 | Owned, live | runner ends | | Owned, dead | | `remain-on-exit` |
 | Owned, live | tmux restarts | | Gone or Reused | runner killed by SIGHUP, with no end recorded | |
 | Owned, live | `kill-pane` | | Gone | shell pane, if any, stays in its window | |

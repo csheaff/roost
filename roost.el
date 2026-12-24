@@ -209,7 +209,8 @@ Existing tasks keep their branch."
   :type 'string)
 
 (defcustom roost-socket-name nil
-  "Tmux socket, or nil for \"main\"."
+  "Tmux socket name for new tasks, or nil for \"main\".
+Existing tasks remember the absolute path of their server."
   :type '(choice (const nil) string))
 
 (defvar roost-terminal-backend)
@@ -1786,9 +1787,17 @@ A reply to create read before then can come after.")
   (roost--note-host-clock host task)
   (dolist (field '(pushed alreadySent alreadyMade alreadyTold stale note repliedAt))
     (setq task (assq-delete-all field task)))
+  ;; An old helper passes unknown record fields through, even after it
+  ;; resumed the task on another server. Only a helper that supplies the
+  ;; verified path as the actual socket has confirmed the pin.
+  (unless (equal (roost--field task 'socketPath) (roost--field task 'socket))
+    (setq task (assq-delete-all 'socketPath task)))
   (when-let* ((old (gethash (roost--key task) roost--tasks)))
-    ;; Looks and the agent's events move apart: the newer of each counts.
-    (let ((looked (roost--newer-look old task)))
+    ;; Pinning an older record is not an agent event. Keep a verified
+    ;; socket from either reply for this run, independently of which
+    ;; reply has the newer event. A different run may have moved.
+    (let ((pin (if (roost--field task 'socketPath) task old))
+          (looked (roost--newer-look old task)))
       (setq task (roost--kept-reviews
                   (roost--newer-look (roost--newer-left
                                       (roost--newer-shown
@@ -1801,7 +1810,14 @@ A reply to create read before then can come after.")
                                        old)
                                       old)
                                      looked)
-                  old))))
+                  old))
+      (when (and (not (roost--field task 'socketPath))
+                 (roost--field pin 'socketPath)
+                 (equal (roost--field pin 'socketPath) (roost--field pin 'socket))
+                 (stringp (roost--field pin 'runId))
+                 (equal (roost--field pin 'runId) (roost--field task 'runId)))
+        (dolist (field '(socket socketPath))
+          (setq task (cons (assq field pin) (assq-delete-all field task)))))))
   (roost--note-events task (gethash (roost--key task) roost--tasks))
   (let* ((key (roost--key task))
          (old (gethash key roost--tasks))
@@ -9748,8 +9764,10 @@ terminal detaches."
     (user-error "%s's agent isn't running, so there is no terminal to attach to; resume it first"
                 (roost--field task 'name)))
   (let* ((host (roost--field task 'host))
-         (attach (format "tmux -L %s attach -t %s"
-                         (shell-quote-argument (or (roost--field task 'socket) "main"))
+         (socket (or (roost--field task 'socket) "main"))
+         (attach (format "tmux %s %s attach -t %s"
+                         (if (file-name-absolute-p socket) "-S" "-L")
+                         (shell-quote-argument socket)
                          ;; By its whole name, not one that starts as it does.
                          (shell-quote-argument (concat "=" (roost--field task 'session)))))
          (command (if host

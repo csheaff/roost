@@ -8306,6 +8306,53 @@ CachedTasks.FindingCreateReplyLate.cfg found it."
        (should-not (gethash '("dev" "2222222222222222") roost--tasks))
        (should-not opened)))))
 
+(ert-deftest roost-late-legacy-reply-keeps-migrated-socket ()
+  ;; Migration is not an agent event, so both replies have the same updatedAt.
+  (roost-test--isolated
+   (let ((legacy (append '((runId . "old-run")) (roost-test--task)))
+         (path "/tmp/old/tmux-1000/main"))
+     (roost--cache-task nil (append `((socket . ,path) (socketPath . ,path))
+                                    (assq-delete-all 'socket (copy-tree legacy))))
+     (let ((late (roost--cache-task nil (copy-tree legacy))))
+       (should (equal (roost--field late 'socket) path))
+       (should (equal (roost--field late 'socketPath) path)))
+     ;; An older helper may pass through the field without using it.
+     (let ((late (roost--cache-task nil (append `((socketPath . ,path)) (copy-tree legacy)))))
+       (should (equal (roost--field late 'socket) path))
+       (should (equal (roost--field late 'socketPath) path)))
+     ;; A new run from an old helper is not the one that was pinned, even
+     ;; when that helper passes through the old pin's unknown field.
+     (let ((fresh (roost--cache-task nil (append `((runId . "new-run")
+                                                   (updatedAt . "2099-01-01T00:00:00+00:00")
+                                                   (socketPath . ,path))
+                                                 (assq-delete-all 'runId (assq-delete-all 'updatedAt (copy-tree legacy)))))))
+       (should (equal (roost--field fresh 'socket) "main"))
+       (should-not (roost--field fresh 'socketPath))))))
+
+(ert-deftest roost-socket-pin-survives-newer-events-in-either-order ()
+  (dolist (pin-first '(nil t))
+    (roost-test--isolated
+     (let* ((path "/tmp/old/tmux-1000/main")
+            (pinned (append `((runId . "same-run") (socket . ,path) (socketPath . ,path))
+                            (assq-delete-all 'socket (roost-test--task))))
+            (legacy (append '((runId . "same-run") (updatedAt . "2026-10-03T20:01:00+00:00"))
+                            (assq-delete-all 'updatedAt (roost-test--task nil "running")))))
+       (roost--cache-task nil (copy-tree (if pin-first pinned legacy)))
+       (let ((merged (roost--cache-task nil (copy-tree (if pin-first legacy pinned)))))
+         (should (equal (roost--field merged 'updatedAt) "2026-10-03T20:01:00+00:00"))
+         (should (equal (roost--field merged 'status) "running"))
+         (should (equal (roost--field merged 'socket) path))
+         (should (equal (roost--field merged 'socketPath) path)))
+       ;; A late verified path from another run cannot replace the label
+       ;; of a newer run, even if both replies name the same task.
+       (let ((new-run (copy-tree legacy)))
+         (setf (alist-get 'runId new-run) "different-run")
+         (setf (alist-get 'updatedAt new-run) "2026-10-03T20:02:00+00:00")
+         (roost--cache-task nil new-run)
+         (let ((late (roost--cache-task nil (copy-tree pinned))))
+           (should (equal (roost--field late 'socket) "main"))
+           (should-not (roost--field late 'socketPath))))))))
+
 (ert-deftest roost-a-poll-of-a-reply-it-cannot-read-is-reported-and-asked-again ()
   ;; The list a host sends is polled for, every few seconds: an error in
   ;; reading it would say nothing, and stop that host being asked again.
@@ -14787,6 +14834,12 @@ nil), it is discarded."
          (setq answer "\0roost-socket\0/home/me/.tmux/tmux-1000/roost\0")
          (should (equal (roost-ghostel-tmux--socket "away" "roost") "/home/me/.tmux/tmux-1000/roost"))
          (should (equal (roost-test--host-setting "away" 'ghostel-tmux-program) "/usr/bin/tmux"))
+         ;; A modern record already names the socket; never apply the
+         ;; remote name-to-path setup to it a second time.
+         (cl-letf (((symbol-function 'process-file)
+                    (lambda (&rest _) (ert-fail "Re-resolved the recorded path"))))
+           (should (equal (roost-ghostel-tmux--socket "away" "/tmp/old root/tmux-1000/main")
+                          "/tmp/old root/tmux-1000/main")))
          ;; A login script that prints on stdout, before the answer or after,
          ;; a path too.
          (setq answer "Welcome to the host\n\0roost-socket\0/home/me/.tmux/tmux-1000/roost\0/etc/motd: read\n")
@@ -19611,6 +19664,15 @@ it of the same ID's, or nil for the first."
          (roost-copy-attach-command remote)
          (should (string-prefix-p "ssh -t me\\@dev tmux\\ -L\\ main\\ attach" copied))
          (should (string-search "roost-12" copied))
+         ;; Modern helpers return the absolute socket on each host, so
+         ;; neither another shell's nor another Emacs's environment matters.
+         (let ((pinned (roost--cache-task nil
+                                         (append '((session . "roost-pinned")
+                                                   (socket . "/tmp/with space/tmux-1000/work")
+                                                   (live . t))
+                                                 (roost-test--task "4444444444444444" "ready")))))
+           (roost-copy-attach-command pinned)
+           (should (equal copied "tmux -S /tmp/with\\ space/tmux-1000/work attach -t \\=roost-pinned")))
          ;; With no window, there is nothing to attach to.
          (setq copied nil)
          (should-error (roost-copy-attach-command stopped) :type 'user-error)
