@@ -2674,7 +2674,10 @@ def prune_helpers(store):
         return  # A task whose helper is unknown might still call any of them.
     keep = {Path(__file__).resolve().name} | {Path(task["helper"]).name for task in tasks}
     cutoff = datetime.datetime.now().timestamp() - HELPER_KEEP_SECONDS
-    running = [command for _, command in processes().values() if ".py run " in command]
+    try:
+        running = [command for _, command in processes(required=True).values() if ".py run " in command]
+    except (RoostError, OSError):
+        return  # Without a process inventory even an unrecorded helper may be live.
     for path in store.root.glob("remote-*.py"):
         with contextlib.suppress(OSError):
             if (path.name not in keep and path.stat().st_mtime < cutoff
@@ -3672,14 +3675,18 @@ def adf_inline(nodes):
     return "".join(pieces)
 
 
-def processes():
-    """Each process on this host as PID -> (PARENT, COMMAND LINE), or {}."""
+def processes(required=False):
+    """Each process as PID -> (PARENT, COMMAND LINE), or {} if unavailable.
+    Safety-sensitive callers require a real inventory rather than guessing
+    that a failed or unexpectedly empty scan means no runners exist."""
     result = execute(["ps", "-A", "-ww", "-o", "pid=,ppid=,command="], check=False)
     table = {}
     for line in result.stdout.splitlines() if result.returncode == 0 else []:
         fields = line.split(None, 2)
         if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
             table[int(fields[0])] = (int(fields[1]), fields[2])
+    if required and not table:
+        raise RoostError("Cannot read the host process table; check ps before resuming or removing tasks")
     return table
 
 
@@ -3751,11 +3758,18 @@ def list_tasks(store, request):
     taken_offers(store, tasks)
     inventories = {}
     runners = None  # Read once, only for records without a verified socket.
+    runner_scan_failed = False
     table = None  # The process table, read only when a request may have been approved.
     for task in tasks:
         if not pinned_socket(task):
-            if runners is None:
-                runners = task_runners({t["id"] for t in tasks if not pinned_socket(t)})
+            if runners is None and not runner_scan_failed:
+                try:
+                    runners = task_runners({t["id"] for t in tasks if not pinned_socket(t)})
+                except (RoostError, OSError):
+                    runner_scan_failed = True
+            if runner_scan_failed:
+                task["live"] = None
+                continue
             # Do not publish a newly pinned path before its record was
             # successfully saved. A failed write or ambiguous record must
             # not hide the other tasks on the host.
@@ -5384,7 +5398,7 @@ RUNNER_COMMAND = re.compile(r"(?:/|^)(?:roost_remote|remote-[^/\s]+)\.py run .+ 
 def task_runners(task_ids, table=None):
     """Live Roost runners by task ID, with their own tmux socket, if readable."""
     runners = collections.defaultdict(dict)
-    for pid, (_, command) in (processes() if table is None else table).items():
+    for pid, (_, command) in (processes(required=True) if table is None else table).items():
         match = RUNNER_COMMAND.search(command)
         if match and match[1] in task_ids:
             # tmux's server (and a shell command) can retain the entire
@@ -5528,7 +5542,7 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
              and not (allow_untracked_shell and pane["pid"] and
                       ("ROOST_TASK_SHELL=" + task["id"]).encode() in (task_environment(pane["pid"]) or ()))]
     pane = owned_pane(task, inventory)
-    table = processes()
+    table = processes(required=True)
     runners = task_runners({task["id"]}, table).get(task["id"], {})
 
     def in_owned_pane(pid):

@@ -498,6 +498,52 @@ class SocketIdentity(unittest.TestCase):
                 with self.assertRaises(OSError):
                     roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
 
+    def test_failed_process_scan_does_not_prune_an_old_helper_or_allow_cleanup(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40,
+                        socketPath=self.first, socketRunId=self.run_id, helper=str(SOURCE))
+            store.save(task)
+            old = store.root / "remote-old.py"
+            old.write_text("# old helper")
+            age = time.time() - roost.HELPER_KEEP_SECONDS - 3600
+            os.utime(old, (age, age))
+            for result in (subprocess.CompletedProcess([], 1, "", "ps failed"),
+                           subprocess.CompletedProcess([], 0, "", "")):
+                with self.subTest(result=result), patch.object(roost, "execute", return_value=result):
+                    old.write_text("# old helper")
+                    os.utime(old, (age, age))
+                    roost.prune_helpers(store)
+                    self.assertTrue(old.exists())
+                    with self.assertRaisesRegex(roost.RoostError, "process"):
+                        roost.refuse_extra_panes(task, {"%0": self.pane}, store=store)
+                    with self.assertRaisesRegex(roost.RoostError, "process"):
+                        roost.locate_legacy_socket(store, dict(task, socketPath=None))
+            # A successful process scan lets truly unused old helpers go.
+            running = store.root / "remote-live.py"
+            running.write_text("# an older live runner")
+            os.utime(running, (age, age))
+            process = f"123 1 /usr/bin/python3 -X utf8 {running} run {root} {self.task_id} {self.run_id}\n"
+            with patch.object(roost, "execute", return_value=subprocess.CompletedProcess([], 0, process, "")):
+                roost.prune_helpers(store)
+            self.assertFalse(old.exists())
+            self.assertTrue(running.exists())
+
+    def test_failed_runner_scan_leaves_legacy_liveness_unknown_and_pinned_tasks_visible(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            legacy = dict(self.task, repo=root, branch="task", baseCommit="c" * 40, worktreeComplete=True)
+            other_id = "f" * 16
+            pinned = dict(legacy, id=other_id, socket="other", socketPath=self.second, socketRunId=self.run_id,
+                          paneId="%1", panePid=456)
+            store.save(legacy)
+            store.save(pinned)
+            with patch.object(roost, "task_runners", side_effect=roost.RoostError("Cannot read process table")), \
+                    patch.object(roost, "pane_inventory", return_value={"%1": dict(self.pane, task=other_id, pid=456)}):
+                result = {row["id"]: row for row in roost.list_tasks(store, {})}
+            self.assertIsNone(result[self.task_id]["live"])
+            self.assertTrue(result[other_id]["live"])
+
     def test_runner_below_the_panes_shell_is_the_owned_run(self):
         self.task.update(socketPath=self.first, socketRunId=self.run_id)
         with patch.object(roost, "processes", return_value={123: (1, "sh"), 456: (123, "python")}), \
