@@ -533,7 +533,10 @@ def listable(task):
             and all(isinstance(task.get(field), (str, type(None))) for field in RECORD_OPTIONAL_TEXT)
             and valid_socket_label(task["socket"])
             and (not task.get("socketPath") or (os.path.isabs(task["socketPath"]) and "\0" not in task["socketPath"]))
-            and all(isinstance(task.get(field), (list, type(None))) for field in ("agentWorktrees", "agentMade")))
+            and all(isinstance(task.get(field), (list, type(None))) for field in ("agentWorktrees", "agentMade"))
+            and isinstance(task.get("alternateSocketPaths", []), list)
+            and all(isinstance(path, str) and os.path.isabs(path) and "\0" not in path
+                    for path in task.get("alternateSocketPaths", [])))
 
 
 def own_record(record, task_id):
@@ -5396,10 +5399,24 @@ def candidate_sockets(task, runners):
     paths = {tmux_path(name), tmux_path(name, "/tmp"),
              tmux_path(name, str(Path.home() / ".tmux-sock"))}
     paths.update(path for path in runners.values() if path)
+    paths.update(task.get("alternateSocketPaths", []))
     # A previous run may have left a live pane on a nonstandard root.
     if task.get("socketPath"):
         paths.add(task["socketPath"])
     return sorted(paths)
+
+
+def remember_alternate_sockets(store, task, paths):
+    """Retain evidence of a live extra pane across actions, even if the
+    runner used to discover its nonstandard socket exits."""
+    paths = sorted(paths)
+    if paths != task.get("alternateSocketPaths", []):
+        if paths:
+            task["alternateSocketPaths"] = paths
+        else:
+            task.pop("alternateSocketPaths", None)
+        if store is not None:
+            store.save(task)
 
 
 def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unreadable=False):
@@ -5415,6 +5432,8 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     runners = (task_runners({task["id"]}) if runners is None else runners).get(task["id"], {})
     inventories = {} if inventories is None else inventories
     found, other, unreadable = [], False, False
+    remembered = set(task.get("alternateSocketPaths", []))
+    active_alternates = set()
     candidates = candidate_sockets(task, runners)
     for path in candidates:
         if path not in inventories:
@@ -5424,31 +5443,42 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
         inventory = inventories[path]
         if inventory is None:
             unreadable = True
+            if path in remembered:
+                active_alternates.add(path)
         elif owned_pane(task, inventory):
             found.append(path)
         elif any(pane["task"] == task["id"] and not pane["dead"] for pane in inventory.values()):
             other = True
+            active_alternates.add(path)
     # Do not erase our only reference to an older server where an extra
     # task pane still lives, or one we cannot read. It may not be in the
     # usual roots and its runner may already have exited.
     prior = inventories.get(previous) if previous and previous not in found else {}
-    prior_unsafe = prior is None or any(pane["task"] == task["id"] and not pane["dead"]
+    prior_unsafe = (prior is None or any(pane["task"] == task["id"] and not pane["dead"]
                                          for pane in (prior or {}).values())
-    if len(found) == 1 and not prior_unsafe:
+                    or previous and previous not in found and previous in runners.values())
+    # Runner-discovered alternates may vanish from the process table
+    # before the pane ends. Preserve every observed alternate independently
+    # of the primary pin; the previous primary itself is already recorded.
+    if found:
+        active_alternates.update(path for path in runners.values() if path and path not in found)
+    active_alternates.discard(previous)
+    remember_alternate_sockets(store, task, active_alternates)
+    if len(found) == 1 and not prior_unsafe and not other and not active_alternates:
         task["socketPath"] = found[0]
         task["socketRunId"] = task.get("runId")
         store.save(task)
-    elif allow_unreadable and unreadable and not found and not other and len(runners) <= 1:
+    elif allow_unreadable and unreadable and not found and not other and not active_alternates and len(runners) <= 1:
         # Forget cannot establish a pane on an unreadable server. A
         # second detected runner is still positive evidence of a duplicate.
         return False
-    elif found or other or runners or unreadable:
+    elif found or other or runners or unreadable or active_alternates:
         raise RoostError("Cannot locate the task's recorded tmux pane unambiguously; looked at %s. "
                          "Check its other tmux servers before resuming or stopping" % ", ".join(candidates))
     return True
 
 
-def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_shell=False):
+def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_shell=False, store=None):
     """Do not resume or remove a task while another run could write into it.
     A different socket may reuse a pane ID, so compare runner PIDs, not
     pane IDs, across this host's servers. The tracked shell is not an
@@ -5492,14 +5522,23 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
     # In the common two-root failure, a former runner might already have
     # exited while its pane still holds a process. Inspect the known
     # alternate servers too, without comparing their reused pane IDs.
+    remembered = set(task.get("alternateSocketPaths", []))
+    unreadable = []
     for path in candidate_sockets(task, runners):
         if path != current:
             alternate = pane_inventory(path)
-            if alternate is None and not allow_unreadable:
-                raise RoostError("tmux did not answer on alternate socket %r; check it before resuming or removing the task"
-                                 % path)
-            if alternate and any(p["task"] == task["id"] and not p["dead"] for p in alternate.values()):
+            if alternate is None:
+                if path in remembered:
+                    paths.add(path)
+                if not allow_unreadable:
+                    unreadable.append(path)
+            elif any(p["task"] == task["id"] and not p["dead"] for p in alternate.values()):
                 paths.add(path)
+    if store is not None:
+        remember_alternate_sockets(store, task, paths - {current})
+    if unreadable:
+        raise RoostError("tmux did not answer on alternate socket %r; check it before resuming or removing the task"
+                         % unreadable[0])
     if extra or elsewhere or paths:
         where = ", ".join(sorted(paths))
         raise RoostError("The task has another live pane%s; exit the extra run there, then try again"
@@ -5592,7 +5631,7 @@ def stop(store, task, inventory=None, removing=False):
     current = pane_inventory(task_socket(task))
     if current is None:
         current = inventory if inventory is not None else inventory_for(task)
-    refuse_extra_panes(task, current, allow_untracked_shell=not removing)
+    refuse_extra_panes(task, current, allow_untracked_shell=not removing, store=store)
     sessions = pane_sessions(task, current)
     # Noted before the panes close, with what an earlier stop noted: once
     # they have, nothing leads to a command still running in a session of
@@ -5709,7 +5748,7 @@ def resume(store, task, program_status=None, size=(), terminal_images=None):
     pane = owned_pane(task, inventory)
     if pane and not pane["dead"]:
         raise RoostError("The agent is still running; open the existing task")
-    refuse_extra_panes(task, inventory, allow_untracked_shell=True)
+    refuse_extra_panes(task, inventory, allow_untracked_shell=True, store=store)
     elsewhere = agent_elsewhere(task, inventory, pane, store.all())
     if elsewhere:
         raise RoostError("The agent is running outside Roost in %s; exit it there, then resume" % elsewhere)
@@ -8896,7 +8935,7 @@ def retire(store, task, merge=False, merged_head=None, squash=False, teardown=No
     began = time.monotonic()
     inventory = inventory_for(task)
     pane = owned_pane(task, inventory)
-    refuse_extra_panes(task, inventory)
+    refuse_extra_panes(task, inventory, store=store)
     require_finished(task, pane)
     if task.get("paneId") in inventory and not pane:
         raise RoostError("Task's tmux ownership changed; stop or forget the task instead")
@@ -8958,7 +8997,7 @@ def retire(store, task, merge=False, merged_head=None, squash=False, teardown=No
         task = store.read_to_act_on(task["id"])
         try:
             inventory = inventory_for(task)
-            refuse_extra_panes(task, inventory)
+            refuse_extra_panes(task, inventory, store=store)
             require_finished(task, owned_pane(task, inventory))
             require_offers_named(task, offers, "retiring")
             if worktree_exists:
@@ -9217,7 +9256,7 @@ def update(store, task):
     if not integration:
         raise RoostError("The task has no integration branch to update from")
     inventory = inventory_for(task)
-    refuse_extra_panes(task, inventory, allow_untracked_shell=True)
+    refuse_extra_panes(task, inventory, allow_untracked_shell=True, store=store)
     require_finished(task, owned_pane(task, inventory))
     if unmade(task):
         raise RoostError(UNMADE)
@@ -9498,7 +9537,7 @@ def forget(store, task, offers=None, close_others_named=None):
     # For an unlocated legacy record, the locator has already checked
     # the candidate servers before permitting the escape hatch.
     if located:
-        refuse_extra_panes(task, inventory, allow_unreadable=True, allow_untracked_shell=True)
+        refuse_extra_panes(task, inventory, allow_unreadable=True, allow_untracked_shell=True, store=store)
     if pane and not pane["dead"]:
         raise RoostError("The agent is running; stop the task before forgetting it")
     require_offers_named(task, offers, "forgetting")
@@ -12064,7 +12103,7 @@ def require_not_removing(store, task, action):
 
 # Kept in task records for the helper's own use, and not sent to Emacs.
 PRIVATE = ("lastReply", "transcript", "requestFrom", "requestCall", "requestQuestion", "activityFrom", "hookAt",
-           "panePid", "endedRun", "integrating", "deletingBranch", "socketRunId")
+           "panePid", "endedRun", "integrating", "deletingBranch", "socketRunId", "alternateSocketPaths")
 
 
 def outgoing(result):

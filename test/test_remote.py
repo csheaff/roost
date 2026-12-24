@@ -282,6 +282,45 @@ class SocketIdentity(unittest.TestCase):
         others.assert_not_called()
         store.remove.assert_called_once_with(self.task_id)
 
+    def test_discovered_extra_socket_survives_runner_exit_and_a_later_action(self):
+        for pinned in (False, True):
+            with self.subTest(pinned=pinned), tempfile.TemporaryDirectory() as root:
+                store = roost.Store(root)
+                task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+                if pinned:
+                    task.update(socketPath=self.first, socketRunId=self.run_id)
+                store.save(task)
+                alternate = self.second
+                inventories = {self.first: {"%0": self.pane},
+                               alternate: {"%1": dict(self.pane, pid=456)}}
+                runners = {self.task_id: {123: self.first, 456: alternate}}
+                with patch.object(roost, "tmux_path", return_value=self.first), \
+                        patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                        patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                        patch.object(roost, "untrash", return_value=[]) as untrash, \
+                        patch.object(roost, "close_panes"), patch.object(roost, "close_others"):
+                    # The first discovery sees the alternate via its runner.
+                    with self.assertRaises(roost.RoostError):
+                        roost.forget(store, store.read(self.task_id))
+                    self.assertIn(alternate, store.read(self.task_id).get("alternateSocketPaths", []))
+                    # Its runner is gone, but a tagged pane remains alive.
+                    runners[self.task_id].pop(456)
+                    with self.assertRaises(roost.RoostError):
+                        roost.forget(store, store.read(self.task_id))
+                    self.assertIn(alternate, store.read(self.task_id)["alternateSocketPaths"])
+                    # Unreadable is not proof the previously observed run ended.
+                    inventories[alternate] = None
+                    with self.assertRaises(roost.RoostError):
+                        roost.forget(store, store.read(self.task_id))
+                    untrash.assert_not_called()
+                    # Only after both panes and runners have ended is cleanup safe.
+                    inventories[alternate] = {}
+                    inventories[self.first]["%0"] = dict(self.pane, dead=True)
+                    runners.clear()
+                    result = roost.forget(store, store.read(self.task_id))
+                    self.assertEqual(result["status"], "forgotten")
+                    self.assertIsNone(store.recorded(self.task_id))
+
     def test_runner_below_the_panes_shell_is_the_owned_run(self):
         self.task.update(socketPath=self.first, socketRunId=self.run_id)
         with patch.object(roost, "processes", return_value={123: (1, "sh"), 456: (123, "python")}), \
