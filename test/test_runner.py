@@ -39,3 +39,13 @@ class WorkerProgress(unittest.TestCase):
         first.wait.assert_called_once_with()
         second.wait.assert_called_once_with()
         self.assertEqual(out.getvalue(), "")
+
+    def test_a_worker_without_a_report_keeps_the_end_of_its_log(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "worker.log"
+            log.write_text("old output\n" + "x" * 40000 + "\nTraceback: missing report\n")
+            error = run.worker_failure_text(dict(log=log, process=Mock(returncode=1)))
+            self.assertIn("exited with 1", error)
+            self.assertIn("Traceback: missing report", error)
+            self.assertNotIn("old output", error)
+            self.assertLess(len(error), 33000)

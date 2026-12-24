@@ -194,6 +194,16 @@ def ert_failure_text(job, name):
     return match.group(0).rstrip() if match else ""
 
 
+def worker_failure_text(job):
+    """Keep a bounded terminal excerpt if a worker never wrote its report."""
+    with job["log"].open("rb") as log:
+        end = log.seek(0, os.SEEK_END)
+        log.seek(max(0, end - 32768))
+        tail = log.read().decode(errors="replace").rstrip()
+    return ("The worker exited with %s before finishing.\n%s"
+            % (job["process"].returncode, tail))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--jobs", "-j", type=int, default=int(os.environ.get("JOBS") or os.cpu_count() or 2))
@@ -253,8 +263,7 @@ def main():
                 again += report["failed"]
             else:
                 ran, skipped, took = 0, 0, {}
-                failures.append(("python", job["label"], "The worker exited with %s before finishing."
-                                 % job["process"].returncode, job["log"]))
+                failures.append(("python", job["label"], worker_failure_text(job), job["log"]))
         if job["kind"] == "ert":
             counts["ert"][0] |= ran
             counts["ert"][1] |= skipped
@@ -268,7 +277,8 @@ def main():
     for index, (name, text) in enumerate(again):
         job = start_python([name], scratch, "again-%d" % index)
         wait_for_workers([job])
-        report = json.loads(job["report"].read_text()) if job["report"].exists() else {"failed": [[name, text]]}
+        report = json.loads(job["report"].read_text()) if job["report"].exists() else {
+            "failed": [[name, worker_failure_text(job)]]}
         if report["failed"]:
             failures.append(("python", name, report["failed"][0][1], job["log"]))
         else:
