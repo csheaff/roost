@@ -5174,12 +5174,12 @@ class Lifecycle(unittest.TestCase):
             path.unlink(missing_ok=True)
         hook = self.hook(name, "touch %s\nwhile [ ! -e %s ]; do sleep .02; done"
                          % (shlex.quote(str(started)), shlex.quote(str(release))))
-        process = self.helper_at(action, id=task["id"], **args)
-        deadline = time.monotonic() + 15
-        while not started.exists():
-            self.assertLess(time.monotonic(), deadline, "the hook never ran")
-            time.sleep(.01)
         try:
+            process = self.helper_at(action, id=task["id"], **args)
+            deadline = time.monotonic() + 15
+            while not started.exists():
+                self.assertLess(time.monotonic(), deadline, "the hook never ran")
+                time.sleep(.01)
             yield process
         finally:
             release.touch()
@@ -13908,6 +13908,29 @@ console.log(JSON.stringify(seen));
         reply = self.request("retire", id=task["id"], offers=[offer["id"] for offer in record["offers"]])
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(self.request("list")["result"], [])
+
+
+class HookFixture(unittest.TestCase):
+    def test_a_late_hook_is_released_when_waiting_for_it_times_out(self):
+        # A slow worker can reach the hook after the waiter's deadline.
+        # The fixture must still release it and remove the temporary hook.
+        with tempfile.TemporaryDirectory() as root:
+            case = Lifecycle()
+            case.root = Path(root)
+            hook = case.root / "pre-commit"
+
+            def install(name, body):
+                hook.write_text(body)
+                return hook
+
+            with patch.object(case, "hook", side_effect=install), \
+                    patch.object(case, "helper_at"), \
+                    patch.object(time, "monotonic", side_effect=[0, 16]):
+                with self.assertRaisesRegex(AssertionError, "the hook never ran"):
+                    with case.stopped_in_a_hook(dict(id="task"), "pre-commit"):
+                        self.fail("the late hook should not have started")
+            self.assertTrue((case.root / "release").exists())
+            self.assertFalse(hook.exists())
 
 
 class WorktreeInclude(unittest.TestCase):

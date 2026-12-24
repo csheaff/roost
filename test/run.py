@@ -140,6 +140,34 @@ def start_ert(args, share, of, scratch):
     return {"kind": "ert", "label": "ert-%d" % share, "process": process, "log": log}
 
 
+def wait_for_workers(jobs, interval=60):
+    """Wait for every worker, with a short progress report on CI.
+
+    The reports and failure logs are still read after all workers finish.
+    In CI a stuck worker must not hide which tests the others reached.
+    """
+    if not os.environ.get("CI"):
+        for job in jobs:
+            job["process"].wait()
+        return
+    started = last = time.monotonic()
+    while True:
+        active = [job for job in jobs if job["process"].poll() is None]
+        if not active:
+            return
+        now = time.monotonic()
+        if now - last >= interval:
+            print("Test progress: %dm%02ds, %d of %d workers still running"
+                  % ((now - started) // 60, (now - started) % 60, len(active), len(jobs)), flush=True)
+            for job in active:
+                with job["log"].open("rb") as log:
+                    log.seek(max(0, log.seek(0, os.SEEK_END) - 4096))
+                    lines = log.read().decode(errors="replace").strip().splitlines()
+                print("  %s: %s" % (job["label"], lines[-1][-300:] if lines else "no output yet"), flush=True)
+            last = now
+        time.sleep(min(1, interval))
+
+
 SUMMARY = re.compile(r"^Ran (\d+) tests, (\d+) results as expected, (\d+) unexpected(?:, (\d+) skipped)?", re.M)
 ERT_TIME = re.compile(r"^ +(?:passed|FAILED) +\d+/\d+ +(\S+) \(([0-9.]+) sec\)", re.M)
 ERT_DONE = re.compile(r"^ +(passed|FAILED|skipped) +\d+/\d+ +(\S+)", re.M)
@@ -208,8 +236,7 @@ def main():
             mine = names[share::jobs]
             if mine:
                 running.append(start_python(mine, scratch, "python-%d" % share))
-    for job in running:
-        job["process"].wait()
+    wait_for_workers(running)
 
     # A sweep runs in every Emacs, a share of its cases in each: count it once.
     counts = {"ert": [set(), set()], "python": [0, 0]}
@@ -240,7 +267,7 @@ def main():
     # Alone, with every core free: a wait that ran out under load passes now.
     for index, (name, text) in enumerate(again):
         job = start_python([name], scratch, "again-%d" % index)
-        job["process"].wait()
+        wait_for_workers([job])
         report = json.loads(job["report"].read_text()) if job["report"].exists() else {"failed": [[name, text]]}
         if report["failed"]:
             failures.append(("python", name, report["failed"][0][1], job["log"]))
