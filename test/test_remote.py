@@ -54,11 +54,11 @@ def tmux_socket_path(name):
 class SocketIdentity(unittest.TestCase):
     """Protocol and safety guards, independent of the real tmux suite."""
     def setUp(self):
-        self.id = "a" * 16
+        self.task_id = "a" * 16
         self.run_id = "b" * 32
-        self.task = dict(id=self.id, runId=self.run_id, socket="main", status="ready", paneId="%0", panePid=123,
+        self.task = dict(id=self.task_id, runId=self.run_id, socket="main", status="ready", paneId="%0", panePid=123,
                          session="roost-task", name="task", worktree="/tmp/work")
-        self.pane = dict(task=self.id, pid=123, dead=False, index=0,
+        self.pane = dict(task=self.task_id, pid=123, dead=False, index=0,
                          session="$0", session_name="roost-task", window="@0")
         self.first = "/tmp/one/tmux-1000/main"
         self.second = "/tmp/two/tmux-1000/main"
@@ -136,7 +136,7 @@ class SocketIdentity(unittest.TestCase):
         inventory = {"%0": self.pane, "%1": dict(self.pane, pid=456), "%2": dict(self.pane, pid=789)}
         with patch.object(roost, "task_runners", return_value={}), \
                 patch.object(roost, "candidate_sockets", return_value=[]), \
-                patch.object(roost, "task_environment", return_value=[("ROOST_TASK_SHELL=" + self.id).encode()]):
+                patch.object(roost, "task_environment", return_value=[("ROOST_TASK_SHELL=" + self.task_id).encode()]):
             roost.refuse_extra_panes(self.task, inventory, allow_untracked_shell=True)
             with self.assertRaisesRegex(roost.RoostError, "another live pane"):
                 roost.refuse_extra_panes(self.task, inventory)
@@ -147,14 +147,14 @@ class SocketIdentity(unittest.TestCase):
         inventories = {self.first: {"%0": self.pane},
                        self.second: {"%0": dict(self.pane, pid=999, task="someone-else")}}
         with patch.object(roost, "candidate_sockets", return_value=[self.second, self.first]):
-            roost.locate_legacy_socket(store, self.task, {self.id: {123: self.first}}, inventories)
+            roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.first}}, inventories)
         self.assertEqual(self.task["socketPath"], self.first)
         store.save.assert_called_once()
         # The same runner without a verified pane is not safe to resume.
         self.task.pop("socketPath")
         with patch.object(roost, "candidate_sockets", return_value=[self.second]):
             with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
-                roost.locate_legacy_socket(store, self.task, {self.id: {123: self.first}}, inventories)
+                roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.first}}, inventories)
 
     def test_mismatched_run_id_relocates_an_old_helpers_new_run(self):
         store = unittest.mock.MagicMock()
@@ -165,7 +165,7 @@ class SocketIdentity(unittest.TestCase):
             self.assertIn(self.first, roost.candidate_sockets(self.task, {}))
         inventories = {self.first: {}, self.second: {"%0": self.pane}}
         with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]):
-            roost.locate_legacy_socket(store, self.task, {self.id: {123: self.second}}, inventories)
+            roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.second}}, inventories)
         self.assertEqual(roost.task_socket(self.task), self.second)
         self.assertEqual(self.task["socketRunId"], self.run_id)
         store.save.assert_called_once()
@@ -177,13 +177,13 @@ class SocketIdentity(unittest.TestCase):
             inventories = {self.first: prior, self.second: {"%0": self.pane}}
             with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]):
                 with self.assertRaisesRegex(roost.RoostError, "unambiguously"):
-                    roost.locate_legacy_socket(store, self.task, {self.id: {123: self.second}}, inventories)
+                    roost.locate_legacy_socket(store, self.task, {self.task_id: {123: self.second}}, inventories)
             self.assertEqual(self.task["socketPath"], self.first)
             store.save.assert_not_called()
 
     def test_alternate_runner_blocks_stop_even_with_a_reused_pane_id(self):
         self.task.update(socketPath=self.second, socketRunId=self.run_id)
-        with patch.object(roost, "task_runners", return_value={self.id: {123: self.second, 456: self.first}}), \
+        with patch.object(roost, "task_runners", return_value={self.task_id: {123: self.second, 456: self.first}}), \
                 patch.object(roost, "candidate_sockets", return_value=[]):
             with self.assertRaisesRegex(roost.RoostError, "another live pane.*" + self.first):
                 roost.refuse_extra_panes(self.task, {"%0": self.pane})
@@ -211,7 +211,7 @@ class SocketIdentity(unittest.TestCase):
         for alternate, runners in (({"%0": self.pane}, {}), ({}, {456: self.second})):
             with self.subTest(alternate=alternate, runners=runners):
                 with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
-                        patch.object(roost, "task_runners", return_value={self.id: runners}), \
+                        patch.object(roost, "task_runners", return_value={self.task_id: runners}), \
                         patch.object(roost, "pane_inventory", side_effect=[None, alternate]), \
                         patch.object(roost, "untrash", return_value=[]):
                     with self.assertRaisesRegex(roost.RoostError, "another live pane"):
@@ -220,7 +220,7 @@ class SocketIdentity(unittest.TestCase):
         # Explicit forget still leaves an unreadable primary alone when
         # there is no positive evidence of a competing server.
         with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
-                patch.object(roost, "task_runners", return_value={self.id: {123: self.first}}), \
+                patch.object(roost, "task_runners", return_value={self.task_id: {123: self.first}}), \
                 patch.object(roost, "pane_inventory", side_effect=[None, None]), \
                 patch.object(roost, "untrash", return_value=[]), \
                 patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
@@ -228,7 +228,7 @@ class SocketIdentity(unittest.TestCase):
         self.assertEqual(result["status"], "forgotten")
         close.assert_not_called()
         others.assert_not_called()
-        store.remove.assert_called_once_with(self.id)
+        store.remove.assert_called_once_with(self.task_id)
 
     def test_legacy_forget_never_closes_panes_on_an_unreadable_server(self):
         store = unittest.mock.MagicMock()
@@ -247,12 +247,12 @@ class SocketIdentity(unittest.TestCase):
         self.assertEqual(result["status"], "forgotten")
         close.assert_not_called()
         others.assert_not_called()
-        store.remove.assert_called_once_with(self.id)
+        store.remove.assert_called_once_with(self.task_id)
 
     def test_runner_below_the_panes_shell_is_the_owned_run(self):
         self.task.update(socketPath=self.first, socketRunId=self.run_id)
         with patch.object(roost, "processes", return_value={123: (1, "sh"), 456: (123, "python")}), \
-                patch.object(roost, "task_runners", return_value={self.id: {456: self.first}}), \
+                patch.object(roost, "task_runners", return_value={self.task_id: {456: self.first}}), \
                 patch.object(roost, "candidate_sockets", return_value=[]):
             roost.refuse_extra_panes(self.task, {"%0": self.pane})
 
@@ -266,10 +266,10 @@ class SocketIdentity(unittest.TestCase):
 
     def test_runner_detection_uses_its_environment_not_the_callers(self):
         command = "/usr/bin/python3 -X utf8 /state with spaces/remote-0123456789abcdef.py run /state with spaces "
-        command += self.id + " " + self.run_id + " resume"
-        with patch.object(roost, "processes", return_value={123: (1, command), 456: (1, "vim " + self.id)}), \
+        command += self.task_id + " " + self.run_id + " resume"
+        with patch.object(roost, "processes", return_value={123: (1, command), 456: (1, "vim " + self.task_id)}), \
                 patch.object(roost, "task_environment", return_value=[b"TMUX=" + os.fsencode(self.first) + b",9,0"]):
-            self.assertEqual(roost.task_runners({self.id}), {self.id: {123: self.first}})
+            self.assertEqual(roost.task_runners({self.task_id}), {self.task_id: {123: self.first}})
 
 
 class Lifecycle(unittest.TestCase):
