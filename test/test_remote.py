@@ -264,6 +264,14 @@ class SocketIdentity(unittest.TestCase):
             with self.assertRaisesRegex(roost.RoostError, "another live pane"):
                 roost.refuse_extra_panes(self.task, {"%0": self.pane, "%1": dict(self.pane, pid=456)})
 
+    def test_a_tmux_server_or_command_naming_the_runner_is_not_a_runner(self):
+        command = "/usr/bin/python3 -X utf8 /state with spaces/remote-0123456789abcdef.py run /state with spaces "
+        command += self.task_id + " " + self.run_id
+        table = {123: (1, command), 456: (1, "tmux -L main new-session -d " + command),
+                 789: (1, "sh -c " + command), 987: (1, "/usr/bin/python3 other.py " + command)}
+        with patch.object(roost, "task_environment", side_effect=lambda pid: [b"TMUX=" + os.fsencode(self.first) + b",9,0"] if pid == 123 else None):
+            self.assertEqual(roost.task_runners({self.task_id}, table), {self.task_id: {123: self.first}})
+
     def test_runner_detection_uses_its_environment_not_the_callers(self):
         command = "/usr/bin/python3 -X utf8 /state with spaces/remote-0123456789abcdef.py run /state with spaces "
         command += self.task_id + " " + self.run_id + " resume"
@@ -355,6 +363,17 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(record["baseCommit"], self.git("rev-parse", "HEAD"))
         self.assertNotEqual(task["worktree"], str(self.repo))
         self.assertTrue(self.request("inspect", id=task["id"])["ok"])
+        # CI runs a real server. If discovery calls any other process a
+        # runner, show the synthetic task's matching processes and owner.
+        inventory = roost.pane_inventory(roost.task_socket(record))
+        table = roost.processes()
+        runners = roost.task_runners({task["id"]}, table).get(task["id"], {})
+        try:
+            roost.refuse_extra_panes(record, inventory)
+        except roost.RoostError as error:
+            self.fail("%s; owner=%r, candidates=%r" %
+                      (error, roost.owned_pane(record, inventory or {}),
+                       {pid: (path, table.get(pid)) for pid, path in runners.items()}))
         self.assertTrue(self.request("stop", id=task["id"])["ok"])
         self.assertTrue(Path(task["worktree"]).exists())
         self.assertTrue(self.request("resume", id=task["id"])["ok"])

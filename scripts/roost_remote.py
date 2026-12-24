@@ -5377,6 +5377,14 @@ def task_runners(task_ids, table=None):
     for pid, (_, command) in (processes() if table is None else table).items():
         match = RUNNER_COMMAND.search(command)
         if match and match[1] in task_ids:
+            # tmux's server (and a shell command) can retain the entire
+            # command used to launch the runner in its own argument list.
+            # A substring alone does not establish a second agent.
+            program, arguments = command_program(command)
+            if (not arguments.startswith("-X utf8 ") or
+                    not (program == os.path.basename(sys.executable) or
+                         re.fullmatch(r"(?:python|pypy)(?:[0-9]+(?:\.[0-9]+)*)?t?", program, re.I))):
+                continue
             runners[match[1]][pid] = runner_socket(task_environment(pid))
     return runners
 
