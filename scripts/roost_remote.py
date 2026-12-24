@@ -5438,7 +5438,9 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
         task["socketPath"] = found[0]
         task["socketRunId"] = task.get("runId")
         store.save(task)
-    elif allow_unreadable and unreadable and not found and not other:
+    elif allow_unreadable and unreadable and not found and not other and len(runners) <= 1:
+        # Forget cannot establish a pane on an unreadable server. A
+        # second detected runner is still positive evidence of a duplicate.
         return False
     elif found or other or runners or unreadable:
         raise RoostError("Cannot locate the task's recorded tmux pane unambiguously; looked at %s. "
@@ -5453,8 +5455,8 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
     extra agent. An old shell left by moving the agent is allowed for
     non-removal actions, but must be ended before removing the worktree.
     Refuse rather than kill a run Roost no longer owns. For explicit
-    forget with an unreadable primary, only positive evidence on a
-    different server can establish another run."""
+    forget with an unreadable primary, only positive evidence of a
+    different server or more than one runner establishes another run."""
     unknown = inventory is None
     inventory = inventory or {}
     current = task_socket(task)
@@ -5484,7 +5486,8 @@ def refuse_extra_panes(task, inventory, allow_unreadable=False, allow_untracked_
         return False
 
     elsewhere = {pid: path for pid, path in runners.items()
-                 if not in_owned_pane(pid) and (not unknown or path and path != current)}
+                 if not in_owned_pane(pid) and
+                 (not unknown or len(runners) > 1 or path and path != current)}
     paths = {path for path in elsewhere.values() if path}
     # In the common two-root failure, a former runner might already have
     # exited while its pane still holds a process. Inspect the known

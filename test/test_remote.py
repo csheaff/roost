@@ -230,6 +230,39 @@ class SocketIdentity(unittest.TestCase):
         others.assert_not_called()
         store.remove.assert_called_once_with(self.task_id)
 
+    def test_forget_with_unreadable_servers_keeps_a_record_with_multiple_runners(self):
+        task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        for pinned in (False, True):
+            record = dict(task, socketPath=self.first, socketRunId=self.run_id) if pinned else task
+            for paths in ((self.first, self.second), (self.first, self.first), (None, None), (self.first, None)):
+                with self.subTest(pinned=pinned, paths=paths):
+                    store = unittest.mock.MagicMock()
+                    with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                            patch.object(roost, "task_runners", return_value={self.task_id: dict(zip((123, 456), paths))}), \
+                            patch.object(roost, "pane_inventory", return_value=None), \
+                            patch.object(roost, "untrash", return_value=[]) as untrash, \
+                            patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+                        with self.assertRaisesRegex(roost.RoostError, "another live pane|unambiguously"):
+                            roost.forget(store, dict(record))
+                    store.remove.assert_not_called()
+                    untrash.assert_not_called()
+                    close.assert_not_called()
+                    others.assert_not_called()
+
+    def test_legacy_forget_with_one_unreadable_runner_remains_an_escape_hatch(self):
+        store = unittest.mock.MagicMock()
+        task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
+        with patch.object(roost, "candidate_sockets", return_value=[self.first, self.second]), \
+                patch.object(roost, "task_runners", return_value={self.task_id: {123: self.first}}), \
+                patch.object(roost, "pane_inventory", return_value=None), \
+                patch.object(roost, "untrash", return_value=[]), \
+                patch.object(roost, "close_panes") as close, patch.object(roost, "close_others") as others:
+            result = roost.forget(store, task)
+        self.assertEqual(result["status"], "forgotten")
+        store.remove.assert_called_once_with(self.task_id)
+        close.assert_not_called()
+        others.assert_not_called()
+
     def test_legacy_forget_never_closes_panes_on_an_unreadable_server(self):
         store = unittest.mock.MagicMock()
         task = dict(self.task, repo="/nonexistent-roost-repo", branch="task", worktree="/nonexistent-roost-worktree")
