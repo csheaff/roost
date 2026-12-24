@@ -3756,11 +3756,17 @@ def list_tasks(store, request):
         if not pinned_socket(task):
             if runners is None:
                 runners = task_runners({t["id"] for t in tasks if not pinned_socket(t)})
+            # Do not publish a newly pinned path before its record was
+            # successfully saved. A failed write or ambiguous record must
+            # not hide the other tasks on the host.
+            located = dict(task)
             try:
-                locate_legacy_socket(store, task, runners, inventories)
-            except RoostError:
+                locate_legacy_socket(store, located, runners, inventories)
+            except (RoostError, OSError):
                 task["live"] = None
                 continue
+            task.clear()
+            task.update(located)
         socket = task_socket(task)
         if socket not in inventories:
             inventories[socket] = pane_inventory(socket)
@@ -5482,6 +5488,11 @@ def locate_legacy_socket(store, task, runners=None, inventories=None, allow_unre
     # verified owner, are positive evidence that must survive a retry.
     if found or len(runners) > 1:
         active_alternates.update(runner_paths - set(found))
+    # A record predating panePid can match the same tagged pane ID on
+    # multiple servers. None can be picked as the owner; retain them all
+    # until the conflicting panes are confirmed gone.
+    if len(found) > 1:
+        active_alternates.update(found)
     remember_socket_paths(store, task, active_alternates, unverified)
     if len(found) == 1 and not prior_unsafe and not other and not active_alternates:
         task["socketPath"] = found[0]

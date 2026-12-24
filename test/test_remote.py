@@ -438,6 +438,66 @@ class SocketIdentity(unittest.TestCase):
                     roost.forget(store, store.read_to_act_on(self.task_id))
                 untrash.assert_not_called()
 
+    def test_legacy_without_pane_pid_remembers_both_matching_servers(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            task = dict(self.task, repo=root, branch="task", baseCommit="c" * 40)
+            task.pop("panePid")
+            store.save(task)
+            inventories = {self.first: {"%0": self.pane},
+                           self.second: {"%0": dict(self.pane, pid=456)}}
+            runners = {self.task_id: {123: self.first, 456: self.second}}
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", side_effect=lambda *args: runners), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})):
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                record = store.read_to_act_on(self.task_id)
+                self.assertEqual(set(record.get("alternateSocketPaths", [])), {self.first, self.second})
+                self.assertNotIn("socketPath", record)
+                # One of the runners exited, but its pane still has work.
+                runners[self.task_id].pop(456)
+                with self.assertRaises(roost.RoostError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+                self.assertNotIn("socketPath", store.read_to_act_on(self.task_id))
+                inventories[self.second] = {}
+                record = store.read_to_act_on(self.task_id)
+                self.assertTrue(roost.locate_legacy_socket(store, record))
+                self.assertEqual(record["socketPath"], self.first)
+                self.assertNotIn("alternateSocketPaths", record)
+
+    def test_legacy_pin_write_failure_does_not_hide_other_tasks_or_send_unsaved_pin(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = roost.Store(root)
+            first = dict(self.task, repo=root, branch="task", baseCommit="c" * 40, worktreeComplete=True)
+            other_id = "f" * 16
+            second = dict(first, id=other_id, socket="other", socketPath=self.second, socketRunId=self.run_id,
+                          paneId="%1", panePid=456)
+            store.save(first)
+            store.save(second)
+            inventories = {self.first: {"%0": self.pane},
+                           self.second: {"%1": dict(self.pane, task=other_id, pid=456)}}
+            save = store.save
+            def save_only_healthy(task):
+                if task["id"] == self.task_id:
+                    raise OSError("simulated full state directory")
+                return save(task)
+            with patch.object(roost, "tmux_path", return_value=self.first), \
+                    patch.object(roost, "task_runners", return_value={self.task_id: {123: self.first}}), \
+                    patch.object(roost, "pane_inventory", side_effect=lambda path: inventories.get(path, {})), \
+                    patch.object(store, "save", side_effect=save_only_healthy):
+                listing = {row["id"]: row for row in roost.outgoing(roost.list_tasks(store, {}))}
+                self.assertEqual(set(listing), {self.task_id, other_id})
+                self.assertIsNone(listing[self.task_id]["live"])
+                self.assertEqual(listing[self.task_id]["socket"], self.task["socket"])
+                self.assertNotIn("socketPath", listing[self.task_id])
+                self.assertTrue(listing[other_id]["live"])
+                self.assertEqual(listing[other_id]["socket"], self.second)
+                # Explicit actions still fail rather than operate on an
+                # ownership record that could not be persisted.
+                with self.assertRaises(OSError):
+                    roost.locate_legacy_socket(store, store.read_to_act_on(self.task_id))
+
     def test_runner_below_the_panes_shell_is_the_owned_run(self):
         self.task.update(socketPath=self.first, socketRunId=self.run_id)
         with patch.object(roost, "processes", return_value={123: (1, "sh"), 456: (123, "python")}), \
