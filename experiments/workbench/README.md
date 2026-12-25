@@ -19,6 +19,7 @@ deliberately have no actual external URL.
 
 - `a`: Attention (questions and blockers, proposed work, reviewable results, unavailable sources)
 - `p`: Projects / initiatives, grouped by status
+- `w`: return directly to the most recently opened task
 - `TAB`, `S-TAB`, `RET`: navigate and open rows; mouse buttons also work
 - `b`: Back; focus returns to the prior selected row
 - `g`: refresh the current provider snapshot without changing the current view
@@ -60,8 +61,8 @@ not collect session transcripts or assume universal access. Do not test with
 company data.
 
 Ordinary Emacs buffers, faces, buttons and major-mode keys deliberately
-separate presentation from provider metadata. GNU Emacs 30.1 is the first
-test target; Neomacs compatibility is a goal, not a verified guarantee.
+separate presentation from provider metadata. Tested with GNU Emacs 30.1 and the official Neomacs 0.0.22 Linux release
+(Emacs compatibility version 31.1); full GUI and other versions remain unverified.
 [Neomacs' FAQ](https://github.com/eval-exec/neomacs/blob/main/docs/faq.md)
 describes compatibility as its contract while documenting that gaps remain.
 
@@ -72,9 +73,13 @@ From the root of the experiment branch:
     emacs -Q --batch -L . -L experiments/workbench -l roost-workbench-test -f ert-run-tests-batch-and-exit
     emacs -Q --batch -L experiments/workbench --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile experiments/workbench/roost-workbench.el
 
-The pass tests real buffer navigation, grouping and refresh, not actual cloud
-jobs. Full native rendering (including Bezel, light/dark and narrow frames),
-native actions against a disposable Roost fixture, and Neomacs must still be
-checked before choosing a default or publishing a stable package. No work is
+The tests cover real buffer navigation, grouping and refresh, not actual cloud
+jobs. Both GNU Emacs 30.1 and Neomacs 0.0.22 passed all 12 batch tests and
+warning-free byte compilation. In both terminal implementations, keyboard
+navigation reached the completed synthetic task and the HTML/PDF descriptors
+at 100×30 and 70×25 cells in both Modus themes; the `w` shortcut returned to
+the same task. This does not establish GUI parity. Full native rendering (including Bezel), and native actions against
+a disposable real Roost fixture, must still be checked before choosing a
+default or publishing a stable package. No work is
 started by the prototype; task persistence, a real provider transport and
 full terminal/branch/artifact integration are future decisions.

@@ -44,6 +44,7 @@
 (defvar-local roost-workbench--view '(attention))
 (defvar-local roost-workbench--history nil)
 (defvar-local roost-workbench--source-label nil)
+(defvar-local roost-workbench--last-task nil)
 
 (defun roost-workbench--text (value &optional fallback)
   "Display VALUE as one plain line, without provider text properties."
@@ -102,12 +103,19 @@
   (let* ((id (plist-get row :id))
          (title (roost-workbench--text (plist-get row :title) "Untitled"))
          (source (roost-workbench--text (plist-get row :source) "Unknown provider"))
-         (host (roost-workbench--text (plist-get row :host))))
+         (host (roost-workbench--text (plist-get row :host)))
+         ;; An initiative's heading already conveys this context. Keep it for
+         ;; Attention and related work across initiatives.
+         (context (unless (eq 'initiative (car roost-workbench--view))
+                    (concat "  ·  " (roost-workbench--text (plist-get row :initiative-title)))))
+         (suffix (concat context "  ·  " source
+                         (unless (string-empty-p host) (concat " / " host)))))
     (insert "  ")
-    (roost-workbench--button
-     (concat title "  ·  " (roost-workbench--text (plist-get row :initiative-title))
-             "  ·  " source (unless (string-empty-p host) (concat " / " host)))
-     (lambda () (roost-workbench--navigate (list 'task id))) nil (list 'task id))
+    (let ((start (point)))
+      (roost-workbench--button
+       (concat title suffix)
+       (lambda () (roost-workbench--navigate (list 'task id))) nil (list 'task id))
+      (add-face-text-property (+ start (length title)) (point) 'roost-workbench-muted))
     (insert "\n")))
 
 (defun roost-workbench--render-group (group rows)
@@ -185,7 +193,7 @@
     (funcall command task)))
 
 (defun roost-workbench--task (id)
-  (if-let ((row (roost-workbench--find id)))
+  (if-let* ((row (roost-workbench--find id)))
       (progn
         (roost-workbench--heading (roost-workbench--text (plist-get row :title)))
         (insert (format "%s  ·  %s  ·  %s\n\n"
@@ -204,20 +212,20 @@
             (lambda () (roost-workbench--native-action id #'roost-review)))
           (insert "\n\n"))
         (roost-workbench--heading "Runs")
-        (if-let ((runs (plist-get row :runs)))
+        (if-let* ((runs (plist-get row :runs)))
             (dolist (run runs)
               (insert "  " (roost-workbench--text (plist-get run :title)) "  ·  "
                       (roost-workbench--text (plist-get run :host)) "\n"))
           (insert "  No run recorded\n"))
         (insert "\n")
         (roost-workbench--heading "Artifacts")
-        (if-let ((artifacts (plist-get row :artifacts)))
+        (if-let* ((artifacts (plist-get row :artifacts)))
             (dolist (artifact artifacts) (roost-workbench--artifact artifact))
           (insert "  None recorded\n"))
         (insert "\n")
         (roost-workbench--heading "Related work")
-        (when-let ((parent (plist-get row :parent)))
-          (if-let ((found (roost-workbench--find parent)))
+        (when-let* ((parent (plist-get row :parent)))
+          (if-let* ((found (roost-workbench--find parent)))
               (progn (insert "Parent\n") (roost-workbench--row found))
             (insert "  Parent not in this snapshot\n")))
         (let ((children (seq-filter (lambda (x) (equal id (plist-get x :parent)))
@@ -233,10 +241,15 @@
       (dolist (nav '((attention . "Attention") (projects . "Projects")))
         (roost-workbench--button (cdr nav)
           (lambda () (roost-workbench--navigate (list (car nav))))
-          (if (eq kind (car nav)) 'roost-workbench-selected 'roost-workbench-task)
+          (if (or (eq kind (car nav))
+                  (and (eq kind 'initiative) (eq (car nav) 'projects)))
+              'roost-workbench-selected 'roost-workbench-task)
           (list 'nav (car nav)))
         (insert "     "))
-      (if (eq kind 'task) (insert (propertize "Workspace" 'face 'roost-workbench-selected))
+      (if (and roost-workbench--last-task (roost-workbench--find roost-workbench--last-task))
+          (roost-workbench--button "Workspace" #'roost-workbench-workspace
+            (if (eq kind 'task) 'roost-workbench-selected 'roost-workbench-task)
+            '(nav workspace))
         (insert (propertize "Workspace" 'face 'roost-workbench-muted)))
       (insert "\n" (propertize roost-workbench--source-label 'face 'roost-workbench-muted) "\n\n")
       (dolist (err (reverse roost-workbench--errors))
@@ -262,7 +275,7 @@
       (goto-char (point-min)))))
 
 (defun roost-workbench--focus-key ()
-  (when-let ((button (button-at (point))))
+  (when-let* ((button (button-at (point))))
     (button-get button 'roost-workbench-key)))
 
 (defun roost-workbench--restore-focus (key)
@@ -276,9 +289,17 @@
   (unless (equal view roost-workbench--view)
     (push (cons roost-workbench--view (roost-workbench--focus-key)) roost-workbench--history)
     (setq roost-workbench--view view)
+    (when (eq 'task (car view))
+      (setq roost-workbench--last-task (cadr view)))
     (roost-workbench--render)))
 (defun roost-workbench-attention () (interactive) (roost-workbench--navigate '(attention)))
 (defun roost-workbench-projects () (interactive) (roost-workbench--navigate '(projects)))
+(defun roost-workbench-workspace ()
+  "Return directly to the most recently opened task if it still exists."
+  (interactive)
+  (unless (and roost-workbench--last-task (roost-workbench--find roost-workbench--last-task))
+    (user-error "Open a task first"))
+  (roost-workbench--navigate (list 'task roost-workbench--last-task)))
 (defun roost-workbench-back ()
   (interactive)
   (if roost-workbench--history
@@ -296,6 +317,7 @@
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "a") #'roost-workbench-attention)
     (define-key map (kbd "p") #'roost-workbench-projects)
+    (define-key map (kbd "w") #'roost-workbench-workspace)
     (define-key map (kbd "b") #'roost-workbench-back)
     (define-key map (kbd "g") #'roost-workbench-refresh)
     (define-key map (kbd "TAB") #'forward-button)
@@ -303,9 +325,11 @@
     (define-key map (kbd "RET") #'push-button)
     map))
 (define-derived-mode roost-workbench-mode special-mode "Workbench"
-  "Experimental task-centric workspace. a Attention, p Projects, b Back, g Refresh."
+  "Experimental task-focused workspace.
+Keys: a Attention, p Projects, w Workspace, b Back, g Refresh."
   (setq-local truncate-lines nil)
-  (setq-local header-line-format "  a Attention   p Projects   b Back   g Refresh   TAB / RET Navigate"))
+  (setq-local word-wrap t)
+  (setq-local header-line-format "  a Attention  p Projects  w Workspace  b Back  g Refresh  TAB/RET"))
 (defun roost-workbench-open (providers label)
   "Open a new workbench with PROVIDERS, an alist of unique namespace/function.
 A provider returns task plists. It is responsible for authorized, read-only
