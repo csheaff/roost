@@ -29,31 +29,62 @@
    (list :id '(demo-local "mac" "baseline") :initiative '(demo "interface")
          :initiative-title "Engineering interface" :title "Capture the current interface"
          :source "Roost demo" :host "Mac" :state 'done)))
-(defun roost-workbench-demo--factory ()
-  (list
-   (list :id '(demo-cloud "factory" "run-27") :initiative roost-workbench-demo--pipeline
-         :initiative-title "Reliable model evaluation" :title "Evaluate the candidate"
-         :source "Factory demo" :host "AWS" :state 'review
-         :parent '(demo-local "gpu" "loader")
-         :note "Two attempts; the agent produced a report with the final result."
-         :runs '((:title "First attempt: fixture correction" :host "AWS")
-                 (:title "Completed: evaluation" :host "AWS"))
-         :artifacts '((:title "Evaluation report" :kind "HTML")
-                      (:title "Evaluation report" :kind "PDF")
-                      (:title "Experiment metrics" :kind "MLflow")
-                      (:title "Original session" :kind "Session")))
-   (list :id '(demo-cloud "factory" "run-28") :initiative roost-workbench-demo--pipeline
-         :initiative-title "Reliable model evaluation" :title "Repeat across seeds"
-         :source "Factory demo" :host "AWS" :state 'working
-         :parent '(demo-cloud "factory" "run-27")
-         :runs '((:title "Independent reproducibility run" :host "AWS")))))
+
+(defun roost-workbench-demo--report-row (report)
+  "Translate a completed REPORT with named outputs awaiting review."
+  (let ((host (or (alist-get 'worker report) "Unknown host")))
+    ;; The middle component is part of the original demo's opaque ID.
+    (list :id (list 'demo-cloud "factory" (alist-get 'number report))
+          :initiative (alist-get 'project report)
+          :initiative-title (alist-get 'project-name report)
+          :title (alist-get 'subject report) :state 'review
+          :source "Reports" :host host :parent (alist-get 'origin report)
+          :note (alist-get 'summary report)
+          :runs (mapcar (lambda (name) (list :title name :host host))
+                        (alist-get 'attempts report))
+          :artifacts (mapcar (lambda (file) (list :title (car file) :kind (cdr file)))
+                             (alist-get 'outputs report)))))
+
+(defun roost-workbench-demo--reports ()
+  (list (roost-workbench-demo--report-row
+         `((number . "run-27") (subject . "Evaluate the candidate")
+           (project . ,roost-workbench-demo--pipeline)
+           (project-name . "Reliable model evaluation")
+           (worker . "Cloud") (origin demo-local "gpu" "loader")
+           (summary . "Two attempts; the agent produced a report with the final result.")
+           (attempts "First attempt: fixture correction" "Completed: evaluation")
+           (outputs ("Evaluation report" . "HTML") ("Evaluation report" . "PDF")
+                    ("Experiment metrics" . "JSON") ("Original session" . "Session"))))))
+
+(defalias 'roost-workbench-demo--factory #'roost-workbench-demo--reports)
+
+(defun roost-workbench-demo--job-row (job)
+  "Translate a queue entry JOB, which may have no attempt yet."
+  (let ((host (or (plist-get job :worker) "Unknown host")))
+    (list :id (list 'demo-jobs (plist-get job :job-id))
+          :initiative (plist-get job :group) :initiative-title (plist-get job :group-name)
+          :title (plist-get job :label) :source "Agent jobs" :host host
+          :state (pcase (plist-get job :phase)
+                   ("queued" 'queued) ("running" 'working) (_ 'other))
+          :parent (plist-get job :parent)
+          :runs (when-let* ((attempt (plist-get job :attempt)))
+                  (list (list :title attempt :host host))))))
+
+(defun roost-workbench-demo--jobs ()
+  (list (roost-workbench-demo--job-row
+         (list :job-id "run-28" :label "Repeat across seeds" :phase "running"
+               :group roost-workbench-demo--pipeline :group-name "Reliable model evaluation"
+               :parent '(demo-cloud "factory" "run-27") :worker "Cloud"
+               :attempt "Independent reproducibility run"))))
+
 ;;;###autoload
 (defun roost-workbench-demo ()
   "Open synthetic examples. No live tasks, accounts, URLs or data are used."
   (interactive)
   (roost-workbench-open
    '((demo-local . roost-workbench-demo--local)
-     (demo-cloud . roost-workbench-demo--factory))
+     (demo-cloud . roost-workbench-demo--reports)
+     (demo-jobs . roost-workbench-demo--jobs))
    "Synthetic demonstration · no live tasks or external connections"))
 (defvar-local roost-workbench-demo--handoff-stage 0
   "Explicit stage of the synthetic handoff, local to this demo buffer.")
@@ -63,16 +94,16 @@
   (let* ((stage roost-workbench-demo--handoff-stage)
          (planning (list :id "planning" :title "Agree on acceptance criteria" :host "Mac"
                          :state (if (= stage 0) "needs you" "complete")))
-         (attempt-one (list :id "attempt-1" :title "Initial evaluation" :host "AWS"
+         (attempt-one (list :id "attempt-1" :title "Initial evaluation" :host "Cloud"
                             :state (if (= stage 1) "running" "superseded")))
-         (attempt-two (list :id "attempt-2" :title "Retry with corrected fixture" :host "AWS"
+         (attempt-two (list :id "attempt-2" :title "Retry with corrected fixture" :host "Cloud"
                             :state (if (= stage 2) "running" "succeeded"))))
     (list
      (list :id '(demo-handoff "evaluation-outcome") :initiative '(demo "handoff")
            :initiative-title "Reliable model evaluation"
            :title "Evaluate candidate against baseline"
-           :source (if (= stage 0) "Roost demo" "Factory demo")
-           :host (if (= stage 0) "Mac" "AWS")
+           :source (nth stage '("Roost demo" "Agent jobs" "Agent jobs" "Reports"))
+           :host (if (= stage 0) "Mac" "Cloud")
            :state (nth stage '(attention working working review))
            :note (nth stage '("Decision needed: agree on an acceptance criterion."
                               "Criterion agreed. Evaluation is running independently."

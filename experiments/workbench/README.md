@@ -12,10 +12,11 @@ In a separate Emacs process, from the repository's root on the experiment branch
 
     emacs -Q -L experiments/workbench -l roost-workbench-demo -f roost-workbench-demo
 
-The synthetic snapshot has two initiatives, three execution locations, offers,
-a grandchild, a blocked task, and a completed cloud run with HTML/PDF/MLflow
-artifact descriptors. It does not connect to any account. The artifact examples
-deliberately have no actual external URL.
+The demo combines a simulated Roost snapshot with two independent sources
+of cloud work. **Reports** translates completed evaluations and their named
+outputs. **Agent jobs** translates queue entries, including jobs that have no
+attempt or output yet. Both can show **Cloud** as the execution location.
+No account, network connection or external link is needed.
 
 - `a`: Attention (questions and blockers, proposed work, reviewable results, unavailable sources)
 - `p`: Projects / initiatives, grouped by status
@@ -24,9 +25,9 @@ deliberately have no actual external URL.
 - `b`: Back; focus returns to the prior selected row
 - `g`: refresh the current provider snapshot without changing the current view
 
-Open the completed evaluation task, its parent on the GPU host, and its
-proposed grandchild. It should be possible to move directly among the relevant
-tasks, without traversing a tree.
+Open **Evaluate the candidate** in Attention. Follow **Repeat across seeds**
+to the running job, then press `b` to return to the report. Its parent,
+**Validate the data loader**, comes from the simulated Roost snapshot.
 
 A separate, entirely synthetic handoff demo exercises one outcome across four
 snapshots. Run:
@@ -34,8 +35,9 @@ snapshots. Run:
     emacs -Q -L experiments/workbench -l roost-workbench-demo -f roost-workbench-demo-handoff
 
 Open the task, then press `s` to simulate the next snapshot: a planning question
-on the Mac, independent work on AWS, a retry, and completion awaiting review.
-The task identity does not change. It leaves Attention while running and
+on the Mac, independent work in the cloud, a retry, and completion awaiting review.
+One synthetic provider supplies all four stages. Its source labels simulate
+the handoff, and the task keeps its ID. It leaves Attention while running and
 re-enters when review is needed; `w` returns to that same selection. The final
 HTML/PDF are marked as revision r2 of the successful attempt, separately from
 the superseded report. The synthetic provider explicitly orders its evidence;
@@ -74,25 +76,62 @@ identity is explicit, and the synthetic providers agree on one shared ID.
 The native adapter currently groups by qualified repository and host, not by
 inferred cross-host initiative. A later explicit mapping can unite them.
 
-A provider is an explicitly configured, trusted Lisp function returning a list
-of metadata plists; Workbench validates qualified IDs/status, keeps providers
-independent, and displays provider errors instead of treating them as success.
-A provider should give stable `:id`, `:initiative`, `:initiative-title`,
-`:title`, `:state`, `:source`, `:host`, and optionally `:parent`,
-`:runs`, `:artifacts` and a display-only `:note`. Artifacts may have a title,
-kind and HTTPS URL, plus optional `:id`, `:run-id` and `:revision` values.
+A provider is a trusted Lisp function that returns a list of task plists.
+Workbench calls it when opening a snapshot and on explicit refresh. Each
+function runs in Emacs with the user's permissions. Use only trusted code
+and authorized read-only metadata. Keep credentials, transcripts and company
+data out of examples. A failed source displays an error while other sources
+remain available.
+
+Give each source a unique namespace. Start each task `:id` with that symbol,
+followed by stable nonempty strings. Supply `:initiative`, `:initiative-title`,
+`:title` and `:state`. Use `:source` for who supplied the record and `:host`
+for where the work runs. Add `:parent`, `:runs`, `:artifacts` or a display-only
+`:note` when available. Share an initiative only by explicit ID. A parent
+reference must name the full task ID, including its source. Matching names or
+job numbers establish no relationship.
+
+### Try a third source
+
+With the demo on the load path, evaluate this synthetic example. The checks
+source reuses the report's raw number in a separate initiative.
+
+```elisp
+(require 'roost-workbench-demo)
+(defun example-workbench-checks ()
+  '((:id (checks "run-27") :initiative (checks "release")
+     :initiative-title "Release" :title "Review package checks"
+     :state review :source "Checks" :host "Cloud")))
+
+(roost-workbench-open
+ '((demo-local . roost-workbench-demo--local)
+   (demo-cloud . roost-workbench-demo--reports)
+   (demo-jobs . roost-workbench-demo--jobs)
+   (checks . example-workbench-checks))
+ "Synthetic snapshots")
+```
+
+Open **Review package checks** in Attention and press `g` to refresh. A
+contributor can replace the constant list with a translation of a trusted
+cache. Map local states to Workbench groups in that function. Only the
+native Roost adapter supplies the Open and Review commands.
+
+The demo keeps the original report ID. The separate job source now owns
+`(demo-jobs "run-28")`. If an earlier experiment called the private report
+helper directly, register both sources as above to include the running job.
+
+### Optional outputs
+
+Artifacts may have a title, kind and HTTPS URL, plus optional `:id`,
+`:run-id` and `:revision` values.
 When those three are nonempty strings and the referenced run and rendition
 are unique within the task, refreshing restores keyboard focus even if the URL
 changes. Without complete unambiguous identity, focus falls back to the
 navigation header rather than guessing another rendition. Runs can supply
 an `:id` and `:state`. Explicit references missing from the supplied
 runs, or ambiguous within them, are shown as unverified; no titles or provider
-session IDs are matched implicitly. URL opening is explicit with confirmation. No downloads,
-token storage, content fetching, automatic cross-provider linkage or execution
-is implemented. Provider authorization is outside this frontend. A real Factory
-adapter needs a scoped, read-only endpoint and permission to use it; it must
-not collect session transcripts or assume universal access. Do not test with
-company data.
+session IDs are matched implicitly. Opening a link requires confirmation.
+Workbench does not download content, store tokens or launch cloud jobs.
 
 Ordinary Emacs buffers, faces, buttons and major-mode keys deliberately
 separate presentation from provider metadata. Tested with GNU Emacs 30.1 and the official Neomacs 0.0.22 Linux release
@@ -104,12 +143,12 @@ describes compatibility as its contract while documenting that gaps remain.
 
 From the root of the experiment branch:
 
-    emacs -Q --batch -L . -L experiments/workbench -l roost-workbench-test -f ert-run-tests-batch-and-exit
-    emacs -Q --batch -L experiments/workbench --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile experiments/workbench/roost-workbench.el
+    emacs -Q --batch -L . -L experiments/workbench -l roost-workbench-test -l roost-workbench-bezel-test -f ert-run-tests-batch-and-exit
+    emacs -Q --batch -L . -L experiments/workbench --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile experiments/workbench/roost-workbench*.el
 
-The tests cover real buffer navigation, grouping and refresh, not actual cloud
-jobs. Both GNU Emacs 30.1 and Neomacs 0.0.22 passed all 15 batch tests and
-warning-free byte compilation. In both terminal implementations, keyboard
+The tests exercise buffer navigation, grouping and refresh with sample data.
+On an earlier draft, both GNU Emacs 30.1 and Neomacs 0.0.22 passed all 15
+batch tests and warning-free byte compilation. In both terminal implementations, keyboard
 navigation reached the completed synthetic task and the HTML/PDF descriptors
 at 100×30 and 70×25 cells in both Modus themes; the `w` shortcut returned to
 the same task. The additional handoff fixture is covered by batch tests. This
@@ -120,8 +159,13 @@ passed its five focused tests in batch. A subsequent report-review pass
 passed 22 combined ERT tests and seven focused fallback tests in native GNU
 Emacs 32.0.50. It preserved all four report views' height and line count;
 explicit succeeded provenance is emphasized, superseded provenance muted.
-Mocked link actions remain confirmed and stable across refresh. No real
-providers or URLs were used.
+Mocked link actions remain confirmed and stable across refresh.
+
+The two-source demo passed 24 combined tests on native GNU Emacs 32.0.50
+with and without Bezel. The five demo views retained their line counts and
+heights at 540 and 960 logical pixels in both Modus themes. All sources
+were synthetic. No external links were opened.
+
 Neomacs GUI compatibility, physical mouse input and native actions against
 a disposable real Roost fixture must still be checked before choosing a
 default or publishing a stable package. No work is
