@@ -164,36 +164,59 @@
                (not (url-user parsed)) (not (url-password parsed))))
       (error nil))))
 
-(defun roost-workbench--artifact-provenance (artifact runs)
-  "Describe explicit run ownership of ARTIFACT, without inferring links."
+(defun roost-workbench--artifact-run (artifact runs)
+  "Return the unique run named by ARTIFACT, if any."
   (let* ((id (plist-get artifact :run-id))
-         (revision (plist-get artifact :revision))
          (matches (when (and (stringp id) (not (string-empty-p id)))
                     (seq-filter (lambda (run) (equal id (plist-get run :id))) runs))))
+    (and (= (length matches) 1) (car matches))))
+
+(cl-defun roost-workbench--artifact-provenance
+    (artifact runs &optional (run (roost-workbench--artifact-run artifact runs)))
+  "Describe explicit run ownership of ARTIFACT, without inferring links."
+  (let ((id (plist-get artifact :run-id))
+        (revision (plist-get artifact :revision)))
     (concat
      (when id
-       (if (= (length matches) 1)
+       (if run
            (concat " · " (roost-workbench--text id)
-                   (when-let* ((state (plist-get (car matches) :state)))
+                   (when-let* ((state (plist-get run :state)))
                      (concat " (" (roost-workbench--text state) ")")))
          (concat " · unverified run " (roost-workbench--text id "unknown"))))
      (when revision (concat " · rev " (roost-workbench--text revision))))))
 
-(defun roost-workbench--artifact (artifact &optional runs)
-  (let ((label (roost-workbench--text (plist-get artifact :title) "Artifact"))
-        (kind (roost-workbench--text (plist-get artifact :kind)))
-        (url (plist-get artifact :url)))
+(defun roost-workbench--artifact-keys (task artifacts)
+  "Return one focus key per artifact, nil for incomplete or duplicate IDs.
+Count even unavailable renditions.  A URL is never an identity."
+  (let ((counts (make-hash-table :test 'equal)) keys)
+    (dolist (artifact artifacts)
+      (let* ((parts (list (plist-get artifact :run-id) (plist-get artifact :revision)
+                          (plist-get artifact :id)))
+             (key (when (cl-every (lambda (s) (and (stringp s) (not (string-blank-p s)))) parts)
+                    (append (list 'artifact task) parts))))
+        (when key (cl-incf (gethash key counts 0)))
+        (push key keys)))
+    (mapcar (lambda (key) (and key (= 1 (gethash key counts)) key)) (nreverse keys))))
+
+(defun roost-workbench--artifact (artifact &optional runs key)
+  (let* ((label (roost-workbench--text (plist-get artifact :title) "Artifact"))
+         (kind (roost-workbench--text (plist-get artifact :kind)))
+         (url (plist-get artifact :url))
+         (linked (roost-workbench--safe-link-p url))
+         (run (roost-workbench--artifact-run artifact runs)))
     (insert "  ")
-    (if (roost-workbench--safe-link-p url)
+    (if linked
         (roost-workbench--button label
           (lambda ()
-            (when (yes-or-no-p (format "Open %s? " url)) (browse-url url))))
+            (when (yes-or-no-p (format "Open %s? " url)) (browse-url url)))
+          nil (and run key))
       (insert label))
-    (insert (propertize (concat "  " kind
-                               (roost-workbench--artifact-provenance artifact runs)
-                               (unless (roost-workbench--safe-link-p url) " · no link available"))
-                        'face 'roost-workbench-muted)
-            "\n")))
+    (insert (propertize (concat "  " kind (roost-workbench--artifact-provenance artifact runs run))
+                        'face 'roost-workbench-muted
+                        'roost-workbench-artifact-state (or (plist-get run :state) 'unknown)))
+    (unless linked
+      (insert (propertize " · no link available" 'face 'roost-workbench-muted)))
+    (insert "\n")))
 
 (defun roost-workbench--native-action (id command)
   "Resolve native ID afresh; never reuse a stale raw record."
@@ -222,10 +245,12 @@
                    (eq (cdr (assq 'roost roost-workbench--providers))
                        'roost-workbench--native))
           (roost-workbench--button "Open Roost workspace"
-            (lambda () (roost-workbench--native-action id #'roost-open-task)))
+            (lambda () (roost-workbench--native-action id #'roost-open-task))
+            nil (list 'native id #'roost-open-task))
           (insert "    ")
           (roost-workbench--button "Review branch"
-            (lambda () (roost-workbench--native-action id #'roost-review)))
+            (lambda () (roost-workbench--native-action id #'roost-review))
+            nil (list 'native id #'roost-review))
           (insert "\n\n"))
         (roost-workbench--heading "Runs")
         (if-let* ((runs (plist-get row :runs)))
@@ -241,8 +266,9 @@
         (insert "\n")
         (roost-workbench--heading "Artifacts")
         (if-let* ((artifacts (plist-get row :artifacts)))
-            (dolist (artifact artifacts)
-              (roost-workbench--artifact artifact (plist-get row :runs)))
+            (cl-mapc (lambda (artifact key)
+                       (roost-workbench--artifact artifact (plist-get row :runs) key))
+                     artifacts (roost-workbench--artifact-keys id artifacts))
           (insert "  None recorded\n"))
         (insert "\n")
         (roost-workbench--heading "Related work")

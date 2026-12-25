@@ -29,6 +29,7 @@
       ('wash (face-background 'highlight nil t))
       ('muted (face-foreground 'shadow nil t))
       ('accent (face-foreground 'link nil t))
+      ('good (face-foreground 'success nil t))
       (_ (face-foreground 'default nil t)))))
 
 (defun roost-workbench-bezel--type (size weight ink &optional paper)
@@ -93,14 +94,19 @@
             (when (eq view 'task)
               (forward-line 1)
               (roost-workbench-bezel--span (point) (line-end-position) 'roost-workbench-muted)))
-           ;; Artifact kinds and run references share one existing muted
-           ;; span.  Leave link availability quiet.  Never infer a winner.
-           ((and (eq view 'task) (looking-at-p "  [^ ]"))
-            (when-let* ((meta (text-property-any start end 'face 'roost-workbench-muted)))
-              (goto-char end)
-              (re-search-backward " · no link available$" meta t)
-              (roost-workbench-bezel--span meta (point)
-                                           (roost-workbench-bezel--type 120 'medium 'accent))))))
+           ;; Use the provider's explicit run state.  Never rank by order
+           ;; or decorate the title or the separate availability notice.
+           ((eq view 'task)
+            (when-let* ((prop 'roost-workbench-artifact-state)
+                        (meta (text-property-not-all start end prop nil))
+                        (state (get-text-property meta prop)))
+              (roost-workbench-bezel--span
+               meta (next-single-property-change meta prop nil end)
+               (roost-workbench-bezel--type
+                120 'medium (pcase state
+                              ("succeeded" 'good)
+                              ("superseded" 'muted)
+                              (_ 'accent))))))))
         (forward-line 1)))))
 
 (defun roost-workbench-bezel--sync (&optional _window)

@@ -80,8 +80,12 @@ independent, and displays provider errors instead of treating them as success.
 A provider should give stable `:id`, `:initiative`, `:initiative-title`,
 `:title`, `:state`, `:source`, `:host`, and optionally `:parent`,
 `:runs`, `:artifacts` and a display-only `:note`. Artifacts may have a title,
-kind and HTTPS URL, plus optional `:run-id` and `:revision` values. Runs can
-supply an `:id` and `:state`. Explicit references missing from the supplied
+kind and HTTPS URL, plus optional `:id`, `:run-id` and `:revision` values.
+When those three are nonempty strings and the referenced run and rendition
+are unique within the task, refreshing restores keyboard focus even if the URL
+changes. Without complete unambiguous identity, focus falls back to the
+navigation header rather than guessing another rendition. Runs can supply
+an `:id` and `:state`. Explicit references missing from the supplied
 runs, or ambiguous within them, are shown as unverified; no titles or provider
 session IDs are matched implicitly. URL opening is explicit with confirmation. No downloads,
 token storage, content fetching, automatic cross-provider linkage or execution
@@ -112,7 +116,12 @@ the same task. The additional handoff fixture is covered by batch tests. This
 does not establish GUI parity. The separate Bezel companion passed 20 combined
 ERT tests on native GNU Emacs 32.0.50, plus 12 matched GUI pairs across 540/960
 logical-pixel widths and both Modus themes. The fallback without Bezel also
-passed its five focused tests in batch. No real providers or URLs were used.
+passed its five focused tests in batch. A subsequent report-review pass
+passed 22 combined ERT tests and seven focused fallback tests in native GNU
+Emacs 32.0.50. It preserved all four report views' height and line count;
+explicit succeeded provenance is emphasized, superseded provenance muted.
+Mocked link actions remain confirmed and stable across refresh. No real
+providers or URLs were used.
 Neomacs GUI compatibility, physical mouse input and native actions against
 a disposable real Roost fixture must still be checked before choosing a
 default or publishing a stable package. No work is
