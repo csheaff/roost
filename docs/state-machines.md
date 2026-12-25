@@ -307,6 +307,10 @@ Kind: implicit, a field of the record and not a machine of its own. Lives in:
 started from one. With `roost-agent-offers` on, a task's record has `mayOffer`,
 and its agent runs the helper as an MCP server (`McpServer`), whose tools
 `propose_task` and `withdraw_offer` write `offers`.
+`list_descendants` reads a bounded snapshot under the registry lock from
+the server's own task ID. It follows recorded parent IDs and excludes
+already-taken offers from the reply without changing the record; it
+does not change the offer or task machine.
 
 | State | Meaning | How you can tell |
 | --- | --- | --- |

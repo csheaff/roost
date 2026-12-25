@@ -315,6 +315,16 @@ task, with nothing written to the agent's own settings, and run it without
 asking you ([Security](#security) says how). How often an agent offers
 rests on the model. This is an experiment: it may change or go.
 
+Ask an agent coordinating its offered tasks how its work is going: it can
+use `list_descendants` to read its own pending offers, and the names,
+parent IDs, recorded statuses, attention, known pull requests and pending
+offer titles of its child tasks and their descendants on that host. It
+does not refresh Git, tmux or the forge. A task that is no longer recorded,
+or whose parent record is gone, may be absent; that does not say it
+finished. The reply is limited to 100 descendants and marks truncation.
+The tool gives no conversations, offer briefs, or way to start, message,
+approve, merge or otherwise act on those tasks; those choices stay yours.
+
 - Pi needs 0.99.0 or newer, which has an MCP client. It is shown the tools
   but not the sentences on when to use them, so it offers when you ask it
   to. With Pi's MCP support turned off in its settings, Pi reports Roost's
@@ -1727,10 +1737,15 @@ What runs where:
   and no more: every refusal reads the same. Its tool `propose_task` writes an offer
   into the record of the task whose agent called it, and nothing else;
   `withdraw_offer` takes one of that task's own offers out of it, while it
-  waits, and nothing else; and
-  `list_projects` names the projects that host has run tasks in: none of
-  the four runs a program or reaches another task. The task's own Claude
-  settings allow them without asking. An offer may name another project,
+  waits, and nothing else.
+  `list_projects` names the projects that host has run tasks in.
+  `list_descendants` reads the current task's own offers and a bounded
+  metadata snapshot of its recorded descendants, following parent IDs
+  from the task ID fixed when its MCP server starts, never a supplied
+  selector. It does not read transcripts, prompts or offer briefs, run a
+  program, query the forge, or change the records. Unrelated tasks and
+  siblings remain outside its result. The task's own Claude settings
+  allow these tools without asking. An offer may name another project,
   by the folder of a Git repository there, which you read in its draft; a
   conversation's must, and its Claude settings also let it read, and only
   read, the files of the projects `list_projects` names without asking. An offer's title and brief can
