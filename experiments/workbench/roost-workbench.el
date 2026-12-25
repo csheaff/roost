@@ -164,7 +164,22 @@
                (not (url-user parsed)) (not (url-password parsed))))
       (error nil))))
 
-(defun roost-workbench--artifact (artifact)
+(defun roost-workbench--artifact-provenance (artifact runs)
+  "Describe explicit run ownership of ARTIFACT, without inferring links."
+  (let* ((id (plist-get artifact :run-id))
+         (revision (plist-get artifact :revision))
+         (matches (when (and (stringp id) (not (string-empty-p id)))
+                    (seq-filter (lambda (run) (equal id (plist-get run :id))) runs))))
+    (concat
+     (when id
+       (if (= (length matches) 1)
+           (concat " · " (roost-workbench--text id)
+                   (when-let* ((state (plist-get (car matches) :state)))
+                     (concat " (" (roost-workbench--text state) ")")))
+         (concat " · unverified run " (roost-workbench--text id "unknown"))))
+     (when revision (concat " · rev " (roost-workbench--text revision))))))
+
+(defun roost-workbench--artifact (artifact &optional runs)
   (let ((label (roost-workbench--text (plist-get artifact :title) "Artifact"))
         (kind (roost-workbench--text (plist-get artifact :kind)))
         (url (plist-get artifact :url)))
@@ -174,8 +189,9 @@
           (lambda ()
             (when (yes-or-no-p (format "Open %s? " url)) (browse-url url))))
       (insert label))
-    (insert (propertize (format "  %s%s" kind
-                               (if (roost-workbench--safe-link-p url) "" " · no link available"))
+    (insert (propertize (concat "  " kind
+                               (roost-workbench--artifact-provenance artifact runs)
+                               (unless (roost-workbench--safe-link-p url) " · no link available"))
                         'face 'roost-workbench-muted)
             "\n")))
 
@@ -215,12 +231,18 @@
         (if-let* ((runs (plist-get row :runs)))
             (dolist (run runs)
               (insert "  " (roost-workbench--text (plist-get run :title)) "  ·  "
-                      (roost-workbench--text (plist-get run :host)) "\n"))
+                      (roost-workbench--text (plist-get run :host))
+                      (or (when-let* ((id (plist-get run :id)))
+                            (concat "  ·  " (roost-workbench--text id))) "")
+                      (or (when-let* ((state (plist-get run :state)))
+                            (concat "  ·  " (roost-workbench--text state))) "")
+                      "\n"))
           (insert "  No run recorded\n"))
         (insert "\n")
         (roost-workbench--heading "Artifacts")
         (if-let* ((artifacts (plist-get row :artifacts)))
-            (dolist (artifact artifacts) (roost-workbench--artifact artifact))
+            (dolist (artifact artifacts)
+              (roost-workbench--artifact artifact (plist-get row :runs)))
           (insert "  None recorded\n"))
         (insert "\n")
         (roost-workbench--heading "Related work")

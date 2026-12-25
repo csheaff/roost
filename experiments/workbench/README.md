@@ -28,6 +28,20 @@ Open the completed evaluation task, its parent on the GPU host, and its
 proposed grandchild. It should be possible to move directly among the relevant
 tasks, without traversing a tree.
 
+A separate, entirely synthetic handoff demo exercises one outcome across four
+snapshots. Run:
+
+    emacs -Q -L experiments/workbench -l roost-workbench-demo -f roost-workbench-demo-handoff
+
+Open the task, then press `s` to simulate the next snapshot: a planning question
+on the Mac, independent work on AWS, a retry, and completion awaiting review.
+The task identity does not change. It leaves Attention while running and
+re-enters when review is needed; `w` returns to that same selection. The final
+HTML/PDF are marked as revision r2 of the successful attempt, separately from
+the superseded report. The synthetic provider explicitly orders its evidence;
+Workbench does not infer which revision is current. The key is local to this
+demo and neither starts nor approves any work.
+
 For an optional **cached** view when Roost is already loaded, add this folder
 to your load path, evaluate `(require 'roost-workbench)`, and run
 `M-x roost-workbench-roost`. It adapts `roost-tasks` (the existing no-I/O cache);
@@ -53,7 +67,10 @@ independent, and displays provider errors instead of treating them as success.
 A provider should give stable `:id`, `:initiative`, `:initiative-title`,
 `:title`, `:state`, `:source`, `:host`, and optionally `:parent`,
 `:runs`, `:artifacts` and a display-only `:note`. Artifacts may have a title,
-kind and HTTPS URL. URL opening is explicit with confirmation. No downloads,
+kind and HTTPS URL, plus optional `:run-id` and `:revision` values. Runs can
+supply an `:id` and `:state`. Explicit references missing from the supplied
+runs, or ambiguous within them, are shown as unverified; no titles or provider
+session IDs are matched implicitly. URL opening is explicit with confirmation. No downloads,
 token storage, content fetching, automatic cross-provider linkage or execution
 is implemented. Provider authorization is outside this frontend. A real Factory
 adapter needs a scoped, read-only endpoint and permission to use it; it must
@@ -74,11 +91,13 @@ From the root of the experiment branch:
     emacs -Q --batch -L experiments/workbench --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile experiments/workbench/roost-workbench.el
 
 The tests cover real buffer navigation, grouping and refresh, not actual cloud
-jobs. Both GNU Emacs 30.1 and Neomacs 0.0.22 passed all 12 batch tests and
+jobs. Both GNU Emacs 30.1 and Neomacs 0.0.22 passed all 15 batch tests and
 warning-free byte compilation. In both terminal implementations, keyboard
 navigation reached the completed synthetic task and the HTML/PDF descriptors
 at 100×30 and 70×25 cells in both Modus themes; the `w` shortcut returned to
-the same task. This does not establish GUI parity. Full native rendering (including Bezel), and native actions against
+the same task. The additional handoff fixture is covered by batch tests. This
+does not establish GUI parity. Full native rendering (including Bezel), and
+native actions against
 a disposable real Roost fixture, must still be checked before choosing a
 default or publishing a stable package. No work is
 started by the prototype; task persistence, a real provider transport and

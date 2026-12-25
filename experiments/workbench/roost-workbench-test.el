@@ -150,3 +150,77 @@
    (should (memq 'roost-workbench-muted (get-text-property (point) 'face)))
    (button-activate (button-at (point)))
    (should (string-match-p "Decision needed" (buffer-string)))))
+
+(ert-deftest rw-handoff-preserves-outcome-and-attention-through-retry ()
+  (let ((buf (roost-workbench-demo-handoff)))
+    (unwind-protect
+        (with-current-buffer buf
+          (let ((id '(demo-handoff "evaluation-outcome")))
+            (should (= 1 (length roost-workbench--rows)))
+            (should (string-match-p "Needs you  1" (buffer-string)))
+            (rw-test--click "Evaluate candidate against baseline")
+            (should (equal roost-workbench--view (list 'task id)))
+            (should (string-match-p "Decision needed" (buffer-string)))
+            ;; Simulated delegation refreshes the selected task in place.
+            (call-interactively (key-binding (kbd "s")))
+            (should (equal roost-workbench--view (list 'task id)))
+            (should (eq 'working (plist-get (roost-workbench--find id) :state)))
+            (should (string-match-p "attempt-1  ·  running" (buffer-string)))
+            (roost-workbench-attention)
+            (should (string-match-p "No recorded work needs you" (buffer-string)))
+            (roost-workbench-projects)
+            (should (string-match-p "Reliable model evaluation   1 tasks" (buffer-string)))
+            (roost-workbench-workspace)
+            (should (equal roost-workbench--view (list 'task id)))
+            ;; A retry is still quiet, and an old report is visibly superseded.
+            (roost-workbench-demo-next-stage)
+            (should (eq 'working (plist-get (roost-workbench--find id) :state)))
+            (should (string-match-p "attempt-1  ·  superseded" (buffer-string)))
+            (should (string-match-p "attempt-2  ·  running" (buffer-string)))
+            (should (string-match-p "HTML · attempt-1 (superseded) · rev r1" (buffer-string)))
+            (roost-workbench-attention)
+            (should (string-match-p "No recorded work needs you" (buffer-string)))
+            ;; Completion re-enters Attention under Review, same identity.
+            (roost-workbench-demo-next-stage)
+            (should (string-match-p "Ready for review  1" (buffer-string)))
+            (should (= 1 (length roost-workbench--rows)))
+            (roost-workbench-workspace)
+            (should (equal roost-workbench--view (list 'task id)))
+            (should (string-match-p "HTML · attempt-2 (succeeded) · rev r2" (buffer-string)))
+            (should (string-match-p "PDF · attempt-2 (succeeded) · rev r2" (buffer-string)))
+            (should (string-match-p "HTML · attempt-1 (superseded) · rev r1" (buffer-string)))
+            (should-not (string-match-p "PDF · attempt-1" (buffer-string)))
+            (let ((text (buffer-string)))
+              (should (< (string-match "PDF · attempt-2" text)
+                         (string-match "HTML · attempt-1" text))))
+            (roost-workbench-refresh)
+            (should (equal roost-workbench--view (list 'task id)))
+            (should-error (roost-workbench-demo-next-stage) :type 'user-error)))
+      (kill-buffer buf))))
+
+(ert-deftest rw-handoff-artifact-provenance-does-not-guess ()
+  (let ((artifact '(:run-id "attempt-1" :revision "r1"))
+        (one '(:id "attempt-1" :state "succeeded"))
+        (other '(:id "attempt-2" :state "running")))
+    (should (equal " · attempt-1 (succeeded) · rev r1"
+                   (roost-workbench--artifact-provenance artifact (list one other))))
+    (should (equal " · unverified run attempt-1 · rev r1"
+                   (roost-workbench--artifact-provenance artifact (list other))))
+    (should (equal " · unverified run attempt-1 · rev r1"
+                   (roost-workbench--artifact-provenance artifact (list one one))))
+    (should (equal "" (roost-workbench--artifact-provenance '(:title "Legacy") nil)))))
+
+(ert-deftest rw-handoff-stage-and-key-are-demo-buffer-local ()
+  (let ((handoff (roost-workbench-demo-handoff))
+        (normal (roost-workbench-demo)))
+    (unwind-protect
+        (progn
+          (with-current-buffer handoff
+            (roost-workbench-demo-next-stage)
+            (should (eq (key-binding (kbd "s")) 'roost-workbench-demo-next-stage)))
+          (with-current-buffer normal
+            (should (= roost-workbench-demo--handoff-stage 0))
+            (should-not (eq (key-binding (kbd "s")) 'roost-workbench-demo-next-stage))
+            (should-error (roost-workbench-demo-next-stage) :type 'user-error)))
+      (kill-buffer handoff)
+      (kill-buffer normal))))
