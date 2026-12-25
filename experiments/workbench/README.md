@@ -51,6 +51,19 @@ commands. Those commands have their existing effects; the prototype does not
 reimplement or auto-confirm them. It uses Roost's current private attention
 and offer helpers, isolated in one adapter, not a newly promised stable API.
 
+## Optional Bezel companion
+
+Open a synthetic demo, load `roost-workbench-bezel`, and run
+`M-x roost-workbench-bezel-mode` in the Workbench buffer. For example, from
+the experiment branch:
+
+    emacs -Q -L experiments/workbench -l roost-workbench-demo -l roost-workbench-bezel -f roost-workbench-demo -f roost-workbench-bezel-mode
+
+Add the Bezel source directory to the load path if you want its palette and
+font family; otherwise the companion uses the current theme's faces. It is
+buffer-local and reversible, uses native face remaps and overlays, and
+does not change provider calls, the task model, keybindings or the default UI.
+
 ## Model / boundary
 
 The demo explores four distinct concepts: initiative (objective), task
@@ -96,9 +109,12 @@ warning-free byte compilation. In both terminal implementations, keyboard
 navigation reached the completed synthetic task and the HTML/PDF descriptors
 at 100×30 and 70×25 cells in both Modus themes; the `w` shortcut returned to
 the same task. The additional handoff fixture is covered by batch tests. This
-does not establish GUI parity. Full native rendering (including Bezel), and
-native actions against
-a disposable real Roost fixture, must still be checked before choosing a
+does not establish GUI parity. The separate Bezel companion passed 20 combined
+ERT tests on native GNU Emacs 32.0.50, plus 12 matched GUI pairs across 540/960
+logical-pixel widths and both Modus themes. The fallback without Bezel also
+passed its five focused tests in batch. No real providers or URLs were used.
+Neomacs GUI compatibility, physical mouse input and native actions against
+a disposable real Roost fixture must still be checked before choosing a
 default or publishing a stable package. No work is
 started by the prototype; task persistence, a real provider transport and
 full terminal/branch/artifact integration are future decisions.
