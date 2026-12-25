@@ -12835,8 +12835,8 @@ print(json.dumps(dict(data=data)))
         settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
         self.assertEqual(settings["permissions"],
                          {"allow": ["mcp__roost__propose_task", "mcp__roost__list_projects",
-                                    "mcp__roost__show_image", "mcp__roost__withdraw_offer",
-                                    "mcp__roost__note_decision"]})
+                                    "mcp__roost__list_descendants", "mcp__roost__show_image",
+                                    "mcp__roost__withdraw_offer", "mcp__roost__note_decision"]})
         # The prompt still comes last, after --.
         self.assertEqual(argv[-2:], ["--", "Look"])
 
@@ -12924,12 +12924,12 @@ print(json.dumps(dict(data=data)))
         # Its tools, as OpenCode names them, for the plugin to allow; a
         # page's only where the task may show one.
         self.assertEqual(env["ROOST_OPENCODE_TOOLS"],
-                         "roost_list_projects,roost_note_decision,roost_propose_task,roost_show_image,"
-                         "roost_withdraw_offer")
+                         "roost_list_descendants,roost_list_projects,roost_note_decision,roost_propose_task,"
+                         "roost_show_image,roost_withdraw_offer")
         env = agent.environment(store, dict(task, mayOffer=True, mayShowPages=True), {})
         self.assertEqual(env["ROOST_OPENCODE_TOOLS"],
-                         "roost_list_projects,roost_note_decision,roost_propose_task,roost_show_image,"
-                         "roost_show_widget,roost_withdraw_offer")
+                         "roost_list_descendants,roost_list_projects,roost_note_decision,roost_propose_task,"
+                         "roost_show_image,roost_show_widget,roost_withdraw_offer")
         # The launch itself names nothing of it.
         argv = agent.launch(store, dict(task, command=["opencode"], prompt="Look", mayOffer=True), False)
         self.assertEqual(argv, ["opencode", "--prompt=Look"])
@@ -13278,12 +13278,11 @@ console.log(JSON.stringify(seen));
         self.assertEqual(replies["new"]["error"]["code"], -32601)
         self.assertEqual(replies[1]["result"]["protocolVersion"], "2025-11-25")
         self.assertIn("offer it with propose_task", replies[1]["result"]["instructions"])
-        # Two tools, one that only records an offer and one that only
-        # reads: an agent that asks before a tool unless told it changes
-        # nothing, as Codex does, needn't ask.
+        # Read-only tools say so: an agent that asks before a tool unless
+        # told it changes nothing, as Codex does, needn't ask.
         tools = {tool["name"]: tool for tool in replies[2]["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["list_projects", "note_decision", "propose_task", "show_image",
-                                         "withdraw_offer"])
+        self.assertEqual(sorted(tools), ["list_descendants", "list_projects", "note_decision", "propose_task",
+                                         "show_image", "withdraw_offer"])
         self.assertIn("withdraw it with withdraw_offer", replies[1]["result"]["instructions"])
         self.assertIn("note it with note_decision", replies[1]["result"]["instructions"])
         self.assertIn("show it with show_image", replies[1]["result"]["instructions"])
@@ -13291,6 +13290,7 @@ console.log(JSON.stringify(seen));
             self.assertFalse(tool["annotations"]["destructiveHint"])
             self.assertFalse(tool["annotations"]["openWorldHint"])
         self.assertTrue(tools["list_projects"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["list_descendants"]["annotations"]["readOnlyHint"])
         self.assertEqual(replies[3]["error"]["message"], "Unknown tool: read_task")
         self.assertEqual(replies[4]["result"], {})
 
@@ -13602,7 +13602,8 @@ console.log(JSON.stringify(seen));
         store = roost.Store(str(self.state))
         argv = roost.ClaudeAgent().launch(store, store.read(talk["id"]), False)
         allowed = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())["permissions"]["allow"]
-        self.assertEqual(allowed, ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image",
+        self.assertEqual(allowed, ["mcp__roost__propose_task", "mcp__roost__list_projects",
+                                   "mcp__roost__list_descendants", "mcp__roost__show_image",
                                    "mcp__roost__withdraw_offer", "mcp__roost__note_decision",
                                    "Read(/%s/**)" % self.repo.resolve()])
         # Without one, it is told to name it.
@@ -13652,7 +13653,8 @@ console.log(JSON.stringify(seen));
         with patch.object(roost, "known_projects", lambda _store: projects):
             settings = json.loads(Path(roost.claude_hook_settings(store, task)).read_text())
         self.assertEqual(settings["permissions"]["allow"],
-                         ["mcp__roost__propose_task", "mcp__roost__list_projects", "mcp__roost__show_image",
+                         ["mcp__roost__propose_task", "mcp__roost__list_projects",
+                          "mcp__roost__list_descendants", "mcp__roost__show_image",
                           "mcp__roost__withdraw_offer", "mcp__roost__note_decision", "Read(//srv/plain/**)"])
 
     def test_an_offer_names_only_a_repository_of_yours(self):
@@ -13902,6 +13904,19 @@ console.log(JSON.stringify(seen));
         listed = {task["id"]: task for task in self.request("list")["result"]}
         self.assertEqual(listed[parent["id"]]["offers"], [second])
         self.assertEqual(store.read(parent["id"])["offers"], [second])
+        # The parent's agent can see its actual children and their
+        # descendants and pending offers, but a child cannot see siblings.
+        grandchild = self.started(child, title="Explain tests")
+        self.wait(grandchild, "ready")
+        pending = self.offered(child, title="Check examples")
+        tree = json.loads(self.call(parent, "list_descendants")["content"][0]["text"])
+        by_id = {row["id"]: row for row in tree["descendants"]}
+        self.assertEqual(set(by_id), {child["id"], reply["result"]["id"], grandchild["id"]})
+        self.assertEqual(by_id[grandchild["id"]]["parent"], child["id"])
+        self.assertEqual([offer["id"] for offer in by_id[child["id"]]["offers"]], [pending["id"]])
+        child_tree = json.loads(self.call(child, "list_descendants")["content"][0]["text"])
+        self.assertEqual([row["id"] for row in child_tree["descendants"]], [grandchild["id"]])
+        self.assertEqual([offer["id"] for offer in tree["offers"]], [second["id"]])
         # A parent that isn't a task's ID makes nothing.
         reply = self.request("create", directory=str(self.repo), name="x", parent="../../etc", socket=self.socket,
                              command=[sys.executable, str(FAKE)])
