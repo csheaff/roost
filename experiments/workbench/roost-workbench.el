@@ -99,16 +99,24 @@
 (defun roost-workbench--heading (label)
   (insert (propertize label 'face 'roost-workbench-heading) "\n"))
 
-(defun roost-workbench--row (row)
+(defun roost-workbench--row (row &optional related-to)
+  "Insert ROW, showing its own state when linked from task RELATED-TO."
   (let* ((id (plist-get row :id))
          (title (roost-workbench--text (plist-get row :title) "Untitled"))
          (source (roost-workbench--text (plist-get row :source) "Unknown provider"))
          (host (roost-workbench--text (plist-get row :host)))
-         ;; An initiative's heading already conveys this context. Keep it for
-         ;; Attention and related work across initiatives.
-         (context (unless (eq 'initiative (car roost-workbench--view))
+         ;; Related tasks have no status group.  Their shared initiative
+         ;; appears in the open task's details instead of on every button.
+         (state (when related-to
+                  (concat "  ·  " (roost-workbench--group-title (plist-get row :state)))))
+         (context (unless (or (eq 'initiative (car roost-workbench--view))
+                              (and related-to
+                                   (equal (plist-get row :initiative)
+                                          (plist-get related-to :initiative))
+                                   (equal (plist-get row :initiative-title)
+                                          (plist-get related-to :initiative-title))))
                     (concat "  ·  " (roost-workbench--text (plist-get row :initiative-title)))))
-         (suffix (concat context "  ·  " source
+         (suffix (concat state context "  ·  " source
                          (unless (string-empty-p host) (concat " / " host)))))
     (insert "  ")
     (let ((start (point)))
@@ -233,12 +241,18 @@ Count even unavailable renditions.  A URL is never an identity."
 
 (defun roost-workbench--task (id)
   (if-let* ((row (roost-workbench--find id)))
-      (progn
+      (let* ((parent-id (plist-get row :parent))
+             (children (seq-filter (lambda (x) (equal id (plist-get x :parent)))
+                                   roost-workbench--rows))
+             (initiative (roost-workbench--text (plist-get row :initiative-title))))
         (roost-workbench--heading (roost-workbench--text (plist-get row :title)))
-        (insert (format "%s  ·  %s  ·  %s\n\n"
+        (insert (format "%s  ·  %s  ·  %s"
                         (roost-workbench--group-title (plist-get row :state))
                         (roost-workbench--text (plist-get row :source))
                         (roost-workbench--text (plist-get row :host))))
+        (when (and (or parent-id children) (not (string-empty-p initiative)))
+          (insert "  ·  " initiative))
+        (insert "\n\n")
         (when (plist-get row :note)
           (insert (roost-workbench--text (plist-get row :note)) "\n\n"))
         (when (and (eq (car id) 'roost) (= (length id) 3)
@@ -272,14 +286,13 @@ Count even unavailable renditions.  A URL is never an identity."
           (insert "  None recorded\n"))
         (insert "\n")
         (roost-workbench--heading "Related work")
-        (when-let* ((parent (plist-get row :parent)))
-          (if-let* ((found (roost-workbench--find parent)))
-              (progn (insert "Parent\n") (roost-workbench--row found))
+        (when parent-id
+          (if-let* ((parent (roost-workbench--find parent-id)))
+              (progn (insert "Parent\n") (roost-workbench--row parent row))
             (insert "  Parent not in this snapshot\n")))
-        (let ((children (seq-filter (lambda (x) (equal id (plist-get x :parent)))
-                                    roost-workbench--rows)))
-          (when children (insert "Children / proposed\n")
-                (dolist (child children) (roost-workbench--row child)))))
+        (when children
+          (insert "Children\n")
+          (dolist (child children) (roost-workbench--row child row))))
     (insert "Task no longer in the current snapshot. Go back to see available work.\n")))
 
 (defun roost-workbench--render ()
