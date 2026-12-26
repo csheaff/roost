@@ -259,7 +259,7 @@
             (roost-workbench-attention)
             (should (string-match-p "No recorded work needs you" (buffer-string)))
             (roost-workbench-projects)
-            (should (string-match-p "Reliable model evaluation   1 tasks" (buffer-string)))
+            (should (string-match-p "^Reliable model evaluation   1 task$" (buffer-string)))
             (roost-workbench-workspace)
             (should (equal roost-workbench--view (list 'task id)))
             ;; A retry is still quiet, and an old report is visibly superseded.

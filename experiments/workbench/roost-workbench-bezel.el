@@ -88,12 +88,22 @@
            ((eolp)
             (roost-workbench-bezel--span start (1+ start) '(:height 65)))
            ((and (eq face 'roost-workbench-heading) (or title (button-at start)))
-            (roost-workbench-bezel--span
-             start end (roost-workbench-bezel--type 160 'semi-bold 'fg))
+            (let ((total (or (text-property-not-all start end 'roost-workbench-project-total nil)
+                             end)))
+              (roost-workbench-bezel--span
+               start total (roost-workbench-bezel--type 160 'semi-bold 'fg))
+              (roost-workbench-bezel--span
+               total end (roost-workbench-bezel--type 160 'semi-bold 'muted)))
             (setq title nil)
             (when (eq view 'task)
               (forward-line 1)
               (roost-workbench-bezel--span (point) (line-end-position) 'roost-workbench-muted)))
+           ((eq view 'projects)
+            (let ((prop 'roost-workbench-state-count) (pos start) count)
+              (while (setq count (text-property-not-all pos end prop nil))
+                (setq pos (next-single-property-change count prop nil end))
+                (roost-workbench-bezel--span
+                 count pos (roost-workbench-bezel--type 115 'semi-bold 'fg)))))
            ;; Use the provider's explicit run state.  Never rank by order
            ;; or decorate the title or the separate availability notice.
            ((eq view 'task)

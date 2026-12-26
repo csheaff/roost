@@ -148,18 +148,21 @@
 
 (defun roost-workbench--projects ()
   (dolist (group (roost-workbench--initiatives))
-    (let* ((id (car group)) (rows (cdr group))
+    (let* ((id (car group)) (rows (cdr group)) (total (length rows))
            (title (roost-workbench--text (plist-get (car rows) :initiative-title))))
       (roost-workbench--button
-       (format "%s   %d tasks" title (length rows))
+       (concat title (propertize (format "   %d %s" total (if (= total 1) "task" "tasks"))
+                                 'roost-workbench-project-total t))
        (lambda () (roost-workbench--navigate (list 'initiative id)))
        'roost-workbench-heading (list 'initiative id))
       (insert "\n")
       (dolist (state '(attention offer review working queued unavailable other done))
         (let ((n (seq-count (lambda (row) (eq state (plist-get row :state))) rows)))
           (when (> n 0)
-            (insert "  " (propertize (format "%d %s" n (roost-workbench--group-title state))
-                                    'face 'roost-workbench-muted)))))
+            (insert "  " (propertize (number-to-string n) 'roost-workbench-state-count t
+                                     'face 'roost-workbench-muted)
+                    (propertize (concat " " (roost-workbench--group-title state))
+                                'face 'roost-workbench-muted)))))
       (insert "\n\n"))))
 
 (defun roost-workbench--safe-link-p (url)
