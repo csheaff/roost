@@ -21,6 +21,7 @@
 (declare-function roost--offers "roost")
 (declare-function roost-open-task "roost")
 (declare-function roost-review "roost")
+(declare-function roost-workbench--committed-diff "roost-workbench-review" (task))
 
 (defgroup roost-workbench nil "Experimental engineering workspace." :group 'tools)
 (defface roost-workbench-heading '((t :inherit font-lock-function-name-face :weight semibold))
@@ -265,9 +266,16 @@ Count even unavailable renditions.  A URL is never an identity."
             (lambda () (roost-workbench--native-action id #'roost-open-task))
             nil (list 'native id #'roost-open-task))
           (insert "    ")
-          (roost-workbench--button "Review branch"
+          (roost-workbench--button "Review worktree"
             (lambda () (roost-workbench--native-action id #'roost-review))
             nil (list 'native id #'roost-review))
+          (when (plist-get row :local-branch)
+            (insert "    ")
+            (roost-workbench--button "Committed diff"
+              (lambda ()
+                (require 'roost-workbench-review)
+                (roost-workbench--native-action id #'roost-workbench--committed-diff))
+              nil (list 'native id #'roost-workbench--committed-diff)))
           (insert "\n\n"))
         (roost-workbench--heading "Runs")
         (if-let* ((runs (plist-get row :runs)))
@@ -415,6 +423,14 @@ the snapshot and whether it is simulated or cached."
   (if host (concat "ssh:" host) "local:"))
 (defun roost-workbench--native-id (task)
   (list 'roost (roost-workbench--native-host (alist-get 'host task)) (alist-get 'id task)))
+(defun roost-workbench--local-branch-p (task)
+  "Check cached metadata only.  Verify the actual refs on activation."
+  (and (null (alist-get 'host task))
+       (alist-get 'worktreeComplete task t)
+       (not (alist-get 'worktreeHead task))
+       (cl-every (lambda (field)
+                   (let ((s (alist-get field task))) (and (stringp s) (not (string-empty-p s)))))
+                 '(worktree repo branch baseCommit integrationBranch))))
 (defun roost-workbench--native-state (status waiting)
   (cond ((and waiting (member status '("permission" "prompt" "error" "failed" "crashed" "exited"
                                       "interrupted" "comments" "ci failed" "conflicts"))) 'attention)
@@ -437,6 +453,7 @@ the snapshot and whether it is simulated or cached."
              (parent (alist-get 'parent task)))
         (push (list :id id :initiative initiative :initiative-title name
                     :title (alist-get 'name task) :source "Roost" :host host
+                    :local-branch (roost-workbench--local-branch-p task)
                     :state (roost-workbench--native-state (roost--attention-status task)
                                                          (roost--waiting-p task))
                     :parent (when parent (list 'roost (nth 1 id) parent))

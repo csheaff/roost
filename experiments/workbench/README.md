@@ -48,10 +48,20 @@ For an optional **cached** view when Roost is already loaded, add this folder
 to your load path, evaluate `(require 'roost-workbench)`, and run
 `M-x roost-workbench-roost`. It adapts `roost-tasks` (the existing no-I/O cache);
 there is no background polling, host contact or mutation by Workbench. Its
-explicit native actions delegate to Roost's existing Open Task and Review
-commands. Those commands have their existing effects; the prototype does not
-reimplement or auto-confirm them. It uses Roost's current private attention
-and offer helpers, isolated in one adapter, not a newly promised stable API.
+**Open Roost workspace** and **Review worktree** buttons keep Roost's existing
+commands. Review worktree can record a look and open the task terminal before
+showing Magit status. Without Magit it opens Dired.
+
+For a local task with branch and base information, **Committed diff** opens
+a separate read-only Magit view. It compares the task's fork point with its
+committed tip, excluding staged and unstaged edits. It checks the checkout on
+activation and stops if it cannot verify the range. It never records a look
+or starts the task. The header shows abbreviated commits. Hover for both
+full IDs. Use `j` to jump between the summary and a file, `n` and `p` to
+move between sections, `TAB` to fold, and `RET` to visit a file revision.
+`g` redraws the same commits. Press `q` to return, then reopen from a refreshed
+snapshot to review a newer tip. This experiment uses private Roost and Magit
+helpers and defines no stable API.
 
 ## Optional Bezel companion
 
