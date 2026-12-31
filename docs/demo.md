@@ -1,6 +1,6 @@
-# The README's screenshots
+# Screenshots and demos
 
-The images are captures of GUI Emacs, taken while agents worked on two small
+The workspace images show GUI Emacs while agents worked on two small
 disposable projects: `ledger`, an expense-ledger CLI on this machine, and
 `notes`, a notes CLI on the host `dev`. Every agent was a real session in its
 own terminal: eight of Pi 1.5.2, with a model run locally (qwen3.6-35b in LM
@@ -24,16 +24,29 @@ The title bar was cropped from each capture.
 
 | File | What it shows |
 | --- | --- |
-| `roost-hero.png` | Nine agents on two hosts: the sidebar, the terminal of `spending-chart`, where Pi has read the chart it drew and the picture shows above its reply, and that task's panel |
-| `roost-new-task.png` | `plans.org` beside the draft that `C-c r c` made from its heading |
-| `roost-review.png` | `spending-chart`'s terminal above the diff of `ledger.py`, with a review note under a line |
-| `roost-dashboard.png` | The dashboard of the same nine tasks, with `budget-alerts` asking |
-| `roost-read.png` | `spending-summary`'s conversation set as a page with `V`, in place of its terminal, beside the sidebar and its panel |
-| `roost-show-images.gif` | `vectorise-signals`' terminal alone, then beside the two images its agent shows together: the signals a line of detectors records, and the reconstruction |
-| `roost-show-page.gif` | `replay-reconstruction`'s terminal alone, then beside the page its agent wrote, as it plays a filtered back projection one projection at a time |
-| `roost-show-as-written.gif` | `explain-back-projection`'s terminal alone, then beside the page Pi draws, as the model writes it |
+| [`roost-hero.png`](images/roost-hero.png) | Nine agents on two hosts: the sidebar, the terminal of `spending-chart`, where Pi has read the chart it drew and the picture shows above its reply, and that task's panel |
+| [`roost-new-task.png`](images/roost-new-task.png) | `plans.org` beside the draft that `C-c r c` made from its heading |
+| [`roost-review.png`](images/roost-review.png) | `spending-chart`'s terminal above the diff of `ledger.py`, with a review note under a line |
+| [`roost-dashboard.png`](images/roost-dashboard.png) | The dashboard of the same nine tasks, with `budget-alerts` asking |
+| [`roost-read.png`](images/roost-read.png) | `spending-summary`'s conversation set as a page with `V`, in place of its terminal, beside the sidebar and its panel |
+| [`roost-show-images.gif`](images/roost-show-images.gif) | `vectorise-signals`' terminal alone, then beside the two images its agent shows together: the signals a line of detectors records, and the reconstruction |
+| [`roost-show-page.gif`](images/roost-show-page.gif) | `replay-reconstruction`'s terminal alone, then beside the page its agent wrote, as it plays a filtered back projection one projection at a time |
+| [`roost-show-as-written.gif`](images/roost-show-as-written.gif) | `explain-back-projection`'s terminal alone, then beside the page Pi draws, as the model writes it |
 
-## How they were made
+## The task panel with and without Bezel
+
+The [README](../README.md#the-task-panel) compares the same sample task
+in two Emacs windows. Roost rendered a fixed record with a five-line
+Codex brief, two changed files and a question about refunds. The text
+and test results are illustrative. Each pair uses the same window size
+and theme, with `bezel-mode` enabled only in the second window.
+
+| Theme | Roost | Roost with Bezel |
+| --- | --- | --- |
+| Modus Operandi | [Light](images/brief-plain-light.png) | [Light](images/brief-bezel-light.png) |
+| Modus Vivendi | [Dark](images/brief-plain-dark.png) | [Dark](images/brief-bezel-dark.png) |
+
+## How the workspace images were made
 
 All four were taken on 2026-11-16, with Roost as it is after 0.12.0 and
 terminals through ghostel-tmux; the hero, the review and the dashboard

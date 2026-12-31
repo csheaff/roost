@@ -577,6 +577,14 @@ How much it changed stays.  The line above the list folds it in every
 panel, and the line in its place unfolds it."
   :type 'boolean)
 
+(defcustom roost-agent-brief nil
+  "Ask the agent for a five-line task brief at the end of each reply.
+The task panel shows the latest complete brief under Where it stands.
+An agent that omits its reply text from turn reports cannot update it.
+The extra text costs tokens.  This is independent of `roost-agent-offers'.
+Only new tasks follow this setting.  Resuming a task keeps its choice."
+  :type 'boolean)
+
 (defcustom roost-agent-offers t
   "Whether a task's agent can offer tasks of their own, for you to start.
 An agent that comes across work outside its task, such as a bug in
@@ -1697,6 +1705,21 @@ from the panel until the next refresh."
         (when-let* ((cell (assq field old)))
           (setq task (cons cell task)))))))
 
+(defun roost--newer-standing (task old)
+  "Return the newer brief of TASK and OLD, independent of their status.
+With status reports relayed, a turn's last words can arrive without
+moving `updatedAt'.  A reply without a brief marks the previous one
+missed, keeping its date.  Only a newer brief clears that mark."
+  (let* ((new (roost--field task 'standing))
+         (had (roost--field old 'standing))
+         (at (alist-get 'at new))
+         (then (alist-get 'at had)))
+    (if (and (stringp then)
+             (or (not (stringp at)) (string< at then)
+                 (and (equal at then) (alist-get 'missed had))))
+        had
+      new)))
+
 (defun roost--newer-branch (task old)
   "TASK, with the branch OLD merges into when that changed since TASK was read.
 Changing it, as `roost-retarget' does, is no event of the agent's, which
@@ -1797,7 +1820,8 @@ A reply to create read before then can come after.")
     ;; socket from either reply for this run, independently of which
     ;; reply has the newer event. A different run may have moved.
     (let ((pin (if (roost--field task 'socketPath) task old))
-          (looked (roost--newer-look old task)))
+          (looked (roost--newer-look old task))
+          (standing (roost--newer-standing task old)))
       (setq task (roost--kept-reviews
                   (roost--newer-look (roost--newer-left
                                       (roost--newer-shown
@@ -1811,6 +1835,8 @@ A reply to create read before then can come after.")
                                       old)
                                      looked)
                   old))
+      (when (and standing (not (eq standing (roost--field task 'standing))))
+        (setq task (cons (cons 'standing standing) (assq-delete-all 'standing task))))
       (when (and (not (roost--field task 'socketPath))
                  (roost--field pin 'socketPath)
                  (equal (roost--field pin 'socketPath) (roost--field pin 'socket))
@@ -4014,6 +4040,7 @@ EXTRA is an alist of further request fields, such as the issue."
            ,(cons 'programStatus (if roost-program-status t :false))
            ;; Ghostel draws the images of the Kitty graphics protocol.
            ,(cons 'terminalImages "kitty")
+           ,(cons 'agentBrief (if roost-agent-brief t :false))
            ,(cons 'mayOffer (if roost-agent-offers t :false))
            ,(cons 'mayShowPages (if (and roost-agent-offers roost-agent-pages) t :false))
            ;; And one as it is written, which only an Emacs on the task's
@@ -13195,6 +13222,7 @@ STATUS is what url.el said of it.  A model that thinks aloud first, in
               "\n"))
     (unless beside
       (roost--insert-question task))
+    (roost--insert-standing task)
     ;; With room, what you asked for comes before what came of it.
     (unless (< width roost--wide-panel)
       (roost--insert-prompts task width))
@@ -13223,6 +13251,33 @@ STATUS is what url.el said of it.  A model that thinks aloud first, in
       (roost--insert-panel-keys task width)
       (roost--insert-folded-prompts task width)
       (roost--insert-folded-details task width))))
+
+(defun roost--insert-standing (task)
+  "Show where TASK stands, in the agent's words from its last update.
+Keep this beside its terminal too, where those words scroll out of sight."
+  (when-let* ((said (roost--field task 'standing))
+              (lines (alist-get 'lines said)))
+    (roost--insert-heading
+     "Where it stands"
+     (format "%s · %s ago" (roost--agent-name (or (roost--field task 'agent) "claude"))
+             (roost--elapsed (alist-get 'at said))))
+    (when (alist-get 'missed said)
+      (roost--insert-indented "No summary in the latest reply." 'roost-dim))
+    (pcase-dolist (`(,label ,words) lines)
+      (let* ((text (roost--strip-markdown words))
+             (asks (and (equal label "Needs you")
+                        (not (string-match-p
+                              (rx string-start
+                                  (or (seq (or "nothing" "none") word-end)
+                                      (seq (or "no" "n/a" "no input needed" "no action needed")
+                                           (optional ".") string-end)))
+                              (downcase text))))))
+        (insert (propertize
+                 (concat (propertize label 'face 'roost-dim)
+                         (propertize "  " 'display '(space :align-to 12))
+                         (propertize text 'face (if asks '(roost-status-permission roost-prose) 'roost-prose))
+                         (propertize "\n" 'line-spacing 2))
+                 'line-prefix "  " 'wrap-prefix "            "))))))
 
 (defun roost--insert-shown (task)
   "Insert a quiet line naming the image TASK's agent last showed, to open it."
@@ -14729,10 +14784,25 @@ own.  BESIDE means the agent's terminal is on screen."
     (unless beside
       (roost--insert-latest-reply task width evidence))))
 
+(defun roost--panel-reply (task)
+  "TASK's reply without an exact repeat of the summary above it.
+Leave partial and older replies intact, and the reply in other views."
+  (when-let* ((reply (roost--last-message task)))
+    (let* ((said (roost--field task 'standing))
+           (lines (unless (alist-get 'missed said) (alist-get 'lines said)))
+           (end (and lines (mapconcat (lambda (line)
+                                        (concat (car line) ": " (roost--strip-markdown (cadr line))))
+                                      lines "\n"))))
+      (if (and end (or (equal reply end) (string-suffix-p (concat "\n" end) reply))
+               ;; The brief shows link text alone. Keep the reply's buttons.
+               (not (text-property-not-all (- (length reply) (length end)) (length reply) 'button nil reply)))
+          (unless (equal reply end) (string-trim-right (string-remove-suffix end reply)))
+        reply))))
+
 (defun roost--insert-latest-reply (task width evidence)
   "Insert the latest reply of TASK's agent, in WIDTH columns.
 EVIDENCE means results stand above it, and its heading says whose it is."
-  (when-let* ((reply (roost--last-message task))
+  (when-let* ((reply (roost--panel-reply task))
               (reply (roost--prose reply)))
     (roost--insert-heading "Agent's latest reply" (when evidence "its own account"))
     (let* ((preview (if (< width roost--wide-panel) (roost--reply-preview reply width) reply))

@@ -4,6 +4,10 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- **Where it stands** keeps the agent's latest five-line brief in the
+  task panel. It's off by default, independent of `roost-agent-offers`.
+  To use it, add `(setopt roost-agent-brief t)` to your init file after
+  loading Roost, restart Emacs and start a new task.
 - An agent coordinating work it offered can read its own task tree with
   `list_descendants`: children, grandchildren, their recorded statuses,
   pending offers and known pull requests. It cannot act on another task.

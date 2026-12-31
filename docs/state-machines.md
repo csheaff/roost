@@ -1085,6 +1085,24 @@ Invariants:
 | `permission` | poll: the asked command's `eval '…'` runs under the agent | unrelayed; `requestCommand` | `running`, `Approved` | request cleared | `list_tasks`, `approved_command_running` |
 | `starting` | creation failed after the worktree | | `failed`, or the record goes | | `abandon` |
 
+#### The last brief, with or without relayed reports
+
+At creation, `roost-agent-brief` sets `agentBrief` independently of
+`mayOffer`. Only true enables briefs. A missing field, including on older
+tasks, means off. Resume keeps the task's setting. When enabled, Claude
+and Codex receive the format as additional context at `SessionStart`.
+This hook returns no decision. Pi receives it through the extension and
+OpenCode through its launch configuration. All four adapters use the same
+rule on a reported reply (`last_words`, `update_hook`). This changes no
+status, notification or `updatedAt`.
+
+| From | Event | Effect on `standing` |
+| --- | --- | --- |
+| Any | Enabled and reply ends in all five labels in order | Replace `lines` and `at` before shortening `lastReply`. Clear `missed`. |
+| Present | Other reply text, including when disabled | Set `missed`. Keep the date and all five lines, including the question. |
+| Absent | Other reply text | Stay absent. |
+| Any | Prompt, status report, or event without reply text | Keep the brief unchanged. |
+
 #### Claude, unrelayed (`ClaudeAgent.observe`)
 
 | From | Event | Guard | To | `lastEvent` | Effect |
@@ -1106,9 +1124,9 @@ Invariants:
 | not `permission` | `PostToolUseFailure`, `SubagentStop` | | unchanged | unchanged | nothing at all |
 | any | `PermissionRequest` | | `permission` | same | `request`, `requestCommand` |
 | `permission` | `Stop`, `UserPromptSubmit` | a subagent's request, or overlapping ones with `beside`; the `Stop` leaves work or doesn't say, the prompt is Claude's own | unchanged | unchanged | [A task's request](#a-tasks-request), I6 |
-| any | `Stop` | `background_tasks` or `session_crons` | `background` | `Stop` | `lastReply` |
-| any | `Stop` | else | `ready` | `Stop` | `lastReply` |
-| any | `StopFailure` | | `failed` | same | `error`, `lastReply` |
+| any | `Stop` | `background_tasks` or `session_crons` | `background` | `Stop` | `lastReply`, `standing` |
+| any | `Stop` | else | `ready` | `Stop` | `lastReply`, `standing` |
+| any | `StopFailure` | | `failed` | same | `error`, `lastReply`, `standing` |
 | any | `Notification` | `permission_prompt`, `worker_permission_prompt`, `agent_needs_input`, `elicitation_dialog`, `elicitation_url_dialog` | `permission` | `Notification` | names the request if none was |
 | `starting`, `running` | `Notification` | `idle_prompt` | `ready` | `Notification` | |
 | others | `Notification` | `idle_prompt` | unchanged | | |
@@ -1160,7 +1178,7 @@ agent. No `Notification`; no `background`; `error` isn't reset by hooks.
 | any | `UserPromptSubmit` | `running` | same | |
 | any | `PreToolUse`, `PostToolUse` | `running` | same | from `permission`, as Claude's above |
 | any | `PermissionRequest` | `permission` | same | |
-| any | `Stop` | `ready` | `Stop` | `lastReply` |
+| any | `Stop` | `ready` | `Stop` | `lastReply`, `standing` |
 | any | `Stop`, its turn's rollout holding a `<proposed_plan>` block that `last_assistant_message` leaves out | `permission` | `Plan` | `request` "Asks whether to implement its plan"; `lastReply` is the reply and the plan (`plan_asked_about`) |
 | any | `Interrupt` | `ready` | `Interrupt` | Esc, or a declined request |
 
@@ -1184,8 +1202,8 @@ keeps the block, and no menu opens. "Yes, implement this plan" is a
 | any | `session_start` | | `ready` | `session_start`; `lastReply` None |
 | any | `prompt` | not `source=extension` | unchanged | unchanged; `lastPrompt`, `lastReply` None |
 | any | `agent_start` | | `running` | `agent_start` |
-| any | `agent_end` | `pending` | `background` | `Stop`; `lastReply` its `reply`, else None |
-| any | `agent_end` | else | `ready` | `Stop`; `lastReply` its `reply`, else None |
+| any | `agent_end` | `pending` | `background` | `Stop`, `lastReply` from `reply` or None, `standing` |
+| any | `agent_end` | else | `ready` | `Stop`, `lastReply` from `reply` or None, `standing` |
 | any | `agent_settled` | `aborted` | `ready` | `Interrupt` |
 | any | `agent_settled` | else | unchanged | |
 | `running`, `background` | `ui_prompt_start` | | `permission` | `ui_prompt_start` |
@@ -1211,6 +1229,7 @@ No event for a failed agent, so a turn's API error reads `ready` unrelayed.
 | others | `replied` | | unchanged | |
 | any | `prompt` | | unchanged | unchanged |
 
+An idle event with a `reply` updates `lastReply` and `standing`.
 [The extensions' report chains](#the-extensions-report-chains) says what its
 plugin folds into these.
 
@@ -1963,6 +1982,10 @@ What Emacs believes of each task, and how a reply merges into it.
 Invariants:
 - I1. A reply read before a task went doesn't bring it back (`roost--cache-reply`, `roost--went-p`; lists by I3 of Host refresh). Checked for `inspect`, `roost--act`, the turn reply, `roost--compose-listed`, and create's reply, of a task a list showed and that went before it came (`roost--went`).
 - I2. No reply rolls a task back: older `updatedAt` keeps the old record with the reply's measurements (`roost--newer-events`). What changes with no event of the agent's has a clock of its own, and a reply with an older one keeps what Emacs has of it: the name (`renamedAt`, `roost--newer-name`), the look (`roost--newer-look`), the offers (`offersAt`, `roost--newer-offers`), the branch it starts from and merges into (`retargetedAt`, `roost--newer-branch`), a pull request left to its agent (`prLeftAt`, `roost--newer-left`), its agent's decision notes and plan (`decisionsAt`, `roost--newer-decisions`: notes only accrue) and the image or page it shows (`shown.at`, `roost--newer-shown`: only the next one shown takes `shown` out of a record, so a reply with none is the older). Not `eventAt`, which the agent's events move, once a minute at most, where `updatedAt` stays, as with its reports relayed: a reply may take the record's back, but only `roost--quiet-p` reads it, through `roost--quiet-notes`, which keeps the latest.
+  A brief has its own clock too. `roost--newer-standing` takes the later
+  `standing.at` regardless of `updatedAt`. On equal dates a `missed`
+  marker wins. `CachedBrief` checks this ordering as `NoStandingRollback`
+  for any sequence of records that reaches the cache.
 - I3. A reply saying the task went always counts. It would not if its `updatedAt` were older, but `retire`, `discard` and `forget` all stamp `now()` last.
 - I4. String order of `updatedAt` is time order, and of the other clocks. `now()` is UTC isoformat; `+` sorts before `.`, so a whole second sorts first. True while the host's clock doesn't step back.
 

@@ -8,12 +8,13 @@ description: >
   roost--request, roost--expire-request), refreshes (roost--refresh-host,
   roost--apply-snapshot), how a reply is cached (roost--cache-task,
   roost--cache-reply, roost--newer-events, roost--newer-offers,
-  roost--newer-branch, roost--newer-shown, roost--act, roost--create-task,
+  roost--newer-branch, roost--newer-shown, roost--newer-standing,
+  roost--act, roost--create-task,
   roost--task-made, roost--take-offer, roost-retarget, the inspects in roost--open and
   roost--notify-attention, the refresh roost-compose-submit asks for an
   offer's draft),
   or the helper's install, prune_helpers, rpc's locking or detach, or what
-  retarget, take_offer, make_task or keep_shown stamp; when the
+  retarget, take_offer, make_task, keep_shown or update_hook stamp; when the
   "Emacs and its hosts" section of docs/state-machines.md changes; or for
   /verify-emacs-and-hosts.
 ---
@@ -58,6 +59,14 @@ with the shortest path to a broken rule.
   to run it. Harm: a host never asked again until Emacs restarts
   (REQUESTS-1), or two lists overtaking each other.
 
+`CachedBrief.tla` (Cached task):
+
+- **NoStandingRollback.** A late reply cannot hide the latest brief or
+  clear its warning that it is older. Only a later brief clears the
+  warning. **NoRollback** checks that keeping the brief also keeps the
+  newest status. Harm: a question already settled looks open again, or
+  a question still open disappears.
+
 `HostRequests.tla` (Host request, Helper copy):
 
 - **OneCallback.** Every request ends in exactly one callback, SUCCESS or
@@ -77,19 +86,15 @@ python3 test/formal/check.py emacs_and_hosts
 ```
 
 About three and a half minutes, or seven on a machine busy with other work; `make formal`
-runs every model. Java and TLC 1.7.4 come from mise. Every line must say `ok`: `CachedTasks.cfg`,
+runs every model. Java and TLC 1.7.4 come from mise. Every line must say `ok`:
+`CachedBrief.cfg`, `CachedTasks.cfg`, `CachedTasksNoted.cfg`,
 `CachedTasksOffer.cfg`, `CachedTasksRetarget.cfg`, `CachedTasksShown.cfg`,
 `CachedTasksTwoCreates.cfg` and `HostRequests.cfg` pass, and each other
 config fails the way its first line says.
-`CachedTasksOffer.tla`, `CachedTasksRetarget.tla`, `CachedTasksShown.tla`
-and `CachedTasksTwoCreates.tla` are `CachedTasks.tla` again at other bounds,
-as the runner takes one passing config per model: a task made from an
-offer, `B`, what an agent shows, and two tasks asked for at once, each take
-too long beside all that `CachedTasks.cfg` has. Nearly all the time is
-`CachedTasks.cfg`, 24.6 million states, the same as before the offer's
-draft and what a task shows were added: both are switched off there
-(`FromOffer`, `MaxShown`). The other four are five million between them,
-three of them `CachedTasksShown.cfg`'s.
+The five other `CachedTasks` modules use `CachedTasks.tla` at different
+bounds. Checking notes, offers, retargeting, images and two tasks asked
+for at once together would take too long. `CachedBrief` checks just the
+merge of two records, so it adds no states to those runs.
 
 Read every result with the pstack statechart skill (`/pstack:statechart`):
 it tells a failure's shortest path in plain words, and draws a passing
@@ -99,7 +104,8 @@ model as a chart.
 
 Coverage, confirmed against the code at **047486f**, with `roost--newer-shown`
 and its place in `roost--cache-task`, which came with this line.
-`git diff 047486f -- roost.el scripts/roost_remote.py` and look for these:
+`CachedBrief` was checked against the brief change based on **81a30f6**.
+Run `git diff 047486f -- roost.el scripts/roost_remote.py` and look for these:
 
 | Code | Model step |
 | --- | --- |
@@ -114,6 +120,8 @@ and its place in `roost--cache-task`, which came with this line.
 | `propose_task`, `withdraw_offer`, `taken_offers` in `list_tasks` | No step of their own: each moves `offersAt` with no reply about it, as a take that Emacs gave up on and `HostRun` ran all the same |
 | `keep_shown` (`show_image`, `show_widget`): `shown.at` moves, no `updatedAt`; nothing else writes `shown` or takes it out of a record | `AgentShows`; run in `CachedTasksShown` |
 | `roost--newer-shown` | `NewerShown` |
+| `update_hook` stores a complete brief or marks it missed without moving its date | `CachedBrief`: `Briefs`, `Replies` |
+| `roost--newer-standing` on the original records and `roost--cache-task` putting its choice back after `roost--newer-events` | `CachedBrief`: `NewerStanding`, `CacheTask`, `Receive` |
 | `leave`, `tell` (`roost-leave-pull-request`, `roost--tell-agent` from within `roost--cache-task`), `roost--newer-left` | As a take here, by `roost--act`; their clock, `prLeftAt`, is in `pull_request_left` |
 | `roost-retarget` (asked of a task listed, its callback's refresh), the helper's `retarget` | `AskAct` (retarget), `HostRun` (retarget), `Succeed` (retarget), `OverAndRefresh`; run in `CachedTasksRetarget` |
 | `roost--cache-reply`, `roost--went-p`, `roost--went` | `CacheReply` |
@@ -173,6 +181,10 @@ are known to bite:
   reply read before the agent showed an image, as one to opening the task,
   that comes after the list that read it since takes the image's name out
   of the panel. NoShownRollback.
+- `NoNewerStanding`: a reply with no brief hides the one in the panel.
+  `LoseMissed`: an earlier copy of the same brief clears the warning.
+  `EventsFirst`: discarding the reply with the older status loses its
+  newer brief. All three break NoStandingRollback.
 - `NoRevisionCheck`: a list read before your retire lands after its reply.
   NoRollback.
 - `NoRefreshingGuard`: two lists at once. OneList.
@@ -209,6 +221,12 @@ taking the task back to what it showed before, or to nothing, which
 
 ## Bounds and what is left out
 
+- `CachedBrief.cfg`: one listed task, two status dates, and either no
+  brief or one of two brief dates, each with and without the warning.
+  Any number of replies can reach the merge in any order, even with a
+  newer brief and an older status. The dates stand for valid timestamps
+  in order. `CachedTasks` checks which replies reach the merge. The
+  helper tests cover parsing a reply and deciding when to mark it missed.
 - One host. Every table is keyed by host, so hosts don't meet.
   `CachedTasks.cfg`: one task there from the start and one you create. Two
   refresh asks (plus the full refreshes they owe), two of stop, retire,

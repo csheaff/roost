@@ -397,6 +397,39 @@ is written (LM Studio sends it whole, and the page then fills in at once).
 Other agents' pages, and a Pi task's on another host, show once they are
 whole.
 
+<a id="where-it-stands"></a>
+
+**See where a task stands.** Use `(setopt roost-agent-brief t)` after
+loading Roost and start a new task. The option is off by default.
+When the agent sends its first complete brief, **Where it stands**
+appears in the task panel beside the terminal. It gives the agent's
+account of the last completed turn and says how old it is. The activity
+above it tells you what is happening now. For example, after two people
+tried to save different drafts of the same note, you might see this.
+
+```text
+Goal: Prevent lost edits.
+Done: Reproduced the two-writer overwrite.
+Just now: The server ignores the starting revision.
+Next: Test the chosen policy.
+Needs you: Reject stale saves or keep both drafts?
+```
+
+An open question stands out. Sending a prompt leaves it in place until
+the agent updates the brief or says it needs nothing. A reply without a
+complete brief leaves the previous one dated and marked as older.
+The agent can be mistaken. Check its work before merging.
+
+Roost asks for all five lines automatically, aiming for about five
+words each. Decisions, constraints and test results can take more room.
+Each brief replaces the previous one. The extra lines cost tokens in the
+same reply. Reading them, switching tasks and refreshing the panel make
+no model calls. Ask for another format whenever you need one.
+
+To stop requesting briefs for new tasks, set `roost-agent-brief` to nil.
+Each task keeps the setting it started with, even on resume. Roost
+leaves the agent's global settings alone.
+
 **Remember why a task went as it did.** Coming back to a task, you may not
 recall what it set out to do, or why it chose one way over another. Its
 agent notes a choice as it makes one: what it chose and roughly how, why,
@@ -1242,6 +1275,9 @@ header line. A failed creation keeps the draft.
   in the Claude app and at claude.ai/code, which notify your phone when
   its agent needs a decision. Needs a Claude subscription. For tasks
   started after you turn it on.
+- `roost-agent-brief` (nil): ask the agent for a five-line brief in each
+  final reply and show it under **Where it stands** in the task panel.
+  Applies to new tasks independently of `roost-agent-offers`.
 - `roost-agent-offers` (t): let a task's agent offer tasks of their own,
   which wait under its task for you to take
   ([Take the tasks an agent offers](#a-day-with-roost)), and a
@@ -1702,6 +1738,14 @@ What runs where:
   Python, Roost's files in the state directory and the task's IDs. The
   other shell commands are your `roost-setup-command` and
   `roost-teardown-command`.
+- For tasks with `roost-agent-brief` on, Claude Code and Codex receive
+  the brief format as context from their `SessionStart` hook. Pi gets it
+  through Roost's extension. OpenCode's launch configuration points to
+  an instruction file in Roost's state directory. Roost reads the last
+  five lines from the full reply the agent reports before shortening
+  the preview to 2,000 characters. It keeps one brief per task, up to
+  240 characters per line plus an ellipsis. An agent that reports no
+  reply text cannot update it.
 - With `roost-agent-offers` on, the task's agent starts the helper as an
   MCP server of its own, over its standard input and output, and ends it
   with itself. Each is told of it for that one launch: Claude Code by

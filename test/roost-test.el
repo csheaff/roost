@@ -5710,6 +5710,88 @@ BODY gets the window and the last task's key."
       (roost--insert-decision (car notes))
       (should (equal (buffer-string) "Keep notes in the record\nEmacs reads it at each refresh\nRuled out: A file in the worktree, which Git shows\n")))))
 
+(ert-deftest roost-task-panel-keeps-where-it-stands-beside-a-busy-agent ()
+  (roost-test--isolated
+   (let* ((task (roost--cache-task
+                 "dev" (append '((agent . "codex") (live . t) (activity . "Running tests")
+                                 (lastMessage . "I also fixed the typo.")
+                                 (standing (at . "2026-10-03T20:00:00+00:00") (missed . t)
+                                           (lines ("Goal" "Keep both drafts.") ("Done" "Reject overwrites.")
+                                                  ("Just now" "Kept the draft.") ("Next" "Merge them.")
+                                                  ("Needs you" "Both, or a copy?"))))
+                               (roost-test--task nil "background")))))
+     (with-temp-buffer
+       (roost-task-info-mode)
+       (setq roost--buffer-task-key (roost--key task))
+       (cl-letf (((symbol-function 'roost--panel-beside-terminal-p) (lambda (&rest _) t))
+                 ((symbol-function 'roost--task-info-width) (lambda () 44))
+                 ((symbol-function 'roost--elapsed) (lambda (_) "5m")))
+         (roost--render-task-info))
+       (let ((text (buffer-string)))
+         (should (< (string-search "Running tests" text) (string-search "Where it stands  Codex · 5m ago" text)
+                    (string-search "No summary in the latest reply." text) (string-search "Goal  Keep" text)
+                    (string-search "Done  Reject" text) (string-search "Just now  Kept" text)
+                    (string-search "Next  Merge" text) (string-search "Needs you  Both" text)))
+         (should (memq 'roost-status-permission
+                       (ensure-list (get-text-property (string-search "Both," text) 'face text))))
+         (should-not (string-search "I also fixed" text))))
+     (with-temp-buffer
+       (roost--insert-standing (roost-test--task))
+       (should (zerop (buffer-size)))
+       (dolist (none '("**Nothing** for now." "None." "NOTHING" "No." "N/A" "No input needed."))
+         (erase-buffer)
+         (let ((quiet (copy-tree task)))
+           (setf (cadr (assoc "Needs you" (alist-get 'lines (alist-get 'standing quiet)))) none)
+           (roost--insert-standing quiet))
+         (goto-char (point-min))
+         (search-forward "Needs you  ")
+         (should-not (memq 'roost-status-permission (ensure-list (get-text-property (point) 'face)))))))))
+
+(ert-deftest roost-a-late-reply-keeps-the-latest-standing-and-its-missed-marker ()
+  ;; A relayed Stop can change the brief without changing updatedAt.
+  (roost-test--isolated
+   (let* ((first '((at . "2026-10-03T20:01:00+00:00") (lines ("Needs you" "Keep both?"))))
+          (missed (cons '(missed . t) first))
+          (next '((at . "2026-10-03T20:02:00+00:00") (lines ("Needs you" "Nothing")))))
+     (cl-flet ((receive (brief &optional updated)
+                 (let ((task (roost-test--task)))
+                   (when updated (setf (alist-get 'updatedAt task) updated))
+                   (when brief (setf (alist-get 'standing task) brief))
+                   (roost--cache-task "dev" task))))
+       (receive first)
+       (should (equal (alist-get 'standing (receive nil)) first))
+       (receive missed)
+       (should (equal (alist-get 'standing (receive first)) missed))
+       ;; A newer status can bring an older brief, and vice versa.
+       (let* ((stamp "2026-10-03T20:03:00+00:00")
+              (later (receive first stamp)))
+         (should (equal (alist-get 'standing later) missed))
+         (should (equal (alist-get 'updatedAt later) stamp))
+         (let ((replied (receive next)))
+           (should (equal (alist-get 'standing replied) next))
+           (should (equal (alist-get 'updatedAt replied) stamp)))
+         (should (equal (alist-get 'standing (receive missed stamp)) next)))))))
+
+(ert-deftest roost-panel-only-omits-an-exact-repeat-of-the-standing ()
+  (roost-test--isolated
+   (let* ((summary "**Goal:** Both drafts\nDone: Refuse\nJust now: Kept it\nNext: Merge\nNeeds you: None")
+          (task (append `((lastMessage . ,(concat "Earlier words.\n\n" summary))
+                          (standing (lines ("Goal" "Both drafts") ("Done" "Refuse") ("Just now" "Kept it")
+                                           ("Next" "Merge") ("Needs you" "None"))))
+                        (roost-test--task))))
+     (should (equal (roost--panel-reply task) "Earlier words."))
+     (should (string-search "Goal: Both drafts" (roost--last-message task)))
+     (setf (alist-get 'lastMessage task) summary)
+     (should-not (roost--panel-reply task))
+     ;; Keep a link that would lose its destination in the plain brief.
+     (setf (alist-get 'lastMessage task)
+           (string-replace "Merge" "[Merge](https://example.org/merge)" summary))
+     (let ((reply (roost--panel-reply task)))
+       (should (equal (get-text-property (string-search "Merge" reply) 'button-data reply)
+                      "https://example.org/merge")))
+     (setf (alist-get 'lastMessage task) (concat summary " other than the name."))
+     (should (equal (roost--panel-reply task) (roost--last-message task))))))
+
 (defun roost-test--model-server (replies bodies)
   "Start a server on this machine that answers as OpenAI's chat completions do.
 Each request gets the next of REPLIES, JSON as a string; the body of
@@ -20194,6 +20276,20 @@ it of the same ID's, or nil for the first."
      (roost--cache-task "dev" (append `((offers ,offer) (offersAt . "2026-11-03T10:00:01.000002+00:00"))
                                       (roost-test--task "a" "ready")))
      (should-not (roost--offers (gethash '("dev" "a") roost--tasks))))))
+
+(ert-deftest roost-a-new-task-asks-for-a-brief-only-when-enabled ()
+  (roost-test--isolated
+   (should-not (default-value 'roost-agent-brief))
+   (let (asked)
+     (cl-letf (((symbol-function 'roost--request)
+                (lambda (_host _action parameters &rest _) (setq asked parameters)))
+               ((symbol-function 'roost--directory-host) (lambda (_) nil))
+               ((symbol-function 'roost--project-value) (lambda (&rest _) nil)))
+       (dolist (roost-agent-offers '(nil t))
+         (dolist (roost-agent-brief '(nil t))
+           (roost--create-task "/tmp/repo/" "task" nil "Look" "claude")
+           (should (eq (alist-get 'agentBrief asked) (if roost-agent-brief t :false)))
+           (should (eq (alist-get 'mayOffer asked) (if roost-agent-offers t :false)))))))))
 
 (ert-deftest roost-a-new-task-asks-for-offers-as-you-set-it ()
   (roost-test--isolated

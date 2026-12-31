@@ -1215,6 +1215,55 @@ def last_message(task):
     return reply if len(reply) <= LAST_MESSAGE_LIMIT else reply[:LAST_MESSAGE_LIMIT].rstrip() + "…"
 
 
+STANDING = ("Goal", "Done", "Just now", "Next", "Needs you")
+STANDING_LIMIT = 240
+# A plain label, or e.g. "- **Goal:**" and "**Goal**:". No block quotes
+# or indented code. Keep any markup in the words that follow the label.
+STANDING_LINE = re.compile(r" {0,3}(?:[-*+]\s+)?(\*\*|__|[*_`]|)(%s)(?:\1:|:\1)\s+(\S.*)"
+                           % "|".join(STANDING), re.IGNORECASE)
+
+
+def last_words(reply):
+    """What to keep of a turn's full REPLY: its start, and, only when it
+    ends with all five lines in order, where the agent says the task stands."""
+    kept = dict(lastReply=reply.strip()[:LAST_MESSAGE_LIMIT + 1])
+    before = reply.splitlines()
+    said = []
+    for label in reversed(STANDING):
+        while before and not before[-1].strip():
+            before.pop()
+        found = before and STANDING_LINE.fullmatch(before.pop())
+        words = found and found[2].lower() == label.lower() and one_line(found[3])
+        if not words:
+            return kept
+        if len(words) > STANDING_LIMIT:
+            words = words[:STANDING_LIMIT].rstrip() + "…"
+        said.append([label, words])
+    # Reject a sixth label in this block. Claude sometimes includes a
+    # shorter list in a separate paragraph before the complete brief.
+    if before and STANDING_LINE.fullmatch(before[-1]):
+        return kept
+    while before and not before[-1].strip():
+        before.pop()
+    if before and re.search(r"\b(example|sample|template)\s*[*_]*:[*_ ]*$", before[-1], re.IGNORECASE):
+        return kept
+    fence = None
+    for line in before:
+        if fence:
+            close = re.fullmatch(r" {0,3}(```+|~~~+)\s*", line)
+            if close and close[1].startswith(fence):
+                fence = None
+            continue
+        # A list item may open a fence. Backticks in the info string
+        # instead indicate inline code, e.g. ```npm test``` passed.
+        mark = re.match(r" {0,3}(?:(?:[-+*]|[0-9]{1,9}[.)]) +)?(```+|~~~+)(.*)", line)
+        if mark and (mark[1][0] == "~" or "`" not in mark[2]):
+            fence = mark[1]
+    if not fence:
+        kept["standing"] = dict(at=now(), lines=said[::-1])
+    return kept
+
+
 def later_prompt(task, prompt):
     """PROMPT, which TASK's agent says you sent it, shortened as the task
     panel shows it, to remind you where you left off: None for none, and
@@ -1355,10 +1404,31 @@ def claude_project_folder(directory, whole=False):
             return name[:CLAUDE_FOLDER_LIMIT] + "-" + digits
 
 
+# Keep the template separate. Claude sometimes skipped Goal when it
+# followed the instructions directly. Only the agent needs a word target.
+STANDING_INSTRUCTIONS = (
+    "Roost displays a separate task brief. Append all five plain lines to every final reply "
+    "unless the user requires another format. Aim for five words each. Preserve active decisions, "
+    "constraints and test results across follow-ups, even if longer.\n\n"
+    "Fill every field, including the first:\n"
+    "Goal: [overall task outcome]\n"
+    "Done: [current choices and progress, proposed vs verified]\n"
+    "Just now: [new finding or change and why]\n"
+    "Next: [who does what next as agreed, or Nothing]\n"
+    "Needs you: [input still awaited from the user, including choices if any, or Nothing]")
+
+
+def standing_context(payload):
+    """Give Claude Code and Codex the panel format once per session."""
+    if payload.get("hook_event_name") == "SessionStart":
+        return dict(hookSpecificOutput=dict(hookEventName="SessionStart", additionalContext=STANDING_INSTRUCTIONS))
+
+
 class ClaudeAgent:
     """Agent-specific CLI and events; Git/tmux lifecycle stays outside this adapter."""
 
     default_command = ["claude"]
+    session_context = staticmethod(standing_context)
     # Its status reports, which the runner reads for a task that asks,
     # say when a turn ends and how.
     reports_turns = True
@@ -1521,7 +1591,7 @@ class ClaudeAgent:
         # a new turn or conversation leaves the transcript to say what is newest.
         reply = payload.get("last_assistant_message")
         if event in ("Stop", "StopFailure") and isinstance(reply, str) and reply.strip():
-            updates["lastReply"] = reply.strip()[:LAST_MESSAGE_LIMIT + 1]
+            updates.update(last_words(reply))
         elif event == "UserPromptSubmit" or (event == "SessionStart" and payload.get("source") == "clear"):
             updates["lastReply"] = None
         # Claude also hands itself a background task's notice as your prompt,
@@ -1696,6 +1766,7 @@ class CodexAgent:
     """Native Codex TUI with per-invocation, normally reviewed lifecycle hooks."""
 
     default_command = ["codex"]
+    session_context = staticmethod(standing_context)
     # Codex 0.163.0 and later report only whether they work, wait on you
     # or idle: they idle alike after a turn that ended and one you stopped,
     # and work on, between turns, while a command left in the background
@@ -1774,7 +1845,7 @@ class CodexAgent:
         # tasks recorded before, leave the rollout to say what is newest.
         reply = payload.get("last_assistant_message")
         if event == "Stop" and isinstance(reply, str) and reply.strip():
-            updates["lastReply"] = reply.strip()[:LAST_MESSAGE_LIMIT + 1]
+            updates.update(last_words(reply))
         elif event == "UserPromptSubmit" or (event == "SessionStart" and payload.get("source") == "clear"):
             updates["lastReply"] = None
         if event == "UserPromptSubmit":
@@ -2039,27 +2110,25 @@ export default function (pi) {
   // model as Pi's own are. A Pi with no MCP client, or with it turned
   // off, goes without them.
   // Pi reports a server nothing connects as this extension's error.
+  let instructions = process.env.ROOST_PI_BRIEF || "";
   if (process.env.ROOST_PI_TOOLS && typeof pi.registerMcpServer === "function"
       && !process.argv.includes("--no-mcp")) {
     try {
       pi.registerMcpServer("roost", { command: process.env.ROOST_PYTHON,
         args: JSON.parse(process.env.ROOST_PI_TOOLS), exposure: "direct",
         description: "Offer the user a task of its own, show them an image, or note a choice, in Roost" });
-    } catch { return; }
-    // What Roost's server says of when to use its tools. Pi puts a
-    // server's own instructions only where its tools are found by
-    // searching, not beside tools it gives the model directly, as these.
-    // So it goes in the system prompt, as a section of its own each run;
-    // a Pi whose prompt has no sections gets it at the prompt's end.
-    const said = process.env.ROOST_PI_INSTRUCTIONS;
-    if (said) {
-      pi.on("before_agent_start", event => {
-        const sections = event?.systemPromptOptions?.sections;
-        if (sections && typeof sections === "object") { sections.roost = said; return; }
-        const prompt = event?.systemPrompt;
-        if (typeof prompt === "string" && !prompt.includes(said)) return { systemPrompt: prompt + "\n\n" + said };
-      });
-    }
+      // Pi omits the server's instructions for tools exposed directly.
+      instructions = [process.env.ROOST_PI_INSTRUCTIONS, instructions].filter(Boolean).join("\n\n");
+    } catch { /* The brief still works without the tools. */ }
+  }
+  if (instructions) {
+    pi.on("before_agent_start", event => {
+      const sections = event?.systemPromptOptions?.sections;
+      if (sections && typeof sections === "object") { sections.roost = instructions; return; }
+      const prompt = event?.systemPrompt;
+      if (typeof prompt === "string" && !prompt.includes(instructions))
+        return { systemPrompt: prompt + "\n\n" + instructions };
+    });
   }
 }
 '''
@@ -2117,6 +2186,7 @@ class PiAgent:
         # What Roost's server says of its tools, which Pi leaves out of
         # what its model reads, for the extension to put in.
         added["ROOST_PI_INSTRUCTIONS"] = mcp_instructions(task) if task.get("mayOffer") is True else ""
+        added["ROOST_PI_BRIEF"] = STANDING_INSTRUCTIONS if task.get("agentBrief") is True else ""
         # Where Roost's extension writes a page as the model writes it,
         # for an Emacs on this machine to show meanwhile: beside it, the
         # page that Emacs loads to show one in. Only for a task whose Emacs
@@ -2164,8 +2234,7 @@ class PiAgent:
             # The run's last words, as Pi 1.x hands them over; without
             # them the session file is read, which may not hold them yet.
             reply = payload.get("reply")
-            updates["lastReply"] = (reply.strip()[:LAST_MESSAGE_LIMIT + 1]
-                                    if isinstance(reply, str) and reply.strip() else None)
+            updates.update(last_words(reply) if isinstance(reply, str) and reply.strip() else dict(lastReply=None))
         elif event == "session_start":
             # Another session, as after /new, or this one resumed: its
             # file says what was said last in it, if anything.
@@ -2503,6 +2572,18 @@ class OpenCodeAgent:
                 raise RoostError("Roost adds its observer to OPENCODE_CONFIG_CONTENT, which must be a JSON object")
         plugins = config.get("plugin") if isinstance(config.get("plugin"), list) else []
         config["plugin"] = plugins + [self.plugin(store).as_uri()]
+        # OpenCode reads instruction files named in its per-launch config.
+        # Keep the template in Roost's state, outside the project.
+        if task.get("agentBrief") is True:
+            version = hashlib.sha256(STANDING_INSTRUCTIONS.encode()).hexdigest()[:16]
+            brief = store.root / ("opencode-brief-" + version + ".md")
+            if not brief.exists():
+                atomic_text(brief, STANDING_INSTRUCTIONS)
+            instructions = config.get("instructions", [])
+            if not isinstance(instructions, list):
+                raise RoostError("OpenCode's inline instructions must be a list of paths")
+            if str(brief) not in instructions:
+                config["instructions"] = instructions + [str(brief)]
         tools = ""
         if task.get("mayOffer") is True:
             servers = config.get("mcp") if isinstance(config.get("mcp"), dict) else {}
@@ -2549,7 +2630,7 @@ class OpenCodeAgent:
             error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
             reply = payload.get("reply")
             if isinstance(reply, str) and reply.strip():
-                updates["lastReply"] = reply.strip()[:LAST_MESSAGE_LIMIT + 1]
+                updates.update(last_words(reply))
             name = error.get("name")
             if name == "MessageAbortedError" or (payload.get("declined") is True and not name):
                 # You stopped the turn with Esc, or declined what it asked.
@@ -3203,6 +3284,8 @@ def make_task(store, request, create_id):
         task["programStatus"] = True
     if request.get("terminalImages") in TERMINAL_IMAGES:
         task["terminalImages"] = request["terminalImages"]
+    if request.get("agentBrief") is True:
+        task["agentBrief"] = True
     # Its agent can offer tasks, if it can be given Roost's tool.
     if request.get("mayOffer") is True and getattr(agent, "offers", False):
         task["mayOffer"] = True
@@ -11338,6 +11421,12 @@ def update_hook(store, task_id, payload, run_id=None):
             named = updates.pop("request", None)
             if "lastPrompt" in updates:
                 updates["lastPrompt"] = later_prompt(task, updates["lastPrompt"])
+            if task.get("agentBrief") is not True:
+                updates.pop("standing", None)
+            # Sending a prompt needn't answer what the agent asked. Keep
+            # the whole brief, with its original date, until it says anew.
+            if updates.get("lastReply") and "standing" not in updates and isinstance(task.get("standing"), dict):
+                updates["standing"] = dict(task["standing"], missed=True)
             task.update(updates)
             if event_at:
                 task["eventAt"] = event_at
@@ -11392,6 +11481,9 @@ def update_hook(store, task_id, payload, run_id=None):
             task["eventAt"] = event_at
             store.save(task)
         capture(store, task_id, {"hook": payload}, read_at)
+        context = getattr(agent, "session_context", None)
+        if concerned and context and task.get("agentBrief") is True:
+            return context(payload)
 
 
 def agent_path(inherited):
@@ -12706,10 +12798,12 @@ def main():
         # the coding session just because its status dashboard is unavailable.
         try:
             if mode == "hook-env":
-                update_hook(Store(os.environ["ROOST_STATE_DIRECTORY"]), os.environ["ROOST_TASK_ID"],
-                            json.load(sys.stdin), os.environ["ROOST_RUN_ID"])
+                context = update_hook(Store(os.environ["ROOST_STATE_DIRECTORY"]), os.environ["ROOST_TASK_ID"],
+                                      json.load(sys.stdin), os.environ["ROOST_RUN_ID"])
             else:
-                update_hook(Store(sys.argv[2]), sys.argv[3], json.load(sys.stdin), sys.argv[4])
+                context = update_hook(Store(sys.argv[2]), sys.argv[3], json.load(sys.stdin), sys.argv[4])
+            if context:
+                print(json.dumps(context))
         except (OSError, ValueError, KeyError, RoostError, RecursionError):
             pass
     elif mode == "run":

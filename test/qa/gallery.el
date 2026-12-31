@@ -22,7 +22,8 @@
     ("on another branch" "detached, stopped" "conflicts with main" "behind")
     ("pull request open" "pull request to merge" "pull request, ci failed" "pull request with comments")
     ("many files" "changed since you looked" "large change" "with notes")
-    ("offers a task" "started from another task" "conversation" "pull request merged"))
+    ("offers a task" "started from another task" "conversation" "pull request merged")
+    ("saying where it stands" "with decisions" "permission" "running"))
   "The gallery states the panel is drawn for, a sheet to each list.")
 
 (defun roost-gallery--copy (view state width)

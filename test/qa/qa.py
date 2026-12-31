@@ -4342,6 +4342,34 @@ def read_conversation(qa, repo):
         ("you are in the terminal", lambda s: selected_terminal(s) is not None)])
 
 
+@journey("An optional task brief")
+def task_brief(qa, repo):
+    """Read the last complete brief beside the terminal, even after a
+    short reply that omits it. No tools or web view needed."""
+    before = qa.emacs.eval("(list roost-agent-brief roost-agent-offers)")
+    try:
+        qa.emacs.eval("(setq roost-agent-brief t roost-agent-offers nil)")
+        task = start_task(qa, "Check for lost edits")
+    finally:
+        qa.emacs.eval("(setq roost-agent-brief (car '%s) roost-agent-offers (cadr '%s))" % (before, before))
+    open_task(qa, task)
+
+    def panel(screen):
+        return (qa.window(screen, "roost-task-info-mode") or {}).get("text", "")
+
+    question = "Reject the save or keep both?"
+    qa.wait("the agent's brief", lambda s: question in panel(s))
+    qa.step("The panel shows the agent's open question", expect=[
+        ("the latest brief", lambda s: "Where it stands" in panel(s) and "Prevent lost edits" in panel(s)),
+        ("the question", lambda s: question in panel(s)),
+        ("still in the terminal", lambda s: selected_terminal(s) is not None)])
+    qa.type("Thanks\r")
+    qa.wait("the reply without a brief", lambda s: "No summary in the latest reply" in panel(s))
+    qa.step("A reply without a brief leaves the question in view", expect=[
+        ("the earlier question", lambda s: question in panel(s)),
+        ("marked as older", lambda s: "No summary in the latest reply" in panel(s))])
+
+
 @journey("A page an agent shows")
 def show_page(qa, repo):
     """An agent shows a page it wrote, which opens beside its terminal as
@@ -4522,7 +4550,7 @@ JOURNEYS = [sweep, answer, next_waiting, fold, resize, merge, review, notes, sin
             walk_away,
             frames, draft_frames, org, drafts, draft_fields, by_clicks, conversation, clicks, overlap, region, tabs,
             own_workspace,
-            forget, rename, fork, offer, left_pull_request, show, read_conversation, show_page, page_as_written, other_branch, switched_branch, merged, large, pull_request, merge_request, exits,
+            forget, rename, fork, offer, left_pull_request, show, read_conversation, task_brief, show_page, page_as_written, other_branch, switched_branch, merged, large, pull_request, merge_request, exits,
             include, slow_create,
             unreachable,
             doctor,

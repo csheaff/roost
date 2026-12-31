@@ -211,6 +211,14 @@ for line in lines():
         else:
             event("Stop")
         status("done")
+    elif line.strip() == "Check for lost edits":
+        said = ("Two writers can overwrite each other.\n\nGoal: Prevent lost edits\n"
+                "Done: Reproduced the overwrite\nJust now: Found a missing check\n"
+                "Next: Test the chosen policy\nNeeds you: Reject the save or keep both?")
+        print(said, flush=True)
+        record("assistant", said)
+        event("Stop", last_assistant_message=said)
+        status("done")
     elif line.startswith("offer "):
         # Offer a task of its own, which waits in Roost for you.
         event("PreToolUse", tool_name="mcp__roost__propose_task")

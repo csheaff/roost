@@ -35,6 +35,30 @@ happened in a section below:
 8. Narrow and widen the frame, and open a second one: the sidebar and panel
    follow.
 
+## Optional task briefs — 2026-12-31
+
+Tried the five-line format with Claude Code 2.1.347 and Codex CLI
+0.163.0 in disposable Roost tasks before making it opt-in. Both received
+it from their session hooks. In a replay of the final 44 replies, all
+40 ordinary replies had complete briefs. The four replies constrained
+to an integer or `ACK` left the previous brief marked as older. A brief
+can miss details. Both agents once omitted the decision about where to
+store drafts.
+
+To repeat the trial, set `roost-agent-brief` to t before creating the
+tasks. Tests covered all four combinations with `roost-agent-offers`,
+the launch settings for Pi and OpenCode and resuming a stopped task.
+In a separate graphical Emacs, the `task_brief` journey showed the
+fake agent's question beside its terminal with tools off. A reply
+without a brief left the question in view with a warning.
+
+Repeated the stale-save example in new live tasks with briefs on and
+tools off. Both Claude Code and Codex identified the unchecked revision
+and asked which policy to use. Codex needed a fresh session after the
+test profile accepted its hooks. The static scan passed for Codex and
+Pi. It could not identify 11 details of the installed Claude build.
+OpenCode was not installed.
+
 ## Pane dividers and reloading Roost — 2026-12-14
 
 - In a separate graphical Emacs 32.0.50 on macOS, loaded `121a58f`,

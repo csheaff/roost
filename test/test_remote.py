@@ -5065,7 +5065,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(seen.read_text(), "none")
         self.create(name="other", terminalImages="kitty")
         # The one you set yourself stands.
-        none = dict(ROOST_PI_TOOLS="", ROOST_PI_INSTRUCTIONS="", ROOST_PI_LIVE="")
+        none = dict(ROOST_PI_TOOLS="", ROOST_PI_INSTRUCTIONS="", ROOST_PI_BRIEF="", ROOST_PI_LIVE="")
         self.assertEqual(roost.PiAgent().environment(store, dict(terminalImages="kitty"), dict()),
                          dict(none, PI_IMAGE_PROTOCOL="kitty"))
         self.assertEqual(roost.PiAgent().environment(
@@ -12934,13 +12934,29 @@ print(json.dumps(dict(data=data)))
         argv = agent.launch(store, dict(task, command=["opencode"], prompt="Look", mayOffer=True), False)
         self.assertEqual(argv, ["opencode", "--prompt=Look"])
 
+    def test_opencode_brief_is_independent_of_its_tool_server(self):
+        store = roost.Store(str(self.state))
+        agent = roost.OpenCodeAgent()
+        env = dict(OPENCODE_CONFIG_CONTENT=json.dumps(dict(instructions=["team.md"])))
+        for offers in (False, True):
+            for brief in (False, True):
+                task = dict(id="0" * 16, agentBrief=brief, mayOffer=offers)
+                config = json.loads(agent.environment(store, task, env)["OPENCODE_CONFIG_CONTENT"])
+                self.assertEqual("roost" in config.get("mcp", {}), offers)
+                self.assertEqual(config["instructions"][0], "team.md")
+                self.assertEqual(len(config["instructions"]), 2 if brief else 1)
+                if brief:
+                    path = Path(config["instructions"][1])
+                    self.assertEqual(path.parent, store.root)
+                    self.assertEqual(path.read_text(), roost.STANDING_INSTRUCTIONS)
+
     def test_pi_is_told_how_to_run_the_helper_as_its_mcp_server(self):
         store = roost.Store(str(self.state))
         task = dict(id="1234567890abcdef", command=["pi"], prompt="Look")
         # For Roost's extension to register; empty for a task that may not
         # offer, whatever its runner's environment came with.
-        self.assertEqual(roost.PiAgent().environment(store, task, dict(ROOST_PI_TOOLS="[1]")),
-                         dict(ROOST_PI_TOOLS="", ROOST_PI_INSTRUCTIONS="", ROOST_PI_LIVE=""))
+        self.assertEqual(roost.PiAgent().environment(store, task, dict(ROOST_PI_TOOLS="[1]", ROOST_PI_BRIEF="old")),
+                         dict(ROOST_PI_TOOLS="", ROOST_PI_INSTRUCTIONS="", ROOST_PI_BRIEF="", ROOST_PI_LIVE=""))
         env = roost.PiAgent().environment(store, dict(task, mayOffer=True), {})
         self.assertEqual(json.loads(env["ROOST_PI_TOOLS"]), [str(SOURCE.resolve()), "mcp", str(store.root), task["id"]])
         # Its command line is as it was.
@@ -13199,7 +13215,7 @@ console.log(JSON.stringify(seen));
             "const sections = { context: 'yours' };\n"
             "const now = await start({ systemPrompt: 'Pi.', systemPromptOptions: { sections } });\n"
             "const before = await start({ systemPrompt: 'Pi.' });\n"
-            "const again = await start({ systemPrompt: 'Pi.\\n\\n' + process.env.ROOST_PI_INSTRUCTIONS });\n"
+            "const again = await start(before);\n"
             "console.log(JSON.stringify({ now: now ?? null, sections, before, again: again ?? null }));\n"
             % json.dumps(extension.as_uri()))
         task = dict(id="0" * 16, mayOffer=True, agent="pi")
@@ -13215,9 +13231,9 @@ console.log(JSON.stringify(seen));
         self.assertEqual(roost.PiAgent().environment(store, dict(task, mayOffer=False), {})["ROOST_PI_INSTRUCTIONS"],
                          "")
 
-        def heard(has, instructions=said, tools=json.dumps(roost.mcp_arguments(store, task))):
+        def heard(has, instructions=said, tools=json.dumps(roost.mcp_arguments(store, task)), brief=""):
             env = dict(os.environ, ROOST_PYTHON=sys.executable, ROOST_HELPER="/dev/null", PI_HAS_MCP=has,
-                       ROOST_PI_TOOLS=tools, ROOST_PI_INSTRUCTIONS=instructions)
+                       ROOST_PI_TOOLS=tools, ROOST_PI_INSTRUCTIONS=instructions, ROOST_PI_BRIEF=brief)
             done = subprocess.run(["node", str(driver)], env=env, check=True, timeout=30,
                                   capture_output=True, text=True)
             return json.loads(done.stdout.splitlines()[-1])
@@ -13235,6 +13251,28 @@ console.log(JSON.stringify(seen));
         self.assertIsNone(heard("no"))
         self.assertIsNone(heard("off"))
         self.assertIsNone(heard("yes", instructions=""))
+        # The brief still reaches Pi if its tool server is absent or refused.
+        for offers, has in ((False, "yes"), (True, "no"), (True, "off"), (True, "yes")):
+            env = roost.PiAgent().environment(store, dict(task, mayOffer=offers, agentBrief=True), {})
+            got = heard(has, env["ROOST_PI_INSTRUCTIONS"], env["ROOST_PI_TOOLS"], env["ROOST_PI_BRIEF"])
+            expected = (said + "\n\n" if offers and has == "yes" else "") + roost.STANDING_INSTRUCTIONS
+            self.assertEqual(got["sections"]["roost"], expected)
+            self.assertEqual(got["before"]["systemPrompt"], "Pi.\n\n" + expected)
+            self.assertIsNone(got["again"])
+
+    def test_brief_is_opt_in_for_new_tasks_and_kept_on_resume(self):
+        store = roost.Store(str(self.state))
+        for name, options in (("default", dict(mayOffer=True)), ("disabled", dict(agentBrief=False)),
+                              ("invalid", dict(agentBrief="yes"))):
+            task = self.create(name=name, **options)
+            self.assertNotIn("agentBrief", store.read(task["id"]))
+        task = self.create(name="brief only", agentBrief=True)
+        self.wait(task, "ready")
+        self.assertTrue(self.request("stop", id=task["id"])["ok"])
+        self.assertTrue(self.request("resume", id=task["id"])["ok"])
+        record = store.read(task["id"])
+        self.assertIs(record["agentBrief"], True)
+        self.assertNotIn("mayOffer", record)
 
     def test_every_agent_may_offer_and_only_when_asked(self):
         # Asked for: the task's record says so, and keeps it for a resume.
@@ -13250,10 +13288,11 @@ console.log(JSON.stringify(seen));
         # Each of the other agents takes the tools its own way.
         for agent in ("codex", "pi", "opencode"):
             with self.subTest(agent=agent):
-                other = self.create(name=agent, agent=agent, mayOffer=True, mayShowPages=True,
+                other = self.create(name=agent, agent=agent, mayOffer=True, mayShowPages=True, agentBrief=True,
                                     command=[sys.executable, str(FAKE_AGENT), agent])
                 record = roost.Store(str(self.state)).read(other["id"])
                 self.assertIs(record["mayOffer"], True)
+                self.assertIs(record["agentBrief"], True)
                 self.assertIs(record["mayShowPages"], True)
                 # No Emacs said it would show a page as it is written.
                 self.assertNotIn("pagesAsWritten", record)
@@ -15890,6 +15929,127 @@ class LastMessage(unittest.TestCase):
         # One that starts as the first did, beyond what the panel shows, is another.
         said = roost.later_prompt(dict(prompt="x" * 2500 + " and then a"), "x" * 2500 + " and then b")
         self.assertEqual(said, "x" * 2000 + "…")
+
+    def test_filling_the_brief_template_gives_a_complete_panel_update(self):
+        # Exercise the labels the agents receive, including the first line.
+        template = roost.STANDING_INSTRUCTIONS.splitlines()[-5:]
+        values = ["Keep both drafts", "Rejection chosen", "Stale save rejected", "Test reload", "Nothing"]
+        filled = [re.sub(r"\[[^\]]+\]$", value, line) for line, value in zip(template, values)]
+        reply = roost.last_words("The first edit survived.\n\n" + "\n".join(filled))
+        self.assertEqual(reply["standing"]["lines"], [list(pair) for pair in zip(roost.STANDING, values)])
+
+    def test_the_brief_is_requested_once_at_startup_without_a_decision_or_prompt_change(self):
+        store = roost.Store(str(self.home / "state"))
+        task = dict(id="0" * 16, status="starting", runId="run", worktree=str(self.home), mayOffer=True)
+        for agent in ("claude", "codex"):
+            with self.subTest(agent=agent):
+                task["agent"] = agent
+                store.save(task)
+                env = dict(os.environ, ROOST_TASK_ID=task["id"], ROOST_STATE_DIRECTORY=str(store.root),
+                           ROOST_RUN_ID="run")
+                args = ["hook-env"] if agent == "codex" else ["hook", str(store.root), task["id"], "run"]
+
+                def hook(event, **fields):
+                    payload = dict(hook_event_name=event, cwd=str(self.home), **fields)
+                    return subprocess.run([sys.executable, str(SOURCE), *args], env=env, input=json.dumps(payload),
+                                          capture_output=True, text=True, check=True).stdout
+
+                # Offers alone, including in records from older helpers, never opt in.
+                self.assertEqual(hook("SessionStart", source="startup"), "")
+                for offers in (True, False):
+                    for brief in (False, True):
+                        store.save(dict(task, mayOffer=offers, agentBrief=brief))
+                        said = hook("SessionStart", source="startup")
+                        if brief:
+                            self.assertEqual(json.loads(said), dict(hookSpecificOutput=dict(
+                                hookEventName="SessionStart", additionalContext=roost.STANDING_INSTRUCTIONS)))
+                        else:
+                            self.assertEqual(said, "")
+                self.assertEqual(hook("UserPromptSubmit", prompt="My words"), "")
+                self.assertEqual(store.read(task["id"])["lastPrompt"], "My words")
+                self.assertEqual(hook("PermissionRequest", tool_name="Bash"), "")
+                self.assertEqual(hook("Stop", last_assistant_message="ok"), "")
+        for agent in ("claude", "codex", "pi", "opencode"):
+            for brief in (False, True):
+                self.assertNotIn("Needs you:", roost.mcp_instructions(dict(task, agent=agent, agentBrief=brief)))
+
+    def test_where_a_task_stands_outlasts_prompts_and_replies_that_leave_it_out(self):
+        store = roost.Store(str(self.home / "state"))
+        reply = ("x" * 3000 + "\n\nGoal: Keep both drafts\n**Done:** The server refuses\n"
+                 "- just now: The editor keeps it\n* **Next**: Merge them\nNeeds you: Both, or a copy?")
+        lines = [["Goal", "Keep both drafts"], ["Done", "The server refuses"], ["Just now", "The editor keeps it"],
+                 ["Next", "Merge them"], ["Needs you", "Both, or a copy?"]]
+        stop = lambda words: dict(hook_event_name="Stop", last_assistant_message=words)
+        sent = dict(hook_event_name="UserPromptSubmit", prompt="How many tests?")
+        for agent, prompt, end in (
+                ("claude", sent, stop), ("codex", sent, stop),
+                ("pi", dict(event="prompt", prompt="How many tests?", source="interactive"),
+                 lambda words: dict(event="agent_end", reply=words)),
+                ("opencode", dict(event="status", status="busy", prompt="How many tests?"),
+                 lambda words: dict(event="status", status="idle", reply=words))):
+            with self.subTest(agent=agent):
+                store.save(dict(id="0" * 16, agent=agent, worktree=str(self.home), status="running", runId="run"))
+
+                def after(payload):
+                    roost.update_hook(store, "0" * 16, dict(payload, cwd=str(self.home)), "run")
+                    return store.read("0" * 16)
+
+                # An unsolicited five-line ending remains ordinary reply text.
+                plain = after(end(reply))
+                self.assertNotIn("standing", plain)
+                self.assertEqual(roost.last_message(plain), "x" * 2000 + "…")
+                store.save(dict(plain, agentBrief=True))
+                self.assertNotIn("standing", after(end("No update.")))
+                task = after(end(reply))
+                self.assertEqual(task["status"], "ready")  # A question in prose isn't a permission request.
+                # The five lines come after the part of the reply kept for display.
+                self.assertEqual(roost.last_message(task), "x" * 2000 + "…")
+                said = task["standing"]
+                self.assertEqual(said["lines"], lines)
+                self.assertTrue(roost.parse_time(said["at"]))
+                self.assertEqual(after(prompt)["standing"], said)
+                missed = dict(said, missed=True)
+                self.assertEqual(after(end("Five tests."))["standing"], missed)
+                self.assertEqual(after(prompt)["standing"], missed)
+                answered = after(end(reply.replace("Both, or a copy?", "Nothing.")))["standing"]
+                self.assertNotIn("missed", answered)
+                self.assertEqual(answered["lines"], lines[:-1] + [["Needs you", "Nothing."]])
+
+    def test_where_a_relayed_task_stands_survives_its_background_work(self):
+        store = roost.Store(str(self.home / "state"))
+        task = dict(id="0" * 16, agent="claude", worktree=str(self.home), status="running",
+                    runId="run", programStatusRun="run", agentBrief=True)
+        store.save(task)
+        reply = "Goal: Save\nDone: Read\nJust now: Wrote\nNext: Test\nNeeds you: Both?"
+        stop = dict(hook_event_name="Stop", last_assistant_message=reply, background_tasks=["a"])
+        roost.update_hook(store, task["id"], stop, "run")
+        task = store.read(task["id"])
+        self.assertEqual(task["status"], "background")
+        self.assertEqual(task["standing"]["lines"][-1], ["Needs you", "Both?"])
+        # An old hook has no say, even if it has a complete ending.
+        roost.update_hook(store, task["id"], dict(stop, last_assistant_message=reply.replace("Both?", "None")), "old")
+        self.assertEqual(store.read(task["id"]), task)
+
+    def test_only_a_complete_ending_says_where_a_task_stands(self):
+        reply = "Goal: Save\nDone: Read\nJust now: Wrote\nNext: Test\nNeeds you: Nothing"
+        for words in ("Goal: Save\nNext: Test", "Goal: Old\n" + reply, reply + "\nMore follows.",
+                      reply.replace("Done: Read", "Next: Read"), reply.replace("Nothing", "\u200b"),
+                      "Example:\n\n" + reply, "> " + reply.replace("\n", "\n> "),
+                      "    " + reply.replace("\n", "\n    "), "```text\n" + reply + "\n```",
+                      "~~~text\n" + reply, "````text\n```\n" + reply,
+                      "- ```text\n" + reply):
+            with self.subTest(words=words):
+                self.assertNotIn("standing", roost.last_words(words))
+        # Code earlier in the reply doesn't hide a real ending. Keep the
+        # agent's words on one line and within the panel's limit.
+        earlier = "Done: Read the file\nJust now: Two options\nNeeds you: Which?\n\n"
+        self.assertEqual(roost.last_words(earlier + reply)["standing"]["lines"],
+                         roost.last_words(reply)["standing"]["lines"])
+        for prose in ("```npm test``` passed", "- ```sh\n  npm test\n  ```", "1. ~~~sh\n   npm test\n   ~~~"):
+            with self.subTest(prose=prose):
+                self.assertIn("standing", roost.last_words(prose + "\n\n" + reply))
+        clean = "```python\ntest()\n```\n\n" + reply.replace("Save", "\u202e\t" + "x" * 300)
+        self.assertEqual(roost.last_words(clean)["standing"]["lines"][0], ["Goal", "x" * 240 + "…"])
 
     def test_pi_and_opencode_say_what_you_sent_and_when(self):
         store = roost.Store(str(self.home / "state"))
