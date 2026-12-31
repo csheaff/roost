@@ -11487,9 +11487,13 @@ def update_hook(store, task_id, payload, run_id=None):
             task["eventAt"] = event_at
             store.save(task)
         capture(store, task_id, {"hook": payload}, read_at)
-        context = getattr(agent, "session_context", None)
-        if concerned and context and task.get("agentBrief") is True:
-            return context(payload)
+    # Reply to the agent only after releasing the task lock.  The adapter
+    # can supply startup context, never an answer to a permission request.
+    context = getattr(agent, "session_context", None)
+    if concerned and context and task.get("agentBrief") is True:
+        reply = context(payload)
+        if reply:
+            print(json.dumps(reply))
 
 
 def agent_path(inherited):
@@ -12804,12 +12808,10 @@ def main():
         # the coding session just because its status dashboard is unavailable.
         try:
             if mode == "hook-env":
-                context = update_hook(Store(os.environ["ROOST_STATE_DIRECTORY"]), os.environ["ROOST_TASK_ID"],
-                                      json.load(sys.stdin), os.environ["ROOST_RUN_ID"])
+                update_hook(Store(os.environ["ROOST_STATE_DIRECTORY"]), os.environ["ROOST_TASK_ID"],
+                            json.load(sys.stdin), os.environ["ROOST_RUN_ID"])
             else:
-                context = update_hook(Store(sys.argv[2]), sys.argv[3], json.load(sys.stdin), sys.argv[4])
-            if context:
-                print(json.dumps(context))
+                update_hook(Store(sys.argv[2]), sys.argv[3], json.load(sys.stdin), sys.argv[4])
         except (OSError, ValueError, KeyError, RoostError, RecursionError):
             pass
     elif mode == "run":
