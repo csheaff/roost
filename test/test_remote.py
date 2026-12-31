@@ -16037,7 +16037,8 @@ class LastMessage(unittest.TestCase):
                       "Example:\n\n" + reply, "> " + reply.replace("\n", "\n> "),
                       "    " + reply.replace("\n", "\n    "), "```text\n" + reply + "\n```",
                       "~~~text\n" + reply, "````text\n```\n" + reply,
-                      "- ```text\n" + reply):
+                      "- ```text\n" + reply, "```text\n    ```\n" + reply,
+                      "10. ```text\n        ```\n" + reply):
             with self.subTest(words=words):
                 self.assertNotIn("standing", roost.last_words(words))
         # Code earlier in the reply doesn't hide a real ending. Keep the
@@ -16045,7 +16046,9 @@ class LastMessage(unittest.TestCase):
         earlier = "Done: Read the file\nJust now: Two options\nNeeds you: Which?\n\n"
         self.assertEqual(roost.last_words(earlier + reply)["standing"]["lines"],
                          roost.last_words(reply)["standing"]["lines"])
-        for prose in ("```npm test``` passed", "- ```sh\n  npm test\n  ```", "1. ~~~sh\n   npm test\n   ~~~"):
+        for prose in ("```npm test``` passed", "- ```sh\n  npm test\n  ```", "1. ~~~sh\n   npm test\n   ~~~",
+                      "10. ```sh\n    npm test\n    ```", "  12) ~~~sh\n      npm test\n         ~~~~",
+                      "10. ```sh\n\tnpm test\n\t```"):
             with self.subTest(prose=prose):
                 self.assertIn("standing", roost.last_words(prose + "\n\n" + reply))
         clean = "```python\ntest()\n```\n\n" + reply.replace("Save", "\u202e\t" + "x" * 300)

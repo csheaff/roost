@@ -1249,16 +1249,19 @@ def last_words(reply):
         return kept
     fence = None
     for line in before:
+        line = line.expandtabs(4)
         if fence:
-            close = re.fullmatch(r" {0,3}(```+|~~~+)\s*", line)
-            if close and close[1].startswith(fence):
+            marker, indent = fence
+            close = re.fullmatch(r" *(```+|~~~+) *", line)
+            if close and close.start(1) <= indent + 3 and close[1].startswith(marker):
                 fence = None
             continue
-        # A list item may open a fence. Backticks in the info string
-        # instead indicate inline code, e.g. ```npm test``` passed.
-        mark = re.match(r" {0,3}(?:(?:[-+*]|[0-9]{1,9}[.)]) +)?(```+|~~~+)(.*)", line)
-        if mark and (mark[1][0] == "~" or "`" not in mark[2]):
-            fence = mark[1]
+        # A closing fence may be indented up to three spaces from the
+        # list item's content column, or from the margin outside a list.
+        # Backticks in the info string rule out an opening fence.
+        mark = re.match(r" {0,3}((?:[-+*]|[0-9]{1,9}[.)]) +)?(```+|~~~+)(.*)", line)
+        if mark and (mark[2][0] == "~" or "`" not in mark[3]):
+            fence = (mark[2], mark.start(2) if mark[1] else 0)
     if not fence:
         kept["standing"] = dict(at=now(), lines=said[::-1])
     return kept
