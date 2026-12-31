@@ -7,7 +7,13 @@
 worktree and tmux terminal, locally or over SSH. The sidebar shows who needs
 you. Answer in the agent’s own terminal and review the changes in Magit.
 
-![Roost in Emacs with nine tasks in the sidebar, a Pi terminal showing a spending chart and the task’s changed files on the right](docs/images/roost-hero.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-bezel-dark.png">
+  <img src="docs/images/workspace-bezel-light.png" alt="Roost with Bezel. Three projects in the sidebar, a spending chart in the terminal, and a task brief asking how to handle refunds beside the files and pull request checks.">
+</picture>
+
+*Sample workspace with optional [Bezel](https://github.com/csheaff/emacs-bezel) styling.
+[See the same task without Bezel](#roost-without-bezel).*
 
 ## One task, start to finish
 
@@ -27,16 +33,9 @@ See the [dashboard](docs/images/roost-dashboard.png) or watch an agent
 
 ## The task panel
 
-For an automatic [five-line brief](docs/manual.md#where-it-stands), set
-`(setopt roost-agent-brief t)` after loading Roost and start a new task.
-It’s off by default. The agent writes the extra lines in its reply.
-
-Both panels show the same sample task. [Bezel](https://github.com/csheaff/emacs-bezel)
-changes the appearance in graphical Emacs 30.1+ with SVG support.
-
-| [Bezel off](docs/images/brief-plain-light.png) | [Bezel on](docs/images/brief-bezel-light.png) |
-| --- | --- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/brief-plain-dark.png"><img src="docs/images/brief-plain-light.png" alt="Default panel with a five-line Codex brief asking how to count refunds, two changed files and review keys"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/brief-bezel-dark.png"><img src="docs/images/brief-bezel-light.png" alt="The same panel with Bezel’s proportional text, aligned file counts and labeled buttons"></picture> |
+The agent can add a [five-line brief](docs/manual.md#where-it-stands) to each
+reply. The panel keeps the latest one in view. It’s off by default. To try it,
+set `(setopt roost-agent-brief t)` after loading Roost and start a new task.
 
 ## Get started
 
@@ -67,9 +66,18 @@ Run `M-x roost-doctor` to check your setup. Press `C-c r` for the menu.
 The [install guide](docs/manual.md#install) covers Emacs 29, straight.el,
 Doom and Evil. See [configuration](docs/manual.md#configuration) for SSH hosts.
 
-You answer prompts in the terminal and decide what to stage and commit.
-Roost leaves global agent settings alone. See [how it works](docs/manual.md#how-it-works)
-and [what runs where](docs/manual.md#security).
+You decide what to stage and commit. Roost leaves global agent settings
+alone. See [how it works](docs/manual.md#how-it-works) and [what runs where](docs/manual.md#security).
+
+## Roost without Bezel
+
+The same task with standard Emacs styling. [Compare the workspace,
+dashboard and task panel side by side](docs/demo.md#roost-with-and-without-bezel).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-plain-dark.png">
+  <img src="docs/images/workspace-plain-light.png" alt="The same spending chart, brief, files and checks in Roost with Bezel off.">
+</picture>
 
 [Manual](docs/manual.md) · [Screenshots and demos](docs/demo.md) ·
 [Changes](CHANGELOG.md) · [Roadmap](docs/roadmap.md) ·

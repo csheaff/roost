@@ -1,6 +1,6 @@
 # Screenshots and demos
 
-The workspace images show GUI Emacs while agents worked on two small
+The first table shows live sessions in GUI Emacs on two small
 disposable projects: `ledger`, an expense-ledger CLI on this machine, and
 `notes`, a notes CLI on the host `dev`. Every agent was a real session in its
 own terminal: eight of Pi 1.5.2, with a model run locally (qwen3.6-35b in LM
@@ -33,28 +33,35 @@ The title bar was cropped from each capture.
 | [`roost-show-page.gif`](images/roost-show-page.gif) | `replay-reconstruction`'s terminal alone, then beside the page its agent wrote, as it plays a filtered back projection one projection at a time |
 | [`roost-show-as-written.gif`](images/roost-show-as-written.gif) | `explain-back-projection`'s terminal alone, then beside the page Pi draws, as the model writes it |
 
-## The task panel with and without Bezel
+## Roost with and without Bezel
 
-The [README](../README.md#the-task-panel) compares the same sample task
-in two Emacs windows. Roost rendered a fixed record with a five-line
-Codex brief, two changed files and a question about refunds. The text
-and test results are illustrative. Each pair uses the same window size
-and theme, with `bezel-mode` enabled only in the second window.
+[Bezel](https://github.com/csheaff/emacs-bezel) styles Roost in graphical
+Emacs 30.1+ with SVG support. Each pair uses the same frame size, theme
+and sample data. The [brief](manual.md#where-it-stands) works in both.
 
-| Theme | Roost | Roost with Bezel |
-| --- | --- | --- |
-| Modus Operandi | [Light](images/brief-plain-light.png) | [Light](images/brief-bezel-light.png) |
-| Modus Vivendi | [Dark](images/brief-plain-dark.png) | [Dark](images/brief-bezel-dark.png) |
+These are Emacs captures with illustrative tasks and test results. Roost
+renders the sidebar, dashboard and panel. Ghostel displays sample terminal
+output. The panel close-ups show the same question before the files were
+committed. [See a live session](images/roost-hero.png) with Pi.
+
+| Bezel off | Bezel on |
+| --- | --- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="images/workspace-plain-dark.png"><img src="images/workspace-plain-light.png" alt="Spending chart in Ghostel between the sidebar and the panel without Bezel"></picture><br>**Workspace**<br>[Light](images/workspace-plain-light.png) · [Dark](images/workspace-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/workspace-bezel-dark.png"><img src="images/workspace-bezel-light.png" alt="Spending chart in Ghostel between the sidebar and the panel with Bezel"></picture><br>**Workspace**<br>[Light](images/workspace-bezel-light.png) · [Dark](images/workspace-bezel-dark.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="images/dashboard-plain-dark.png"><img src="images/dashboard-plain-light.png" alt="Fourteen tasks across ledger, notes and trails without Bezel"></picture><br>**Dashboard**<br>[Light](images/dashboard-plain-light.png) · [Dark](images/dashboard-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/dashboard-bezel-dark.png"><img src="images/dashboard-bezel-light.png" alt="Fourteen tasks across ledger, notes and trails with Bezel"></picture><br>**Dashboard**<br>[Light](images/dashboard-bezel-light.png) · [Dark](images/dashboard-bezel-dark.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="images/brief-plain-dark.png"><img src="images/brief-plain-light.png" alt="Brief asking how to count refunds above two uncommitted files without Bezel"></picture><br>**Task panel**<br>[Light](images/brief-plain-light.png) · [Dark](images/brief-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/brief-bezel-dark.png"><img src="images/brief-bezel-light.png" alt="Brief asking how to count refunds above two uncommitted files with Bezel"></picture><br>**Task panel**<br>[Light](images/brief-bezel-light.png) · [Dark](images/brief-bezel-dark.png) |
 
 ## How the workspace images were made
 
-All four were taken on 2026-11-16, with Roost as it is after 0.12.0 and
-terminals through ghostel-tmux; the hero, the review and the dashboard
-again that day, once a task's terminal was named by its host and task. The
-hero was taken once more on 2026-11-22, the same way, with the sidebar's
-headings ruled and a button at the top of the sidebar and of the panel that
-collapses it: its Pi sessions used inkling-2-mini in LM Studio, those on
-`dev` were of Pi 1.3.0, and its Claude Code was 2.1.330. `ledger` has a `plot.py` that draws a bar
+The original workspace, draft, review and dashboard were captured on
+2026-11-16 with Roost after 0.12.0 and ghostel-tmux. All but the draft
+were captured again that day once terminal names included the host
+and task. The live workspace screenshot (`roost-hero.png`) was updated
+on 2026-11-22 to show the lines under the sidebar headings and the
+collapse buttons on the sidebar and task panel. Pi used inkling-2-mini
+in LM Studio. The sessions on `dev` used Pi 1.3.0. The Claude Code
+session used 2.1.330.
+
+In `ledger`, `plot.py` draws a bar
 chart as a PNG with no plotting library. `spending-chart` was asked to add a
 `chart` command that draws spending by category with it, to run it, and to
 look at the picture with Pi's read tool, which is what puts the picture in
@@ -66,14 +73,13 @@ taken at its size before the last read. The
 other Pi tasks were given small features with tests, and left when they
 finished. `budget-alerts`, the Claude Code task, was answered until it asked
 to run `python3 -m unittest`, and left asking. To have one agent working at
-the moment of the hero, `priorities` was started on `dev` just before it.
+the time of the capture, `priorities` was started on `dev` just before it.
 The review note was saved on its line of the diff of `ledger.py`, which was
 opened with `roost-diff` from `spending-chart`.
 
-Each was taken at its own frame size, so that the text reads at the width
-GitHub shows the README: 172 columns by 38 lines for the hero, 132 by 20 for
-the draft and 132 by 18 for the dashboard, with the sidebar and panel off,
-and 156 by 36 for the review, with the sidebar off. The disposable projects,
+The live workspace used 172 columns by 38 lines. The draft used 132 by 20
+and the dashboard 132 by 18, both with the sidebar and panel off. The
+review used 156 by 36 with the sidebar off. The disposable projects,
 tasks and capture state were removed afterwards.
 
 ## The conversation as a page
