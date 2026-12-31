@@ -2016,7 +2016,10 @@ export default function (pi) {
   const replyOf = event => {
     try {
       const said = event.messages.filter(message => message.role === "assistant").map(wordsOf);
-      return start(said.filter(Boolean).pop() ?? (said.length ? "" : undefined));
+      const reply = said.filter(Boolean).pop() ?? (said.length ? "" : undefined);
+      // Only the helper can tell whether the final five lines are a brief
+      // or part of a code block. Give it the whole reply when opted in.
+      return reply && !process.env.ROOST_PI_BRIEF ? start(reply) : reply;
     } catch { return undefined; }
   };
   pi.on("agent_end", (event, ctx) => report("agent_end", ctx,

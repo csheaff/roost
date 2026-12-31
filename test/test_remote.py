@@ -16931,9 +16931,11 @@ class ProgramStatus(unittest.TestCase):
                 "  [{ role: 'user', content: 'Hi' }],\n"
                 "  undefined,\n"
                 "  [say(text('x'.repeat(3999) + '\\u{1F600}' + 'tail'))]];\n"
+                "if (process.env.ROOST_PI_BRIEF) runs.push([say(text('z'.repeat(5000)),\n"
+                "  text('Goal: Save\\nDone: Read\\nJust now: Wrote\\nNext: Test\\nNeeds you: Nothing'))]);\n"
                 "for (const messages of runs) await handlers.agent_end({ messages }, ctx);\n"
                 % json.dumps(extension.as_uri()))
-            env = dict(os.environ, ROOST_PYTHON=sys.executable, ROOST_HELPER=str(helper))
+            env = dict(os.environ, ROOST_PYTHON=sys.executable, ROOST_HELPER=str(helper), ROOST_PI_BRIEF="")
             subprocess.run(["node", str(driver)], env=env, check=True, timeout=30)
             events = [json.loads(line) for line in log.read_text().splitlines()]
             # The last thing the agent said in words, its text only, though a
@@ -16944,6 +16946,13 @@ class ProgramStatus(unittest.TestCase):
             # A long one is cut between characters, not inside one.
             self.assertEqual(events[6]["reply"], "x" * 3999 + "\U0001F600")
             self.assertTrue(all(event["event"] == "agent_end" and event["pending"] is False for event in events))
+            # The optional brief can come well after the preview limit.
+            env["ROOST_PI_BRIEF"] = roost.STANDING_INSTRUCTIONS
+            subprocess.run(["node", str(driver)], env=env, check=True, timeout=30)
+            event = json.loads(log.read_text().splitlines()[-1])
+            updates = roost.PiAgent().observe(event)
+            self.assertEqual(updates["lastReply"], "z" * (roost.LAST_MESSAGE_LIMIT + 1))
+            self.assertEqual(updates["standing"]["lines"][-1], ["Needs you", "Nothing"])
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_opencode_plugin_reports_what_you_sent_as_a_turn_takes_it_up(self):
