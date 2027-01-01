@@ -4,6 +4,15 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- Ask the task's own agent for an interactive example. **Walkthrough…**
+  in the panel or `C-c ? W` in the terminal opens an editable draft.
+  **Expand** takes the terminal's space and **Restore** puts it back.
+  Restart Emacs to pick up the keys. With an xwidgets build, set
+  `roost-agent-pages` to `t` before starting a task. No extra package is
+  needed. Pages remain off by default.
+- Page buttons can open a draft even when the page arrived during a
+  TRAMP operation. Restart Emacs to pick up the fix.
+
 - With Bezel enabled, the compact task panel can keep its shortcuts at
   the bottom while you scroll. Upgrade both packages to use the toolbar.
   If space is tight or Bezel is off, the shortcuts stay in the panel.

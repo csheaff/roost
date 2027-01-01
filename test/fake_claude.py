@@ -272,6 +272,9 @@ for line in lines():
         said = call("show_widget", title=name, widget_code=code)
         event("PostToolUse", tool_name="mcp__roost__show_widget")
         print("SHOWED " + said, flush=True)
+        if name == "seat plan":
+            said += ("\n\nGoal: Seat the guests\nDone: Drew the plan\nJust now: Made the rows adjustable"
+                     "\nNext: Place the tables\nNeeds you: Round tables or long ones?")
         record("assistant", said)
         event("Stop", last_assistant_message=said)
         status("done")

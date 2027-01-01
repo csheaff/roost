@@ -6,6 +6,7 @@ day of work, every command and option, and how Roost works.
 
 - [Install](#install), and [fitting your setup](#fitting-your-setup)
 - [A day with Roost](#a-day-with-roost), and [what a task says](#what-a-task-says)
+- [Walkthroughs](#walkthroughs), an example you can change
 - [Commands](#commands)
 - [Configuration](#configuration), and [where a task's skills come from](#where-a-tasks-skills-come-from)
 - [How it works](#how-it-works), and [security](#security)
@@ -612,6 +613,41 @@ knows nothing of pull requests, and `P` says so before pushing: merge with
 What each task's row, panel and notification say is in
 [What a task says](#what-a-task-says).
 
+## Walkthroughs
+
+To understand a change in the task you're working on, ask its agent for
+one example you can change. Use a graphical Emacs built with xwidgets.
+Leave `roost-agent-offers` on and set `(setq roost-agent-pages t)` before
+starting the task. Restart Emacs after updating Roost to load the new keys.
+
+1. Choose **Walkthrough…** in the task panel or press `C-c ? W` in the
+   terminal. The dashboard, sidebar and panel also have `W`. Roost opens
+   an editable follow-up for this task. If you have an unsent draft or
+   pending review notes, Roost opens those first and leaves the request out.
+2. Add your question above the request. For example, “If we double
+   compute throughput, how much sooner does a training step finish?
+   Show me which stages overlap.” Send with `C-c C-c` or cancel with
+   `C-c C-k`. This uses the current agent and the usual cost of a turn.
+3. The agent writes a page with `show_widget`. Roost displays it to the
+   right when there is room. If the brief and the page won't both fit
+   beside the terminal, the page opens below it. **Expand** (`z`)
+   gives it the main area. **Restore** (`z` or `q`) brings the windows
+   back without reloading the example. **Close** (`q`) closes its window.
+   Click the page's name in the task panel to see it again.
+4. If the code changes, **Ask…** (`a`) drafts another request for the
+   page's task. For example, “We stopped overlapping input and compute.
+   Does your earlier recommendation still hold?” Check the evidence
+   against the code. The page only changes when the agent writes another
+   one. A new image or page replaces the previous one.
+
+No second agent is needed. The draft asks the agent
+to check the worktree, show its evidence and assumptions, and leave the
+project unchanged. The agent chooses the example and writes the HTML.
+If the tool is missing, the draft asks for a short answer in the terminal.
+
+To try the controls without calling a model, run the `show_page`
+[GUI journey](#development) in a checkout. It uses a disposable task.
+
 ## What a task says
 
 The sidebar and the dashboard give each task a word after its name. The
@@ -963,6 +999,7 @@ redraws the panel and `q` closes it:
 | `n` | `roost-next-waiting` | Next task waiting for you, permission requests first, saying why it waits; once none does, again goes back to where you started |
 | `t` | `roost-shell` | Shell beside the agent, in the worktree (reused) |
 | `V` | `roost-read-conversation` | Read the task's conversation as a page in place of its terminal, at the newest turn; `q` or `V` there goes back, `g` reads it again, `?` shows the menu ([above](#a-day-with-roost)) |
+| `W` | `roost-show-me` | Draft a [walkthrough](#walkthroughs) for this task's agent |
 | `f` | `roost-files` | Dired in the worktree |
 | `r` | `roost-review` | Magit in the worktree, showing what changed since you last looked |
 | `D` | `roost-diff` | Diff the task's own changes, including uncommitted ones; with no new file left out, that counts as looking at it |

@@ -38,6 +38,10 @@ The agent can add a [five-line brief](docs/manual.md#where-it-stands) to each
 reply. The panel keeps the latest one in view. It’s off by default. To try it,
 set `(setopt roost-agent-brief t)` after loading Roost and start a new task.
 
+To understand a change, choose **Walkthrough…** there and add a question. The
+agent can show an example you can change beside its terminal. Set up
+[agent pages](docs/manual.md#walkthroughs) first.
+
 ## Get started
 
 Use Emacs 29.1+, [Ghostel](https://github.com/dakra/ghostel) 0.68.0+ and

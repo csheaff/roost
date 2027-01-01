@@ -335,7 +335,7 @@ sweep would take a view that only aged for one a key changed.")
             (images ((id . "2c3d4e5f") (name . "before.png") (kind . "png"))
                     ((id . "3d4e5f6a") (name . "after.png") (kind . "png")))))
     ;; Or a page it wrote, named the same way.
-    ("shows a page" (status . "ready") (live . t)
+    ("shows a page" (status . "ready") (live . t) (mayOffer . t) (mayShowPages . t)
      (shown (id . "1b2c3d4e") (name . "what changed") (kind . "html") (at . "2026-10-03T19:58:00+00:00")))
     ;; Offered by the agent of the state named, and started by you.
     ("started from another task" (status . "running") (live . t) (parentState . "offers a task"))
@@ -783,13 +783,10 @@ their order: an image that fills the frame changes only those."
                     :clicks roost-sweep--shown-places
                     :goes (roost-sweep--task-goes roost-sweep--buffer-killed)
                     :keys (roost-enlarge-image roost-next-image roost-previous-image roost-quit-image))
-    ;; No key of a page's lets it fill the frame: it does where it took
-    ;; the place of an image that did, as the command alone has it here.
     (page :make roost-sweep--shown-make :render roost-sweep--shown-render :reads roost-sweep--shown-reads
           :layouts (beside none) :sized t :states ("shows a page")
           :goes (roost-sweep--task-goes roost-sweep--buffer-killed)
-          :also ((key [?z] . roost-enlarge-image))
-          :keys (roost-quit-image))
+          :keys (roost-enlarge-image roost-show-me roost-quit-image))
     ;; Why a task's work went as it did, and what you asked about it.
     (decisions :mode roost-decisions-mode :render roost-decisions-refresh
                :layouts (selected none other both) :setup roost-sweep--decisions-setup

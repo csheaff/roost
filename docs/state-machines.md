@@ -3117,6 +3117,8 @@ Invariants:
 
 | From | Event | Guard | To | Effect | Code |
 |---|---|---|---|---|---|
+| Absent or empty | Walkthrough | live agent with pages, graphical xwidgets | Editing | prepare a request or open pending review notes separately | `roost-show-me` |
+| Editing, Failed, Sending | Walkthrough | draft has text, is narrowed or is sending | same | show the existing draft unchanged | `roost-show-me` |
 | Absent | `roost--send-draft` | | Editing | notes follow | `roost--send-draft` |
 | Editing | `roost--send-draft` | | Editing | `roost--send-task` taken up again, new notes added | `roost--send-draft` |
 | Sending | `roost--send-draft` | | Sending | note cleared, text added, which then stays | `roost--send-draft` |
@@ -3368,8 +3370,12 @@ Invariants:
 - I7. Roost resizes an image's window only while it is as Roost left it, beside
   its terminal: one you resized, and one that fills the frame, stay as they are
   (`roost-shown-fit`, `roost--refit-shown`). The terminal keeps half its space.
-  A page, and an image this Emacs can't measure, get four tenths of what the
-  window and its terminal have, in a window made for one and in one resized.
+  A new page gets up to four tenths of the width beside a terminal of
+  at least 80 usable columns. A docked task panel with a brief, or while
+  its agent works on a first one, keeps its space. Otherwise it can
+  yield to a page and return when there is room again. With less space the page gets four
+  tenths of the height below the terminal. An image this Emacs can't
+  measure gets four tenths of the width or height as before.
 - I8. An image that fills the frame has a way back to the windows as they were,
   by a click or `q`, and to where you were (the window's `roost-shown-back`,
   `roost-enlarge-image`). The windows come back too when it goes: with its
@@ -3393,17 +3399,19 @@ Invariants:
 | Shown, not taken up | a list or reply names it | task known to this Emacs, or its host listed before | On screen or Waiting | `shown` requested; beside the terminal if on screen | `roost--note-shown`, `roost--take-shown` |
 | Shown, not taken up | a list names it | task new to this Emacs, in its host's first list | Closed | noted, not fetched | `roost--note-shown` |
 | Waiting | you open the task | | On screen | beside its terminal | `roost--show-waiting` |
+| On screen, Being written | page finishes loading | current web view | same | start one timer for button requests, outside the host reply | `roost--page-event`, `roost--ask-page` |
 | On screen | another task's terminal takes the frame, or a view of another task without one | | Waiting | its window deleted | `roost--put-away-shown` |
 | On screen | the next image or page comes | its window as Roost left it | On screen | window resized for it, on the side it is on: four tenths for a page | `roost--refit-shown` |
-| On screen | a click on it, `z` | | Filling the frame | the windows as they were kept; other windows but the sides' deleted | `roost-enlarge-image` |
+| On screen | click an image, **Expand** a page or press `z` | | Filling the frame | the windows as they were kept, with the same web view for a page | `roost-enlarge-image` |
+| On screen, Filling the frame | **Ask…** or `a` on a page | the page's task still has a live agent with pages | same | open its draft, preserving an existing draft or pending notes, send nothing | `roost-show-me` |
 | On screen, several together | a click on one, `RET`, `z` | | Filling the frame, that one alone | the windows as they were kept | `roost-enlarge-image` |
 | Filling the frame, one of several | `n`, `p`, the arrows above it | | Filling the frame, the next or the one before | | `roost-next-image`, `roost-previous-image` |
 | Filling the frame, one of several | a click on it, `z`, `q` | | On screen, several together | the windows put back | `roost-enlarge-image`, `roost-quit-image` |
 | Filling the frame | another task's terminal takes its window | | Waiting | the way back dropped | `roost--put-away-shown` |
 | Filling the frame | a view of another task takes the frame without a terminal | | Waiting | the windows put back, its own deleted | `roost--take-frame` |
 | Filling the frame | you kill its buffer | | None | the windows put back, its own deleted | `roost--shown-killed` |
-| Filling the frame | a click on it, `z`, `q` | | On screen | the windows put back | `roost-enlarge-image`, `roost-quit-image` |
-| On screen | `q` | | Closed | | `roost-quit-image` |
+| Filling the frame | click an image, **Restore** a page, `z`, `q` | | On screen | the windows put back | `roost-enlarge-image`, `roost-quit-image` |
+| On screen | **Close** on a page or `q` | | Closed | panel returns where it fits | `roost-quit-image`, `roost--sync-side-windows` |
 | Closed, Waiting | the panel's Image line, `roost-show-image` | you stayed | On screen | fetched again, beside the window you are in | `roost-show-image` |
 | any | task retired, discarded, forgotten or gone from a list | | None | copy, buffer and both tables' entries go, and what it kept of a page it was writing; the windows one that filled the frame took are put back | `Store.remove`, `roost--forget-shown`, `roost--shown-killed` |
 | any | Pi's model starts a `show_widget` call | a Pi task on this machine, known to this Emacs, which has a web view and watches | Being written | its buffer shows the page so far: beside the terminal if on screen, waiting otherwise | `roost--read-live`, `roost--take-live` |

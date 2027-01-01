@@ -22055,3 +22055,136 @@ With TILED, the terminal is a pane of a tiled tmux window."
               (with-current-buffer buffer (roost-quit-image))
               (should (= (length (window-list)) 2))))
         (kill-buffer buffer)))))
+
+(ert-deftest roost-a-page-starts-polling-once-when-its-view-finishes-loading ()
+  ;; A host reply can draw the view within TRAMP's temporary timer list.
+  ;; Its load event comes to the regular command loop.
+  (roost-test--isolated
+   (with-temp-buffer
+     (let ((buffer (current-buffer)) (live 'new)
+           (last-input-event '(xwidget-event load-changed view "load-finished")))
+       (cl-letf (((symbol-function 'xwidget-buffer) (lambda (_view) buffer))
+                 ((symbol-function 'roost--page-view) (lambda () live))
+                 ((symbol-function 'xwidget-webkit-execute-script) #'ignore))
+         (unwind-protect
+             (progn
+               (roost--page-event 'old 'load-changed)
+               (should-not roost--shown-page-timer)
+               (roost--page-event live 'load-changed)
+               (let ((timer roost--shown-page-timer))
+                 (should (timerp timer))
+                 (should (memq timer timer-list))
+                 (roost--page-event live 'load-changed)
+                 (should (eq timer roost--shown-page-timer))
+                 (roost--drop-page)
+                 (should-not (memq timer timer-list))))
+           (roost--drop-page)))))))
+
+(ert-deftest roost-a-page-fits-beside-the-terminal-when-both-can-be-read ()
+  (roost-test--isolated
+   (should (= 64 (roost--page-columns 160 9)))
+   (should (= 40 (roost--page-columns 120 9)))
+   (should-not (roost--page-columns 110 9))
+   (should-not (roost--page-columns 120 8))))
+
+(ert-deftest roost-a-page-arriving-during-attach-does-not-redisplay-a-tramp-directory ()
+  (roost-test--isolated
+   (with-temp-buffer
+     (setq default-directory "/ssh:example.invalid:")
+     (roost-shown-page-mode)
+     (should (equal default-directory temporary-file-directory)))))
+
+(ert-deftest roost-a-page-leaves-the-brief-and-80-usable-terminal-columns ()
+  (roost-test--isolated
+   (with-temp-buffer
+     (let ((terminal (selected-window)) (columns 123) (panel 'panel) layout
+           (roost-task-panel-mode t) (roost-sidebar-mode nil)
+           (roost--panel-collapsed nil) (roost--side-widths nil)
+           (roost-sidebar-width 30) (roost-task-panel-width 44))
+       (setq-local roost--shown-page "Page" roost--shown-task '(nil "test"))
+       (puthash roost--shown-task '((standing (at . "now"))) roost--tasks)
+       (cl-letf (((symbol-function 'roost--task-panel-window) (lambda () panel))
+                 ((symbol-function 'window-total-width) (lambda (&rest _) (+ columns 2)))
+                 ((symbol-function 'window-body-width) (lambda (&rest _) columns))
+                 ((symbol-function 'frame-char-width) (lambda (&rest _) 8))
+                 ((symbol-function 'roost--draw-shown) #'ignore)
+                 ((symbol-function 'display-buffer)
+                  (lambda (_buffer action &rest _) (setq layout (cdr action)) nil)))
+         (roost--display-shown (current-buffer) terminal)
+         (should (eq 'right (alist-get 'direction layout)))
+         (should (= 43 (alist-get 'window-width layout)))
+         (setq columns 98)
+         (roost--display-shown (current-buffer) terminal)
+         (should (eq 'below (alist-get 'direction layout)))
+         ;; With a perspective over SSH the page arrived before both
+         ;; the first reply and the two side windows.
+         (setq columns 172 panel nil roost-sidebar-mode t)
+         (puthash roost--shown-task '((status . "running")) roost--tasks)
+         (roost--display-shown (current-buffer) terminal)
+         (should (eq 'below (alist-get 'direction layout))))))))
+
+(ert-deftest roost-show-me-needs-a-live-agent-with-page-tools-and-a-web-view ()
+  (roost-test--isolated
+   (let ((task (append '((mayOffer . t) (mayShowPages . t) (live . t)) (roost-test--task))))
+     (cl-letf (((symbol-function 'roost--pages-p) #'always)
+               ((symbol-function 'roost--send-draft) (lambda (&rest _) (ert-fail "Unexpected draft"))))
+       (should (roost--action-applies-p task 'roost-show-me))
+       (dolist (field '(mayOffer mayShowPages live))
+         (let ((without (cons (cons field nil) task)))
+           (should-not (roost--action-applies-p without 'roost-show-me))
+           (should-error (roost-show-me without) :type 'user-error)))
+       (cl-letf (((symbol-function 'roost--pages-p) #'ignore))
+         (should-not (roost--action-applies-p task 'roost-show-me))
+         (should-error (roost-show-me task) :type 'user-error))))))
+
+(ert-deftest roost-show-me-drafts-for-the-page-even-when-another-task-is-current ()
+  (roost-test--isolated
+   (roost-test--with-send-buffers
+    (let* ((task (roost--cache-task "dev" (append '((mayOffer . t) (mayShowPages . t)) (roost-test--task))))
+           ;; Same name and id on another host.
+           (other (roost--cache-task nil (roost-test--task)))
+           (roost--current-task (roost--key other)))
+      (cl-letf (((symbol-function 'roost--pages-p) #'always)
+                ((symbol-function 'pop-to-buffer) #'set-buffer)
+                ((symbol-function 'roost--send-text) (lambda (&rest _) (ert-fail "Unexpected send"))))
+        (with-temp-buffer
+          (setq roost--shown-task (roost--key task))
+          (roost-shown-page-mode)
+          (should (eq (key-binding "a") #'roost-show-me))
+          (should (eq (key-binding "z") #'roost-enlarge-image))
+          (should (eq (key-binding "q") #'roost-quit-image))
+          (should (equal (roost--key (roost--task-at-point)) (roost--key task)))
+          (save-current-buffer
+            (call-interactively #'roost-show-me)
+            (should (derived-mode-p 'roost-send-mode))
+            (should (equal (roost--key roost--send-task) (roost--key task)))
+            (should (string-match-p "show_widget" (buffer-string)))
+            (let ((first (buffer-string)))
+              (roost-show-me task)
+              (should (equal first (buffer-string)))))
+          (remhash (roost--key task) roost--tasks)
+          (should-error (roost--task-at-point) :type 'user-error)
+          (should-error (call-interactively #'roost-show-me) :type 'user-error)))))))
+
+(ert-deftest roost-show-me-keeps-a-draft-and-review-notes-separate-from-the-request ()
+  (roost-test--isolated
+   (roost-test--with-send-buffers
+    (let ((task (roost--cache-task "dev" (append '((mayOffer . t) (mayShowPages . t)) (roost-test--task)))))
+      (cl-letf (((symbol-function 'roost--pages-p) #'always)
+                ((symbol-function 'pop-to-buffer) #'set-buffer)
+                ((symbol-function 'roost--send-text) (lambda (&rest _) (ert-fail "Unexpected send"))))
+        (roost--send-draft task)
+        (insert "Keep my question")
+        (roost-show-me task)
+        (should (equal (buffer-string) "Keep my question"))
+        (narrow-to-region (point-max) (point-max))
+        (roost-show-me task)
+        (should (buffer-narrowed-p))
+        (widen)
+        (should (equal (buffer-string) "Keep my question"))
+        (erase-buffer)
+        (setq roost--notes (list (roost-test--note "n1" (roost--field task 'id)
+                                                   '(file . "a.py") '(text . "Review this"))))
+        (roost-show-me task)
+        (should-not (string-match-p "show_widget" (buffer-string)))
+        (should (equal (length (roost--task-notes task)) 1)))))))

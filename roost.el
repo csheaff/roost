@@ -2890,6 +2890,10 @@ A folder there can be named ~, which isn't your home."
    (roost--buffer-task-key
     (or (gethash roost--buffer-task-key roost--tasks)
         (user-error "This task has been retired or is unavailable")))
+   ;; A page can arrive while another task's directory is current.
+   ((and (derived-mode-p 'roost-shown-page-mode) roost--shown-task)
+    (or (gethash roost--shown-task roost--tasks)
+        (user-error "This page's task has been retired or is unavailable")))
    ;; Its conversation, set to read.
    (roost--reading
     (or (gethash roost--reading roost--tasks)
@@ -12103,6 +12107,7 @@ there are no tasks at all."
     ["Shell beside agent" roost-shell :active (roost--menu-applies-p 'roost-shell)]
     ["Browse files" roost-files :active (roost--menu-applies-p 'roost-files)]
     ["Send prompt…" roost-send :active (roost--menu-applies-p 'roost-send)]
+    ["Walkthrough…" roost-show-me :active (roost--menu-applies-p 'roost-show-me)]
     ["Read conversation" roost-read-conversation :active (roost--menu-applies-p 'roost-read-conversation)]
     ["Decisions, and ask…" roost-ask :active (roost--menu-applies-p 'roost-ask)]
     "---"
@@ -12178,7 +12183,7 @@ With no task at all, none of the task commands do."
 (dolist (command '(roost-open-task roost-shell roost-files roost-send roost-task-info roost-review
                    roost-diff roost-mark-looked roost-update roost-pr roost-merge-retire roost-retire roost-forget
                    roost-stop roost-resume roost-goto-note roost-rename roost-retarget roost-compare-attempts
-                   roost-leave-pull-request roost-read-conversation roost-ask))
+                   roost-leave-pull-request roost-read-conversation roost-ask roost-show-me))
   (defalias (intern (format "roost--%s-inapt-p" (string-remove-prefix "roost-" (symbol-name command))))
     (lambda () (roost--dispatch-inapt-p command))
     (format "Whether `%s' does not apply to the task of `roost-dispatch'." command)))
@@ -12236,6 +12241,8 @@ Unknown Git statistics count as making sense."
       ;; With no branch to merge into, its host has none to bring it up to date from.
       ('roost-update (and worktree (not (roost--no-branch-p task))))
       ((or 'roost-send 'roost-stop) (roost--agent-running-p task))
+      ('roost-show-me (and (roost--field task 'mayOffer) (roost--field task 'mayShowPages)
+                           (roost--agent-running-p task) (roost--pages-p)))
       ('roost-resume (and (not (roost--field task 'worktreeMissing)) (not (roost--worktree-cut-short-p task))
                           (not (roost--agent-running-p task))))
       ;; A conversation's branch is Roost's own, with nothing to propose or merge.
@@ -12353,6 +12360,7 @@ terminal or worktree, or ask which task."
     ("V" roost-read-conversation :description roost--read-conversation-description
      :inapt-if roost--read-conversation-inapt-p)
     ("e" "Send prompt" roost-send :inapt-if roost--send-inapt-p)
+    ("W" "Walkthrough" roost-show-me :if roost--pages-p :inapt-if roost--show-me-inapt-p)
     ("i" "Details" roost-task-info :inapt-if roost--task-info-inapt-p)
     ("a" "Decisions, and ask" roost-ask :inapt-if roost--ask-inapt-p)
     ("R" "Rename" roost-rename :inapt-if roost--rename-inapt-p)
@@ -12398,6 +12406,7 @@ terminal or worktree, or ask which task."
   "t" #'roost-shell
   "V" #'roost-read-conversation
   "e" #'roost-send
+  "W" #'roost-show-me
   "s" #'roost-resume
   "K" #'roost-stop
   "x" #'roost-retire
@@ -13280,7 +13289,13 @@ Keep this beside its terminal too, where those words scroll out of sight."
                  'line-prefix "  " 'wrap-prefix "            "))))))
 
 (defun roost--insert-shown (task)
-  "Insert a quiet line naming the image TASK's agent last showed, to open it."
+  "Name TASK's last image or page and offer to ask for a walkthrough."
+  (when (roost--action-applies-p task 'roost-show-me)
+    (insert roost--gap
+            (make-text-button "Walkthrough…" nil 'face 'roost-field 'follow-link t
+                              'help-echo "Draft a request for an interactive example (W)"
+                              'action (lambda (_button) (roost-show-me (roost--as-listed task))))
+            "\n"))
   (when-let* ((name (alist-get 'name (roost--field task 'shown)))
               ((stringp name)))
     (insert roost--gap
@@ -13288,7 +13303,10 @@ Keep this beside its terminal too, where those words scroll out of sight."
                         'face 'roost-dim)
             (make-text-button (copy-sequence name) nil 'face 'roost-field 'follow-link t
                               'help-echo "Show this beside the window you are in"
-                              'action (lambda (_button) (roost-show-image task)))
+                              'action (lambda (_button)
+                                        (when (equal (alist-get 'kind (roost--field task 'shown)) "html")
+                                          (roost--leave-side-window))
+                                        (roost-show-image task)))
             "\n")))
 
 (defconst roost--shown-terminal-columns 80
@@ -13447,12 +13465,50 @@ window would be too small to read."
     (> (* (cdr size) (min 1.0 (/ (float (window-body-width window t)) (car size))))
        (* 2 (window-body-height window t)))))
 
+(defun roost--page-columns (columns pixel-width)
+  "Columns for a page to the right, or nil to put it below.
+Keep the terminal at least `roost--shown-terminal-columns' wide and
+leave the page room for a 320 pixel example and the window fringes.
+COLUMNS is the available width and PIXEL-WIDTH the width of one column."
+  (let ((width (min (floor (* 0.4 columns)) (- columns roost--shown-terminal-columns))))
+    (when (>= (* width pixel-width) 336) width)))
+
+(defun roost--make-room-for-page (terminal task)
+  "Return a width for TASK's page beside TERMINAL, or nil to put it below.
+Keep a brief in view, including while the first one is being written.
+Otherwise the task panel can yield its space, unless it is in use.
+The usual side window sync restores a displaced panel."
+  (let* ((space (if (window-live-p terminal) terminal (window-main-window)))
+         ;; The panel needs 80 usable columns. Counting the fringes here
+         ;; can push it off screen as soon as the windows synchronize.
+         (columns (if (window-live-p space) (window-body-width space) (window-total-width space)))
+         (column (frame-char-width))
+         (panel (roost--task-panel-window)))
+    (cond
+     ((and roost-task-panel-mode
+           (or (roost--field task 'standing) (equal (roost--field task 'status) "running")))
+      ;; Over SSH the page can arrive while connecting, before the new
+      ;; workspace has docked either side. Allow for both now.
+      (roost--page-columns
+       (- columns
+          (if (or panel roost--panel-collapsed) 0 (roost--side-width 'right))
+          (if (and roost-sidebar-mode (not (get-buffer-window roost--sidebar-buffer)))
+              (roost--side-width 'left) 0))
+       column))
+     ((roost--page-columns columns column))
+     ((and panel (window-live-p terminal) (eq terminal (window-main-window))
+           (not (eq panel (selected-window)))
+           (eq (buffer-local-value 'major-mode (window-buffer panel)) 'roost-task-info-mode)
+           (roost--page-columns (+ columns (window-total-width panel)) column))
+      (delete-window panel)
+      (roost--page-columns (window-body-width terminal) column)))))
+
 (defun roost--display-shown (buffer terminal)
   "Show BUFFER, an image a task's agent showed, beside its TERMINAL window.
 In the window that shows it already, or else a new one to the terminal's
 right or below it, of the size `roost--shown-place' gives for the image.
-A page, and an image this Emacs can't measure, get four tenths of the
-terminal: of its width, or of a narrow one's height.  You stay in the
+A page takes up to four tenths of the terminal's width, or four tenths
+of a narrow one's height.  You stay in the
 window you are in.  TERMINAL can be `main', for beside all the frame's
 windows but those at its sides, as `roost--shown-beside' says."
   (let ((window (get-buffer-window buffer)))
@@ -13461,8 +13517,14 @@ windows but those at its sides, as `roost--shown-beside' says."
       (let* ((space (if (window-live-p terminal) terminal (window-main-window)))
              (size (roost--shown-place-in buffer (window-pixel-width space) (window-pixel-height space)
                                           (frame-char-width) (frame-char-height)))
-             (place (or size
-                        (if (>= (window-total-width space) 140) '(right . 0.4) '(below . 0.4)))))
+             (place (cond (size)
+                          ((buffer-local-value 'roost--shown-page buffer)
+                           (let ((task (gethash (buffer-local-value 'roost--shown-task buffer) roost--tasks)))
+                             (if-let* ((width (roost--make-room-for-page terminal task)))
+                                 (cons 'right width)
+                               '(below . 0.4))))
+                          ((>= (window-total-width space) 140) '(right . 0.4))
+                          (t '(below . 0.4)))))
         (setq window
               (display-buffer
                buffer
@@ -13740,9 +13802,10 @@ back to them all."
                               (cons buffer (current-window-configuration (window-frame window))))
         (delete-other-windows window))
       (roost--draw-shown buffer window)
-      (message (if several
-                   "Click the image, or type q, to go back; n and p show the others"
-                 "Click the image, or type q, to put the windows back")))))
+      (message (cond ((eq (buffer-local-value 'major-mode buffer) 'roost-shown-page-mode)
+                      "Choose Restore or type q to go back")
+                     (several "Click the image, or type q, to go back; n and p show the others")
+                     (t "Click the image, or type q, to put the windows back"))))))
 
 (defun roost--shown-go-back (window)
   "Put back the windows WINDOW's image took to fill its frame, if it did.
@@ -13780,11 +13843,13 @@ its window, the only one left, would show another buffer in its place."
 
 (add-hook 'kill-buffer-hook #'roost--shown-killed)
 
-(defun roost-quit-image ()
+(defun roost-quit-image (&optional event)
   "Close this image's window, or put the windows back if it fills the frame.
+For a click in a page header, act in the window EVENT came from.
 From one of several images alone, go back to them all; from several
 that came while one filled the frame, to the windows as they were."
-  (interactive)
+  (interactive (list last-nonmenu-event))
+  (roost--draft-clicked event 'roost-shown-page-mode)
   (if (or (roost--shown-enlarged-p (selected-window))
           (and roost--shown-images roost--shown-one))
       (roost--shown-go-back (selected-window))
@@ -13852,17 +13917,81 @@ With Evil, they work in normal and motion state too, over those
   "Whether this Emacs can show a page an agent wrote."
   (and (featurep 'xwidget-internal) (display-graphic-p)))
 
+(defconst roost--walkthrough-prompt
+  (concat "Explain this task with one local show_widget page beside the terminal. "
+          "Check the current worktree. Lead with what changed, why, and the decision I face. "
+          "Correct earlier claims if needed.\n\n"
+          "Let me change one input and see the result near the top. "
+          "Cite source lines or actual output. Label assumptions and what remains untested.\n\n"
+          "Use Roost styles offline. Fit 390px and use the extra space when expanded. "
+          "Leave the project unchanged. "
+          "If the tool is missing, answer briefly here."))
+
+(defun roost-show-me (&optional task)
+  "Draft a walkthrough request for TASK's agent.  Add a question above it.
+Send with \\<roost-send-mode-map>\\[roost-send-submit].  Keep other drafts and review notes separate."
+  (interactive (progn (roost--draft-clicked last-nonmenu-event 'roost-shown-page-mode) nil))
+  (setq task (roost--choose task))
+  (unless (roost--pages-p)
+    (user-error "Walkthroughs need a graphical Emacs built with xwidgets"))
+  (unless (roost--agent-running-p task)
+    (user-error "Resume the agent first"))
+  (unless (roost--action-applies-p task 'roost-show-me)
+    (user-error "Start a new task with roost-agent-pages and roost-agent-offers enabled"))
+  ;; Sending a normal draft can also send review notes. Never mix those
+  ;; or a draft in progress with a new walkthrough request.
+  (let ((draft (roost--draft-buffer "send" 'roost--send-task task t))
+        ;; From a page in a small split, Emacs's last resort may be to
+        ;; replace a source window.  Keep it and split the page instead.
+        (display-buffer-overriding-action
+         (if (and roost--shown-task (not (car display-buffer-overriding-action)))
+             (cons '(display-buffer-reuse-window display-buffer-pop-up-window
+                     display-buffer-below-selected)
+                   (cdr display-buffer-overriding-action))
+           display-buffer-overriding-action)))
+    (cond
+     ((and draft (with-current-buffer draft
+                   (or roost--send-sending (buffer-narrowed-p)
+                       (not (string-blank-p (buffer-string))))))
+      (pop-to-buffer draft)
+      (message "This task already has a draft. Left it as written"))
+     ((roost--task-notes task)
+      (roost--send-draft task)
+      (message "Review notes pending. Finish them before requesting a walkthrough"))
+     (t
+      (roost--send-draft task roost--walkthrough-prompt)
+      (when (derived-mode-p 'roost-send-mode) (setq-local word-wrap t))
+      (message "Add a question above the request if you like. C-c C-c sends")))))
+
+(defun roost--page-header ()
+  "Actions on a task page, outside the web view."
+  (let ((task (gethash roost--shown-task roost--tasks)))
+    (roost--header-buttons
+     `((,(if (roost--shown-enlarged-p (get-buffer-window (current-buffer))) " Restore " " Expand ")
+        roost-enlarge-image header-line "Toggle full width (z). Use q to return")
+       ,(when (and task (roost--action-applies-p task 'roost-show-me))
+          '(" Ask… " roost-show-me header-line "Draft a follow-up for this task (a)"))
+       ,(unless (roost--shown-enlarged-p (get-buffer-window (current-buffer)))
+          '(" Close " roost-quit-image header-line "Close this page (q)"))))))
+
 (defvar-keymap roost-shown-page-mode-map
   :doc "Keymap for a page a task's agent showed."
   :parent special-mode-map
-  ;; A page that took the place of an image that filled the frame.
+  "z" #'roost-enlarge-image
+  "a" #'roost-show-me
   "q" #'roost-quit-image)
 
 (define-derived-mode roost-shown-page-mode special-mode "Roost-Page"
   "A page a task's agent showed you, in a web view.
 \\{roost-shown-page-mode-map}"
   (roost--evil-state 'roost-shown-page-mode (or roost-evil-state 'motion))
+  (when roost--shown-task
+    (setq-local header-line-format '(:eval (roost--page-header))))
   (setq-local cursor-type nil
+              ;; The page is local. If it arrives during a remote
+              ;; attach, inheriting the SSH directory makes redisplay
+              ;; ask TRAMP about it while the connection is locked.
+              default-directory temporary-file-directory
               ;; Its view goes with it, without asking.
               kill-buffer-query-functions
               (remq 'xwidget-kill-buffer-query-function
@@ -13926,9 +14055,7 @@ A page its view shows already is left as you have it."
         (set-buffer-modified-p nil)
         (setq roost--shown-page-drawn page
               roost--shown-page-asked nil
-              roost--shown-page-waiting nil
-              roost--shown-page-timer
-              (run-at-time 1 1 #'roost--ask-page (current-buffer)))))
+              roost--shown-page-waiting nil)))
     ;; Its window is its own, loosely: a draft to the task, which a click
     ;; in the page opens, goes beside it and not in its place, and you can
     ;; still show another buffer there.
@@ -13996,6 +14123,12 @@ dark.  What the page asks to send becomes a draft to its task."
        (when (buffer-live-p (xwidget-buffer view))
          (with-current-buffer (xwidget-buffer view)
            (when (eq view (roost--page-view))
+             ;; A reply can draw the view inside TRAMP's temporary
+             ;; timer list.  Start polling back in the command loop,
+             ;; once this view can actually receive clicks.
+             (unless roost--shown-page-timer
+               (setq roost--shown-page-timer
+                     (run-at-time 1 1 #'roost--ask-page (current-buffer))))
              (setq roost--shown-page-loaded t)
              (roost--hand-live))))))
     ('javascript-callback
@@ -14254,6 +14387,8 @@ renderer sets it, without what the agent wrote on the way."
           (let ((window (get-buffer-window buffer t)))
             (setq roost--shown-page page)
             (roost--draw-page window)
+            ;; The transcript borrows the web view, not a shown page's actions.
+            (use-local-map special-mode-map)
             ;; The terminal's window, which the page only borrows.
             (when (window-live-p window)
               (set-window-dedicated-p window nil)))
@@ -14941,16 +15076,17 @@ Tasks with the same name on the same host are told apart by their IDs."
   "Buffer name for TASK's panel; see `roost--task-label'."
   (format "*roost: %s*" (roost--task-label task)))
 
-(defun roost--draft-buffer (kind variable task)
+(defun roost--draft-buffer (kind variable task &optional find-only)
   "TASK's draft buffer of KIND, whose buffer-local VARIABLE holds its task.
 A draft is found by its task rather than its name, so tasks with the
-same name keep drafts of their own."
+same name keep drafts of their own.  With FIND-ONLY, never create one."
   (let ((key (roost--key task)))
     (or (seq-find (lambda (buffer)
                     (when-let* ((other (buffer-local-value variable buffer)))
                       (equal (roost--key other) key)))
                   (buffer-list))
-        (generate-new-buffer (format "*roost %s: %s*" kind (roost--task-label task))))))
+        (unless find-only
+          (generate-new-buffer (format "*roost %s: %s*" kind (roost--task-label task)))))))
 
 ;;;###autoload
 (defun roost-task-info (&optional task)
@@ -15022,6 +15158,7 @@ are told apart."
   "t" #'roost-shell
   "V" #'roost-read-conversation
   "e" #'roost-send
+  "W" #'roost-show-me
   "s" #'roost-resume
   "K" #'roost-stop
   "x" #'roost-retire
@@ -17581,6 +17718,10 @@ scrolled stays where you left it."
                (unless (and panel (eq (window-buffer panel) strip))
                  ;; As wide as its window's fringes leave it, soon.
                  (roost--show-side-window strip 'right 2))))
+            ;; Expanding a page should not bring back the panel it displaced.
+            ((and (not panel) (not (roost--field task 'standing))
+                  (roost--shown-enlarged-p (window-main-window))
+                  (buffer-local-value 'roost--shown-page (window-buffer (window-main-window)))))
             ((and panel (equal (buffer-local-value 'roost--buffer-task-key (window-buffer panel))
                                (roost--key task))))
             (t
