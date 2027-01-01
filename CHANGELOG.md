@@ -4,6 +4,11 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- A prompt of several lines sent to Claude Code shows in the task panel, the
+  read view and search as you sent it, without the `<pasted_content>` lines
+  Claude Code puts around it. Prompts already recorded are put right when
+  Roost next lists the task. Nothing to do when upgrading.
+
 - With Bezel enabled, the compact task panel can keep its shortcuts at
   the bottom while you scroll. Upgrade both packages to use the toolbar.
   If space is tight or Bezel is off, the shortcuts stay in the panel.

@@ -1112,7 +1112,7 @@ status, notification or `updatedAt`.
 | any | `SessionEnd` | `reason` `clear`/`resume` | unchanged | unchanged | nothing at all |
 | any | `SessionEnd` | `reason` `prompt_input_exit`, `logout` | `exited` | `SessionEnd` | you left it: `/exit`, C-c, C-d, `/logout` |
 | any | `SessionEnd` | any other, as `other`, for SIGHUP and SIGTERM | unchanged | unchanged | session noted; the end is the runner's, or the poll's |
-| any | `UserPromptSubmit` | | `running` | same | `lastReply` None; `lastPrompt` unless it's Claude's own note |
+| any | `UserPromptSubmit` | | `running` | same | `lastReply` None; `lastPrompt`, without Claude's marks around what was pasted, unless it's Claude's own note |
 | not `permission` | `PreToolUse`, `PostToolUse` | | `running` | same | |
 | `permission` | `PostToolUse` | from the agent that asked, of the tool it asked for | `running` | same | request cleared |
 | `permission` | `PreToolUse` | from the agent that asked | `running` | same | request cleared: it went on, as when what it asked for failed |

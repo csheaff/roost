@@ -15930,6 +15930,76 @@ class LastMessage(unittest.TestCase):
         said = roost.later_prompt(dict(prompt="x" * 2500 + " and then a"), "x" * 2500 + " and then b")
         self.assertEqual(said, "x" * 2000 + "…")
 
+    @staticmethod
+    def pasted(words, session="s1", end="\n"):
+        """WORDS as Claude Code hands on what was pasted into SESSION."""
+        mark = hashlib.sha256(session.encode()).hexdigest()[:4]
+        return '\n\n<pasted_content id="%s">\n%s\n</pasted_content id="%s">%s' % (mark, words, mark, end)
+
+    def test_claudes_marks_around_what_was_pasted_are_taken_off_and_no_others(self):
+        sent = lambda prompt, session="s1": roost.ClaudeAgent().observe(
+            dict(hook_event_name="UserPromptSubmit", session_id=session, prompt=prompt))["lastPrompt"]
+        # The mark Claude Code 2.1.347 gave this session.
+        real = "79ad5bf1-9406-4931-a7a1-a08ff5d29ffb"
+        self.assertIn('<pasted_content id="073d">', self.pasted("x", real))
+        words = "How does it work?\n\n    indented\nAnswer briefly."
+        self.assertEqual(sent(self.pasted(words, real), real), words)
+        # Beside what you typed, and beside another paste.
+        self.assertEqual(sent("Look at:" + self.pasted("a\n  b") + "\nand say why"), "Look at:\n\na\n  b\n\nand say why")
+        self.assertEqual(sent(self.pasted("a\nb", end="") + self.pasted("  c\nd")), "a\nb\n\n  c\nd")
+        # Yours: of another session, in a line, unclosed, or with no session to tell by.
+        for typed in (self.pasted("a\nb", "s2"), 'Why <pasted_content id="%s"> here?' % self.pasted("")[22:26],
+                      self.pasted("a\nb").rsplit("\n", 2)[0], "<pasted_content>\na\n</pasted_content>", None, 5):
+            self.assertEqual(sent(typed), typed)
+        self.assertEqual(sent(self.pasted("a\nb"), None), self.pasted("a\nb"))
+        # Claude escapes a mark inside a paste, so that it can't end it.
+        quoted = self.pasted("a\nb", "s2").strip()
+        self.assertEqual(sent(self.pasted("See:\n" + quoted.replace("<", "<\\"))), "See:\n" + quoted)
+        # A notice you paste is yours, which only the marks say.
+        notice = self.pasted("<task-notification>\n<status>completed</status>\n</task-notification>")
+        self.assertEqual(sent(notice), notice)
+
+    def test_a_prompt_kept_with_claudes_marks_is_put_right(self):
+        # A task's hooks call the helper that launched its agent.
+        def right(said, prompt="Fix it", **fields):
+            task = dict(dict(agent="claude", worktree="/w", prompt=prompt, agentSession="s1", lastPrompt=said), **fields)
+            changed = roost.put_right_prompt(task)
+            self.assertEqual(changed, task["lastPrompt"] != said)
+            self.assertFalse(roost.put_right_prompt(task))
+            return task["lastPrompt"]
+        self.assertEqual(right(self.pasted("a\nb").strip()), "a\nb")
+        self.assertEqual(right(self.pasted("a\nb").strip(), agentSession=None, claudeSession="s1"), "a\nb")
+        # The prompt it started with, sent again.
+        self.assertIsNone(right(self.pasted("Fix\nit").strip(), prompt="Fix\nit"))
+        # Cut to what the panel shows: in the words, or in the closing mark.
+        cut = lambda words: roost.later_prompt({}, self.pasted(words))
+        self.assertEqual(right(cut("x\n" + "y" * 3000)), "x\n" + "y" * 1971 + "…")
+        self.assertEqual(right(cut("x\n" + "y" * 1950)), "x\n" + "y" * 1950)
+        # A notice you pasted isn't Claude's own, to look past in the transcript.
+        notice = self.pasted("<task-notification>\n</task-notification>").strip()
+        self.assertEqual(right(notice), notice)
+        # A line you typed like the opening one, in a prompt that isn't cut.
+        typed = self.pasted("what is this?").strip().rsplit("\n", 1)[0]
+        self.assertEqual(right(typed), typed)
+        # Not Claude's mark.
+        other = self.pasted("a\nb", "s2").strip()
+        self.assertEqual(right(other), other)
+        # One of this session's that you pasted stays escaped, or the next look would take it off.
+        quoted = self.pasted("a\nb").strip().replace("<", "<\\")
+        self.assertEqual(right(self.pasted("See:\n" + quoted).strip()), "See:\n" + quoted)
+
+    def test_what_was_pasted_reads_without_claudes_marks_in_its_transcript(self):
+        said = lambda content, **fields: dict(type="user", message=dict(role="user", content=content), **fields)
+        wrote = roost.ClaudeAgent().wrote
+        for content in (self.pasted("a\nb"), [dict(type="text", text=self.pasted("a\nb"))]):
+            self.assertEqual(wrote(said(content, sessionId="s1")), ("user", "a\nb"))
+            # A fork's copy of what was said in the session it came from.
+            self.assertEqual(wrote(said(content, sessionId="s2", forkedFrom=dict(sessionId="s1"))), ("user", "a\nb"))
+            self.assertEqual(wrote(said(content, sessionId="s2"))[1], self.pasted("a\nb").strip())
+        # A reply that quotes the mark is Claude's own words.
+        reply = dict(type="assistant", sessionId="s1", message=dict(role="assistant", content=self.pasted("a\nb")))
+        self.assertEqual(wrote(reply)[1], self.pasted("a\nb").strip())
+
     def test_filling_the_brief_template_gives_a_complete_panel_update(self):
         # Exercise the labels the agents receive, including the first line.
         template = roost.STANDING_INSTRUCTIONS.splitlines()[-5:]
