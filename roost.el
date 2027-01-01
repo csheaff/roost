@@ -13475,19 +13475,21 @@ The usual side window sync restores a displaced panel."
   (let* ((space (if (window-live-p terminal) terminal (window-main-window)))
          ;; The panel needs 80 usable columns. Counting the fringes here
          ;; can push it off screen as soon as the windows synchronize.
-         (columns (if (window-live-p space) (window-body-width space) (window-total-width space)))
+         ;; The page can arrive before the sidebar has docked, as over SSH
+         ;; while connecting. It takes its columns from these when it does.
+         (sidebar (if (and roost-sidebar-mode (not (get-buffer-window roost--sidebar-buffer)))
+                      (roost--side-width 'left)
+                    0))
+         (columns (- (if (window-live-p space) (window-body-width space) (window-total-width space))
+                     sidebar))
          (column (frame-char-width))
          (panel (roost--task-panel-window)))
     (cond
      ((and roost-task-panel-mode
            (or (roost--field task 'standing) (equal (roost--field task 'status) "running")))
-      ;; Over SSH the page can arrive while connecting, before the new
-      ;; workspace has docked either side. Allow for both now.
+      ;; The panel may be yet to dock too.
       (roost--page-columns
-       (- columns
-          (if (or panel roost--panel-collapsed) 0 (roost--side-width 'right))
-          (if (and roost-sidebar-mode (not (get-buffer-window roost--sidebar-buffer)))
-              (roost--side-width 'left) 0))
+       (- columns (if (or panel roost--panel-collapsed) 0 (roost--side-width 'right)))
        column))
      ((roost--page-columns columns column))
      ((and panel (window-live-p terminal) (eq terminal (window-main-window))
@@ -13495,7 +13497,7 @@ The usual side window sync restores a displaced panel."
            (eq (buffer-local-value 'major-mode (window-buffer panel)) 'roost-task-info-mode)
            (roost--page-columns (+ columns (window-total-width panel)) column))
       (delete-window panel)
-      (roost--page-columns (window-body-width terminal) column)))))
+      (roost--page-columns (- (window-body-width terminal) sidebar) column)))))
 
 (defun roost--display-shown (buffer terminal)
   "Show BUFFER, an image a task's agent showed, beside its TERMINAL window.

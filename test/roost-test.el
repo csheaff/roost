@@ -22123,6 +22123,46 @@ With TILED, the terminal is a pane of a tiled tmux window."
          (roost--display-shown (current-buffer) terminal)
          (should (eq 'below (alist-get 'direction layout))))))))
 
+;; Copilot's finding on #401: an idle task's page took the columns of a
+;; sidebar yet to dock, which then came out of the terminal's 80.
+(ert-deftest roost-a-page-of-an-idle-task-leaves-room-for-the-sidebar ()
+  (roost-test--isolated
+   (let ((terminal (selected-window)) (columns 128) (panel nil) (docked nil)
+         (roost-task-panel-mode t) (roost-sidebar-mode t)
+         (roost--panel-collapsed nil) (roost--side-widths nil)
+         (roost-sidebar-width 30) (roost-task-panel-width 44)
+         (buffer-window (symbol-function 'get-buffer-window))
+         (task '((status . "idle"))))
+     (cl-letf (((symbol-function 'roost--task-panel-window) (lambda () panel))
+               ((symbol-function 'get-buffer-window)
+                (lambda (&optional buffer &rest more)
+                  (if (equal buffer roost--sidebar-buffer) docked
+                    (apply buffer-window buffer more))))
+               ((symbol-function 'window-body-width) (lambda (&rest _) columns))
+               ((symbol-function 'frame-char-width) (lambda (&rest _) 9)))
+       (should-not (roost--make-room-for-page terminal task))
+       ;; Once the sidebar has its columns, the rest are the page's.
+       (setq docked terminal)
+       (should (= 48 (roost--make-room-for-page terminal task)))
+       (setq docked nil columns 158)
+       (should (= 48 (roost--make-room-for-page terminal task)))
+       ;; The panel gives its columns up only where that is enough for
+       ;; the page with the sidebar there too.
+       (with-temp-buffer
+         (setq major-mode 'roost-task-info-mode)
+         (let ((info (current-buffer)) (closed nil))
+           (setq panel 'panel columns 84)
+           (cl-letf (((symbol-function 'window-main-window) (lambda (&rest _) terminal))
+                     ((symbol-function 'window-buffer) (lambda (&rest _) info))
+                     ((symbol-function 'window-total-width) (lambda (&rest _) 44))
+                     ((symbol-function 'delete-window)
+                      (lambda (&rest _) (setq closed t columns (+ columns 44)))))
+             (should-not (roost--make-room-for-page terminal task))
+             (should-not closed)
+             (setq columns 114)
+             (should (= 48 (roost--make-room-for-page terminal task)))
+             (should closed))))))))
+
 (ert-deftest roost-show-me-needs-a-live-agent-with-page-tools-and-a-web-view ()
   (roost-test--isolated
    (let ((task (append '((mayOffer . t) (mayShowPages . t) (live . t)) (roost-test--task))))
