@@ -22188,3 +22188,17 @@ With TILED, the terminal is a pane of a tiled tmux window."
         (roost-show-me task)
         (should-not (string-match-p "show_widget" (buffer-string)))
         (should (equal (length (roost--task-notes task)) 1)))))))
+
+(ert-deftest roost-the-walkthrough-button-ends-the-line-on-what-changed ()
+  ;; The panel is narrow and short: the button takes no line of its own
+  ;; while it fits beside the summary.
+  (roost-test--isolated
+   (let ((task (append '((mayOffer . t) (mayShowPages . t) (live . t) (diff . "")) (roost-test--task)))
+         (text (lambda (task width)
+                 (with-temp-buffer
+                   (roost--insert-changes task width nil)
+                   (buffer-substring-no-properties (point-min) (point-max))))))
+     (cl-letf (((symbol-function 'roost--pages-p) #'always))
+       (should (string-match-p "^No changes yet +Walkthrough…$" (funcall text task 44)))
+       (should (string-match-p "^No changes yet\nWalkthrough…$" (funcall text task 24)))
+       (should-not (string-search "Walkthrough" (funcall text (cons '(mayShowPages) task) 44)))))))

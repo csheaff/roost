@@ -13289,13 +13289,7 @@ Keep this beside its terminal too, where those words scroll out of sight."
                  'line-prefix "  " 'wrap-prefix "            "))))))
 
 (defun roost--insert-shown (task)
-  "Name TASK's last image or page and offer to ask for a walkthrough."
-  (when (roost--action-applies-p task 'roost-show-me)
-    (insert roost--gap
-            (make-text-button "Walkthrough…" nil 'face 'roost-field 'follow-link t
-                              'help-echo "Draft a request for an interactive example (W)"
-                              'action (lambda (_button) (roost-show-me (roost--as-listed task))))
-            "\n"))
+  "Insert a quiet line naming the image TASK's agent last showed, to open it."
   (when-let* ((name (alist-get 'name (roost--field task 'shown)))
               ((stringp name)))
     (insert roost--gap
@@ -14809,6 +14803,23 @@ UNDER means under the line that folds them, which is their heading."
       (roost--insert-heading "Your latest prompt")
       (roost--insert-prompt prompt 'latest-prompt 'roost--show-full-latest-prompt width))))
 
+(defun roost--walkthrough-button (task used width)
+  "A button asking for a walkthrough of TASK, after USED columns of WIDTH.
+At the window's right edge, where the display can put it, or on a line
+of its own when it doesn't fit.  Empty when TASK's agent can't show one."
+  (if (not (roost--action-applies-p task 'roost-show-me))
+      ""
+    (let* ((button (make-text-button
+                    (copy-sequence "Walkthrough…") nil 'face 'roost-field 'follow-link t
+                    'help-echo "Draft a request for an interactive example (W)"
+                    'action (lambda (_button) (roost-show-me (roost--as-listed task)))))
+           (wide (roost--text-width button)))
+      (concat (cond ((> (+ used 3 wide) width) "\n")
+                    ((roost--decorated-p)
+                     (propertize "  " 'display `(space :align-to (- right ,(1+ wide)))))
+                    (t "  "))
+              button))))
+
 (defun roost--insert-changes (task width next)
   "Insert what TASK changed, in WIDTH columns.
 NEXT is the panel's next step, which may already say some of it."
@@ -14823,7 +14834,9 @@ NEXT is the panel's next step, which may already say some of it."
                                        (roost--fontify-changes changes)))))))
         ;; Under the faces of its line counts, which keep theirs.
         (add-face-text-property 0 (length summary) 'roost-dim t summary)
-        (insert roost--gap (propertize summary 'wrap-prefix "  ") "\n"))))
+        ;; What a walkthrough explains, so its button ends this line.
+        (insert roost--gap (propertize summary 'wrap-prefix "  ")
+                (roost--walkthrough-button task (roost--text-width summary) width) "\n"))))
   (when-let* (((not (roost--field task 'worktreeMissing)))
               (spread (roost--spread task)))
     (roost--insert-indented spread))
