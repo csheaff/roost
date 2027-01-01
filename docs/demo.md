@@ -39,16 +39,20 @@ The title bar was cropped from each capture.
 Emacs 30.1+ with SVG support. Each pair uses the same frame size, theme
 and sample data. The [brief](manual.md#where-it-stands) works in both.
 
-These are Emacs captures with illustrative tasks and test results. Roost
-renders the sidebar, dashboard and panel. Ghostel displays sample terminal
-output. The panel close-ups show the same question before the files were
-committed. [See a live session](images/roost-hero.png) with Pi.
+These GNU Emacs captures use illustrative tasks and test results.
+The five `notes` tasks carry the label `dev` for a sample SSH host.
+The five `ledger` tasks and four `trails` tasks are local.
+
+Roost renders the sidebar, dashboard and panel in Emacs. Ghostel displays
+the spending chart for `ledger` from sample terminal output. The brief asks
+how to handle refunds. The panel close-ups show the same task before the
+files were committed and the pull request was opened. [See a live session](images/roost-hero.png) with Pi.
 
 | Bezel off | Bezel on |
 | --- | --- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="images/workspace-plain-dark.png"><img src="images/workspace-plain-light.png" alt="Spending chart in Ghostel between the sidebar and the panel without Bezel"></picture><br>**Workspace**<br>[Light](images/workspace-plain-light.png) · [Dark](images/workspace-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/workspace-bezel-dark.png"><img src="images/workspace-bezel-light.png" alt="Spending chart in Ghostel between the sidebar and the panel with Bezel"></picture><br>**Workspace**<br>[Light](images/workspace-bezel-light.png) · [Dark](images/workspace-bezel-dark.png) |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="images/dashboard-plain-dark.png"><img src="images/dashboard-plain-light.png" alt="Fourteen tasks across ledger, notes and trails without Bezel"></picture><br>**Dashboard**<br>[Light](images/dashboard-plain-light.png) · [Dark](images/dashboard-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/dashboard-bezel-dark.png"><img src="images/dashboard-bezel-light.png" alt="Fourteen tasks across ledger, notes and trails with Bezel"></picture><br>**Dashboard**<br>[Light](images/dashboard-bezel-light.png) · [Dark](images/dashboard-bezel-dark.png) |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="images/brief-plain-dark.png"><img src="images/brief-plain-light.png" alt="Brief asking how to count refunds above two uncommitted files without Bezel"></picture><br>**Task panel**<br>[Light](images/brief-plain-light.png) · [Dark](images/brief-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/brief-bezel-dark.png"><img src="images/brief-bezel-light.png" alt="Brief asking how to count refunds above two uncommitted files with Bezel"></picture><br>**Task panel**<br>[Light](images/brief-bezel-light.png) · [Dark](images/brief-bezel-dark.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="images/workspace-plain-dark.png"><img src="images/workspace-plain-light.png" alt="Workspace without Bezel. The spending chart in Ghostel beside tasks on dev and local, the refund question and checks on pull request 42."></picture><br>**Workspace**<br>[Light](images/workspace-plain-light.png) · [Dark](images/workspace-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/workspace-bezel-dark.png"><img src="images/workspace-bezel-light.png" alt="Workspace with Bezel. The spending chart in Ghostel beside tasks on dev and local, the refund question and checks on pull request 42."></picture><br>**Workspace**<br>[Light](images/workspace-bezel-light.png) · [Dark](images/workspace-bezel-dark.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="images/dashboard-plain-dark.png"><img src="images/dashboard-plain-light.png" alt="Dashboard without Bezel showing 5 notes tasks on the sample SSH host dev, plus 5 ledger and 4 trails tasks locally."></picture><br>**Dashboard**<br>[Light](images/dashboard-plain-light.png) · [Dark](images/dashboard-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/dashboard-bezel-dark.png"><img src="images/dashboard-bezel-light.png" alt="Dashboard with Bezel showing 5 notes tasks on the sample SSH host dev, plus 5 ledger and 4 trails tasks locally."></picture><br>**Dashboard**<br>[Light](images/dashboard-bezel-light.png) · [Dark](images/dashboard-bezel-dark.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="images/brief-plain-dark.png"><img src="images/brief-plain-light.png" alt="Roost’s refund question, two uncommitted files and inline shortcuts"></picture><br>**Task panel**<br>[Light](images/brief-plain-light.png) · [Dark](images/brief-plain-dark.png) | <picture><source media="(prefers-color-scheme: dark)" srcset="images/brief-bezel-dark.png"><img src="images/brief-bezel-light.png" alt="Bezel highlights the refund question above two uncommitted files and keeps the shortcuts at the bottom"></picture><br>**Task panel**<br>[Light](images/brief-bezel-light.png) · [Dark](images/brief-bezel-dark.png) |
 
 ## How the workspace images were made
 

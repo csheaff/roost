@@ -9,10 +9,11 @@ you. Answer in the agent’s own terminal and review the changes in Magit.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-bezel-dark.png">
-  <img src="docs/images/workspace-bezel-light.png" alt="Roost with Bezel. Three projects in the sidebar, a spending chart in the terminal, and a task brief asking how to handle refunds beside the files and pull request checks.">
+  <img src="docs/images/workspace-bezel-light.png" alt="Roost with Bezel. The spending-chart task is selected beside a Ghostel chart and a brief asking whether to subtract refunds or show them separately.">
 </picture>
 
-*Sample workspace with optional [Bezel](https://github.com/csheaff/emacs-bezel) styling.
+*Illustrative GNU Emacs workspace with optional [Bezel](https://github.com/csheaff/emacs-bezel) styling.
+`notes` is on the sample SSH host `dev`. `ledger` and `trails` are local.
 [See the same task without Bezel](#roost-without-bezel).*
 
 ## One task, start to finish
@@ -28,7 +29,7 @@ you. Answer in the agent’s own terminal and review the changes in Magit.
 5. **Finish.** `C-c r P` opens a pull request. `C-c r m` merges locally
    and retires the task.
 
-See the [dashboard](docs/images/roost-dashboard.png) or watch an agent
+See the [dashboard](docs/demo.md#roost-with-and-without-bezel) or watch an agent
 [build an interactive page](docs/images/roost-show-page.gif).
 
 ## The task panel
@@ -76,7 +77,7 @@ dashboard and task panel side by side](docs/demo.md#roost-with-and-without-bezel
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-plain-dark.png">
-  <img src="docs/images/workspace-plain-light.png" alt="The same spending chart, brief, files and checks in Roost with Bezel off.">
+  <img src="docs/images/workspace-plain-light.png" alt="Roost without Bezel. The same local and remote projects, spending chart, refund question and pull request checks.">
 </picture>
 
 [Manual](docs/manual.md) · [Screenshots and demos](docs/demo.md) ·

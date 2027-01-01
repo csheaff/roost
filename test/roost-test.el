@@ -853,6 +853,31 @@ terminal's, on a pty.  Skips the test where it can't be made."
                                    "enter the first prompt there")
                                  (buffer-string))))))))
 
+(ert-deftest roost-task-panel-can-display-its-compact-actions-elsewhere ()
+  (roost-test--isolated
+   (with-temp-buffer
+     (roost-task-info-mode)
+     (let* ((inhibit-read-only t)
+            (task (roost--cache-task "dev" (roost-test--task)))
+            (shown nil)
+            (handle nil)
+            (roost-panel-actions-functions (list (lambda (actions)
+                                                   (setq shown actions)
+                                                   handle))))
+       (roost--insert-panel-keys task 40)
+       (should (equal shown '((roost-review . "Magit") (roost-files . "Files")
+                              (roost-shell . "Shell") (roost-read-conversation . "Read")
+                              (roost-dispatch . "More"))))
+       (should (string-search "r Magit  f Files  t Shell  V Read  ? More" (buffer-string)))
+       (erase-buffer)
+       (setq handle t)
+       (roost--insert-panel-keys task 40)
+       (should (zerop (buffer-size)))
+       (setq shown nil)
+       (roost--insert-panel-keys task 90)
+       (should-not shown)
+       (should (string-search "opens the menu" (buffer-string)))))))
+
 (ert-deftest roost-task-panel-keys-can-be-clicked ()
   ;; Each key the panel names, with the words that go with it, runs what
   ;; the key does there, for someone with a hand on the mouse.

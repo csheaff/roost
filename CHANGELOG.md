@@ -4,6 +4,10 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+- With Bezel enabled, the compact task panel can keep its shortcuts at
+  the bottom while you scroll. Upgrade both packages to use the toolbar.
+  If space is tight or Bezel is off, the shortcuts stay in the panel.
+
 - **Where it stands** keeps the agent's latest five-line brief in the
   task panel. It's off by default, independent of `roost-agent-offers`.
   To use it, add `(setopt roost-agent-brief t)` to your init file after

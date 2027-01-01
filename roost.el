@@ -14890,30 +14890,39 @@ So they look as keys do elsewhere, and can be clicked as those can."
     (add-face-text-property 0 (length text) 'roost-dim t text)
     text))
 
+(defvar roost-panel-actions-functions nil
+  "Functions that can display the compact task panel's shortcuts.
+Each is called in the panel buffer with an alist of (COMMAND . LABEL)
+for the views available now, in display order.  Return non-nil if
+you displayed them all, or nil to try the next function and finally
+Roost's ordinary row of clickable keys.")
+
 (defun roost--insert-panel-keys (task width)
   "Insert the keys of TASK's panel, in WIDTH columns.
 Beside a terminal, a row of the keys that open the task's other views,
 the same for every task but for one that has no such view now: what to
 do with the task next is the next step's, at the top.  With room, what
 ready means, and the menu's key."
-  (insert roost--gap
-          (roost--quiet-but-keys
-           (substitute-command-keys
-            (if (< width roost--wide-panel)
-                (concat "\\<roost-task-info-mode-map>"
-                        (mapconcat (lambda (view) (format "\\[%s] %s" (car view) (cdr view)))
-                                   (append (seq-filter (lambda (view) (roost--action-applies-p task (car view)))
-                                                       '((roost-review . "Magit") (roost-files . "Files")
-                                                         (roost-shell . "Shell")))
-                                           (list (cons 'roost-read-conversation
-                                                       (if (roost--reading-shown (roost--key task)) "Back" "Read")))
-                                           '((roost-dispatch . "More")))
-                                   "  "))
-              (concat "Ready means the agent is waiting for you, not that the work is reviewed.\n"
-                      "\\<roost-task-info-mode-map>\\[roost-dispatch] opens the menu · "
-                      "\\[roost-task-info-refresh] refreshes · "
-                      "\\[roost-task-info-quit] closes"))))
-          "\n"))
+  (let ((views (when (< width roost--wide-panel)
+                 (append (seq-filter (lambda (view) (roost--action-applies-p task (car view)))
+                                     '((roost-review . "Magit") (roost-files . "Files")
+                                       (roost-shell . "Shell")))
+                         (list (cons 'roost-read-conversation
+                                     (if (roost--reading-shown (roost--key task)) "Back" "Read")))
+                         '((roost-dispatch . "More"))))))
+    (unless (and views (run-hook-with-args-until-success 'roost-panel-actions-functions views))
+      (insert roost--gap
+              (roost--quiet-but-keys
+               (substitute-command-keys
+                (if views
+                    (concat "\\<roost-task-info-mode-map>"
+                            (mapconcat (lambda (view) (format "\\[%s] %s" (car view) (cdr view)))
+                                       views "  "))
+                  (concat "Ready means the agent is waiting for you, not that the work is reviewed.\n"
+                          "\\<roost-task-info-mode-map>\\[roost-dispatch] opens the menu · "
+                          "\\[roost-task-info-refresh] refreshes · "
+                          "\\[roost-task-info-quit] closes"))))
+              "\n"))))
 
 (defun roost--task-label (task)
   "TASK's name, qualified by host when names collide.
