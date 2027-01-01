@@ -22163,6 +22163,31 @@ With TILED, the terminal is a pane of a tiled tmux window."
              (should (= 48 (roost--make-room-for-page terminal task)))
              (should closed))))))))
 
+;; Copilot's second finding on #401: a collapsed panel docks as a strip
+;; beside any terminal, and its columns came out of the terminal's 80.
+(ert-deftest roost-a-page-leaves-room-for-a-collapsed-panel-yet-to-dock ()
+  (roost-test--isolated
+   (let ((terminal (selected-window)) (columns 118) (panel nil) (divider 0)
+         (roost-task-panel-mode t) (roost-sidebar-mode nil)
+         (roost--panel-collapsed t) (roost--side-widths nil))
+     (cl-letf (((symbol-function 'roost--task-panel-window) (lambda () panel))
+               ((symbol-function 'roost--divider-columns) (lambda () divider))
+               ((symbol-function 'window-body-width) (lambda (&rest _) columns))
+               ((symbol-function 'frame-fringe-width) (lambda (&rest _) 16))
+               ((symbol-function 'frame-char-width) (lambda (&rest _) 9)))
+       (dolist (task '(((status . "idle")) ((status . "running"))
+                       ((status . "idle") (standing (at . "now")))))
+         (setq columns 118 panel nil divider 0)
+         ;; The strip is two columns and its fringes, four in all.
+         (should-not (roost--make-room-for-page terminal task))
+         (setq columns 122)
+         (should (= 38 (roost--make-room-for-page terminal task)))
+         ;; Scroll bars bring a divider beside the terminal with it.
+         (setq divider 1)
+         (should-not (roost--make-room-for-page terminal task))
+         (setq divider 0 panel terminal columns 118)
+         (should (= 38 (roost--make-room-for-page terminal task))))))))
+
 (ert-deftest roost-show-me-needs-a-live-agent-with-page-tools-and-a-web-view ()
   (roost-test--isolated
    (let ((task (append '((mayOffer . t) (mayShowPages . t) (live . t)) (roost-test--task))))

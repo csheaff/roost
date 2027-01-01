@@ -13480,10 +13480,18 @@ The usual side window sync restores a displaced panel."
          (sidebar (if (and roost-sidebar-mode (not (get-buffer-window roost--sidebar-buffer)))
                       (roost--side-width 'left)
                     0))
+         (panel (roost--task-panel-window))
+         ;; A collapsed panel docks beside any terminal, however narrow.
+         (strip (if (and roost-task-panel-mode roost--panel-collapsed (not panel))
+                    (roost--strip-width-to-come)
+                  0))
+         (coming (+ sidebar strip
+                    ;; The divider at the terminal's right, once it is
+                    ;; no longer the frame's last window.
+                    (if (window-at-side-p space 'right) (roost--divider-columns) 0)))
          (columns (- (if (window-live-p space) (window-body-width space) (window-total-width space))
-                     sidebar))
-         (column (frame-char-width))
-         (panel (roost--task-panel-window)))
+                     coming))
+         (column (frame-char-width)))
     (cond
      ((and roost-task-panel-mode
            (or (roost--field task 'standing) (equal (roost--field task 'status) "running")))
@@ -13495,9 +13503,9 @@ The usual side window sync restores a displaced panel."
      ((and panel (window-live-p terminal) (eq terminal (window-main-window))
            (not (eq panel (selected-window)))
            (eq (buffer-local-value 'major-mode (window-buffer panel)) 'roost-task-info-mode)
-           (roost--page-columns (+ columns (window-total-width panel)) column))
-      (delete-window panel)
-      (roost--page-columns (- (window-body-width terminal) sidebar) column)))))
+           (when-let* ((width (roost--page-columns (+ columns (window-total-width panel)) column)))
+             (delete-window panel)
+             width))))))
 
 (defun roost--display-shown (buffer terminal)
   "Show BUFFER, an image a task's agent showed, beside its TERMINAL window.
@@ -17631,19 +17639,23 @@ yield until the panes close if the user changes ours."
       (set-frame-parameter nil 'right-divider-width roost--divider-width)
       (set-frame-parameter nil 'roost-divider 'added)))))
 
+(defun roost--divider-columns ()
+  "Columns a window's right divider takes once a Roost side window shows."
+  (if (roost--side-divider-p)
+      (ceiling (if (or (frame-parameter nil 'roost-divider)
+                       (> (frame-right-divider-width) 0))
+                   (frame-right-divider-width)
+                 roost--divider-width)
+               (frame-char-width))
+    0))
+
 (defun roost--task-panel-fits-p (panel)
   "Return non-nil if a task panel would leave 80 columns in the main area.
 That is, in its widest window.  PANEL is the panel already docked, if
 any; its columns count as free."
   ;; Before docking, the rightmost window has no divider.  Allow for
   ;; its cost now, or a just-fitting panel can repeatedly dock and vanish.
-  (let ((reserve (if (and (not panel) (roost--side-divider-p))
-                     (ceiling (if (or (frame-parameter nil 'roost-divider)
-                                      (> (frame-right-divider-width) 0))
-                                  (frame-right-divider-width)
-                                roost--divider-width)
-                              (frame-char-width))
-                   0)))
+  (let ((reserve (if panel 0 (roost--divider-columns))))
     (>= (- (+ (apply #'max 0
                      (mapcar (lambda (window)
                                (- (window-body-width window)
@@ -17775,6 +17787,12 @@ at these widths, though a workspace saved each one's layout.")
   "Columns WINDOW, a side window, takes when collapsed: two for its button.
 And those its fringes, scroll bar and divider take."
   (+ 2 (- (window-total-width window) (window-body-width window))))
+
+(defun roost--strip-width-to-come ()
+  "Columns a collapsed task panel takes when it docks.
+As `roost--strip-width' says of one docked, which is at the right of the
+frame, with no divider, and too narrow for a scroll bar."
+  (+ 2 (ceiling (frame-fringe-width) (frame-char-width))))
 
 (defun roost--keep-side-width (side window)
   "Keep WINDOW, the side window on SIDE, at the width every task shares.
