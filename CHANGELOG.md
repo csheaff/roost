@@ -4,6 +4,41 @@ What each release changes, and what to do when upgrading. Newest first.
 
 ## Unreleased
 
+## 0.14.0
+
+To upgrade from 0.13:
+
+- Update [Ghostel](https://github.com/dakra/ghostel) to 0.68.0, with its
+  native module, and [ghostel-tmux](https://github.com/dakra/ghostel-tmux)
+  to 0.4.0. `M-x roost-doctor` says which is older.
+- Restart Emacs after updating, for the new keys.
+- Remove any setting of `roost-terminal-backend`: terminals show through
+  ghostel-tmux alone. The entry on it below says what to do with
+  tmux-control's own settings. If you changed
+  `tmux-control-remote-tmux-socket-setup`, retire or forget the remote tasks
+  started with it before you upgrade.
+- The task panel is on from the start. To go without it, add
+  `(roost-task-panel-mode -1)` to your configuration.
+- Each project keeps one more worktree, made ahead for its next task. Set
+  `roost-ready-worktrees` to nil to go without.
+- Discarding a task with work to lose asks you to type `discard`, not the
+  task's name.
+- Stopping a task ends what its agent or its shell left running. Start a
+  server you want to keep outside the task.
+- In Codex, a rule or hook of yours that names `mcp__roost__` tools needs
+  `mcp__roost_task__`.
+- If Emacs started a second agent for a task from another `TMUX_TMPDIR`,
+  exit the extra one by hand: Roost refuses to resume or remove the task
+  while both run.
+- Tasks started before the upgrade get Roost's new tools when their agent
+  next starts, as with `K`, then `s`.
+- Walkthroughs and task briefs are off until you set `roost-agent-pages`
+  and `roost-agent-brief` to t, and only new tasks follow them.
+- Nothing else: each host gets the new helper with Roost's next request to
+  it, and agents at work carry on.
+
+Changes since 0.13.0:
+
 - Ask the task's own agent for an interactive example. **Walkthrough…**
   in the panel or `C-c ? W` in the terminal opens an editable draft.
   **Expand** takes the terminal's space and **Restore** puts it back.
