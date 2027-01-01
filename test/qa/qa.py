@@ -20,6 +20,7 @@ by --latency seconds.  Replies then come as late as a remote host's do.
 """
 
 import argparse
+import contextlib
 import datetime
 import html
 import importlib.util
@@ -549,6 +550,24 @@ class Run:
             return None
         return name
 
+    @contextlib.contextmanager
+    def page_uncovered(self):
+        """Keep a page on screen clear of other programs' windows meanwhile.
+        On macOS, WebKit can stop drawing a page that others cover, as your
+        own windows cover this Emacs: a capture shows it blank, and it isn't
+        told its size changed. This takes no focus from you."""
+        page = sys.platform == "darwin" and self.emacs.eval(
+            "(and (seq-some (lambda (window) (with-current-buffer (window-buffer window)"
+            " (derived-mode-p 'roost-shown-page-mode))) (window-list))"
+            " (progn (set-frame-parameter nil 'z-group 'above) t))") == "t"
+        try:
+            if page:
+                time.sleep(1)
+            yield
+        finally:
+            if page:
+                self.emacs.eval("(progn (set-frame-parameter nil 'z-group nil) t)")
+
     def shot(self):
         """Capture the frame, on macOS or under X; return the file's name, or None."""
         if self.args.no_shots:
@@ -573,8 +592,9 @@ class Run:
             return None
         self.shots += 1
         name = "%s/%02d.png" % (self.name, self.shots)
-        subprocess.run(["screencapture", "-x", "-o", "-l", windows[0][0], str(self.out / name)],
-                       capture_output=True)
+        with self.page_uncovered():
+            subprocess.run(["screencapture", "-x", "-o", "-l", windows[0][0], str(self.out / name)],
+                           capture_output=True)
         if not (self.out / name).exists():
             self.notes.add("Some screenshots failed: macOS may need to let this terminal record the screen")
             return None
@@ -4421,11 +4441,12 @@ def show_page(qa, repo):
     time.sleep(3)
     width = int(qa.emacs.eval("(frame-width)"))
     draft = lambda s: qa.window(s, "roost-send-mode") or {}
-    for narrower in (8, 0, 8, 0):
-        qa.emacs.eval("(progn (set-frame-width nil %d) t)" % (width - narrower))
-        qa.settle(1.2)
-        if "Explain the seat plan" in draft(qa.screen()).get("text", ""):
-            break
+    with qa.page_uncovered():
+        for narrower in (8, 0, 8, 0):
+            qa.emacs.eval("(progn (set-frame-width nil %d) t)" % (width - narrower))
+            qa.settle(1.2)
+            if "Explain the seat plan" in draft(qa.screen()).get("text", ""):
+                break
     qa.emacs.eval("(progn (set-frame-width nil %d) t)" % width)
     qa.wait("the draft", lambda s: "Explain the seat plan" in draft(s).get("text", ""), timeout=20)
     qa.step("The page's button asks, and its words come to a draft", expect=[
