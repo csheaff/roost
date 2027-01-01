@@ -48,6 +48,11 @@ Changes since 0.13.0:
 - Page buttons can open a draft even when the page arrived during a
   TRAMP operation. Restart Emacs to pick up the fix.
 
+- A prompt of several lines sent to Claude Code shows in the task panel, the
+  read view and search as you sent it, without the `<pasted_content>` lines
+  Claude Code puts around it. Prompts already recorded are put right when
+  Roost next lists the task. Nothing to do when upgrading.
+
 - With Bezel enabled, the compact task panel can keep its shortcuts at
   the bottom while you scroll. Upgrade both packages to use the toolbar.
   If space is tight or Bezel is off, the shortcuts stay in the panel.
