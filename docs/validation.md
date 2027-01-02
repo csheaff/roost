@@ -46,8 +46,14 @@ the release's worktree.
   `SocketIdentityAdditional`, and
   `test_a_pane_you_move_is_still_the_agents`. The same 11 fail on main on
   this Mac, and main's CI passes.
-- **`make crash`** was still running, with no problem so far, when this was
-  written.
+- **`make crash`**, whole, in 2 h 34 min beside the other runs: 44 tests, 2
+  scenarios with problems. `RetireResetAway` timed out while it was set up,
+  and passed alone in all 202 trials. `Shell` fails each time: with the
+  helper killed after it marks a new shell's pane and before it records it,
+  discarding the task is refused, as having another live pane, until you
+  exit that shell. Nothing is lost. 0.13.0 had no such refusal. Left to fix
+  after the release. Copilot's two findings on paste markers were fixed after
+  this run, which doesn't cover them; `make test compile` ran again.
 - **`make qa`**, every journey locally, with `--remote` and with `--popular`,
   each in three parts side by side, and the sweep in a GUI frame in eight.
   The screen was locked, so those runs took no screenshots. What failed ran
