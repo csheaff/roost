@@ -15975,6 +15975,9 @@ class LastMessage(unittest.TestCase):
         cut = lambda words: roost.later_prompt({}, self.pasted(words))
         self.assertEqual(right(cut("x\n" + "y" * 3000)), "x\n" + "y" * 1971 + "…")
         self.assertEqual(right(cut("x\n" + "y" * 1950)), "x\n" + "y" * 1950)
+        # Wherever in the closing mark that falls.
+        for count in range(1946, 1970):
+            self.assertEqual(right(cut("x\n" + "y" * count)), "x\n" + "y" * count)
         # A notice you pasted isn't Claude's own, to look past in the transcript.
         notice = self.pasted("<task-notification>\n</task-notification>").strip()
         self.assertEqual(right(notice), notice)
@@ -15996,6 +15999,12 @@ class LastMessage(unittest.TestCase):
             # A fork's copy of what was said in the session it came from.
             self.assertEqual(wrote(said(content, sessionId="s2", forkedFrom=dict(sessionId="s1"))), ("user", "a\nb"))
             self.assertEqual(wrote(said(content, sessionId="s2"))[1], self.pasted("a\nb").strip())
+        # A mark of either session that you pasted is no mark of Claude's.
+        for own, other in (("s1", "s2"), ("s2", "s1")):
+            quoted = "See:\n" + self.pasted("a\nb", other).strip().replace("<", "<\\")
+            entry = said(self.pasted(quoted, own), sessionId="s1", forkedFrom=dict(sessionId="s2"))
+            self.assertEqual(wrote(entry), ("user", quoted))
+            self.assertEqual(roost.without_paste_marks(quoted, "s1", "s2"), quoted)
         # A reply that quotes the mark is Claude's own words.
         reply = dict(type="assistant", sessionId="s1", message=dict(role="assistant", content=self.pasted("a\nb")))
         self.assertEqual(wrote(reply)[1], self.pasted("a\nb").strip())

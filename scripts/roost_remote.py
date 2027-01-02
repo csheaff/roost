@@ -10335,23 +10335,28 @@ def without_paste_marks(prompt, *sessions, cut=False):
     they alone say that it isn't Claude's own note. With CUT, PROMPT may
     have been cut short before the closing line or in it, as `later_prompt'
     cuts."""
-    cut = cut and isinstance(prompt, str) and prompt.endswith("…")
-    for session in sessions:
-        if not isinstance(prompt, str) or not isinstance(session, str):
-            continue
-        name = 'pasted_content id="%s">' % hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:4]
+    if not isinstance(prompt, str):
+        return prompt
+    cut = cut and prompt.endswith("…")
+    names = ['pasted_content id="%s">' % hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:4]
+             for session in sessions if isinstance(session, str)]
+    for name in names:
         if "<" + name not in prompt or not (cut or "\n</" + name in prompt):
             continue
-        end = r"\n</%s$" % name + (r"|\n</pasted_content[^\n]*…\Z|\Z" if cut else "")
+        close = "</" + name
+        end = r"\n%s$" % close
+        if cut:
+            end += r"|\n(?:%s)…\Z|\Z" % "|".join(close[:length] for length in range(len(close), 0, -1))
         # What you typed and what you pasted, in turn.
         parts = re.split(r"^<%s\n(.*?)(?:%s)" % (name, end), prompt, flags=re.M | re.S)
         if len(parts) == 1:
             continue
         typed = [part.strip("\n") for part in parts[::2]]
         # Claude escapes what looks like a mark in the text itself. One of
-        # this session's stays so, or it would be taken for Claude's when
-        # the prompt is next looked at.
-        pasted = [re.sub(r"<\\(?=/?pasted_content\b)(?!/?%s)" % name, "<", part) for part in parts[1::2]]
+        # these sessions' stays so, or it would be taken for Claude's when
+        # the next session's are, or the prompt is next looked at.
+        pasted = [re.sub(r"<\\(?=/?pasted_content\b)(?!/?(?:%s))" % "|".join(names), "<", part)
+                  for part in parts[1::2]]
         parts[::2], parts[1::2] = typed, pasted
         sent = "\n\n".join(part for part in parts if part)
         if not claude_note(sent):
