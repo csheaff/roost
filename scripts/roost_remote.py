@@ -1600,7 +1600,7 @@ class ClaudeAgent:
         # Claude also hands itself a background task's notice as your prompt,
         # which leaves the one you last sent where it was.
         if event == "UserPromptSubmit" and not claude_note(payload.get("prompt")):
-            updates["lastPrompt"] = payload.get("prompt")
+            updates["lastPrompt"] = without_paste_marks(payload.get("prompt"), payload.get("session_id"))
         # The old claudeSession field serves tasks whose original helper still runs.
         updates.update(reported)
         return updates
@@ -1626,12 +1626,14 @@ class ClaudeAgent:
             lambda entry: message_text((message(entry) or {}).get("content")))
 
     def your_prompt(self, task, prompt):
-        """PROMPT, the latest TASK recorded as yours, unless it is one of
-        Claude's own notes, which the hooks of an older helper took for
-        yours: then the newest prompt of yours in the transcript, as
-        `later_prompt' keeps it, or None."""
+        """PROMPT, the latest TASK recorded as yours, without the marks
+        Claude put around what was pasted, which the hooks of an older
+        helper kept. They also took Claude's own notes for yours: for one,
+        the newest prompt of yours in the transcript, as `later_prompt'
+        keeps it, or None."""
         if not claude_note(prompt):
-            return prompt
+            sent = without_paste_marks(prompt, task.get("agentSession"), task.get("claudeSession"), cut=True)
+            return prompt if sent == prompt else later_prompt(task, sent)
         path = self.transcript(task)
         if not path or not path.is_file():
             return None
@@ -10303,6 +10305,10 @@ def conversation_text(entry):
     # and background task notices as tagged messages from you.
     if not found or CLAUDE_NOTE.match(found):
         return None
+    if message["role"] == "user":
+        # A fork's transcript starts with what was said in another session.
+        forked = entry.get("forkedFrom") if isinstance(entry.get("forkedFrom"), dict) else {}
+        found = without_paste_marks(found, entry.get("sessionId"), forked.get("sessionId"))
     return message["role"], found
 
 
@@ -10314,6 +10320,48 @@ def claude_note(prompt):
     """Whether PROMPT is one Claude Code sent itself, such as a background
     task's notice, rather than one you sent."""
     return isinstance(prompt, str) and bool(CLAUDE_NOTE.match(prompt.strip()))
+
+
+def without_paste_marks(prompt, *sessions, cut=False):
+    """PROMPT as you sent it. Claude Code puts what was pasted, as Roost
+    sends a prompt, between lines of its own,
+
+      <pasted_content id="073d">
+      </pasted_content id="073d">
+
+    with blank lines around them. The id is the start of a hash of the
+    session's ID, so a mark of none of SESSIONS is text of yours, and
+    stays. So do the marks around a notice of Claude's that you pasted:
+    they alone say that it isn't Claude's own note. With CUT, PROMPT may
+    have been cut short before the closing line or in it, as `later_prompt'
+    cuts."""
+    if not isinstance(prompt, str):
+        return prompt
+    cut = cut and prompt.endswith("…")
+    names = ['pasted_content id="%s">' % hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:4]
+             for session in sessions if isinstance(session, str)]
+    for name in names:
+        if "<" + name not in prompt or not (cut or "\n</" + name in prompt):
+            continue
+        close = "</" + name
+        end = r"\n%s$" % close
+        if cut:
+            end += r"|\n(?:%s)…\Z|\Z" % "|".join(close[:length] for length in range(len(close), 0, -1))
+        # What you typed and what you pasted, in turn.
+        parts = re.split(r"^<%s\n(.*?)(?:%s)" % (name, end), prompt, flags=re.M | re.S)
+        if len(parts) == 1:
+            continue
+        typed = [part.strip("\n") for part in parts[::2]]
+        # Claude escapes what looks like a mark in the text itself. One of
+        # these sessions' stays so, or it would be taken for Claude's when
+        # the next session's are, or the prompt is next looked at.
+        pasted = [re.sub(r"<\\(?=/?pasted_content\b)(?!/?(?:%s))" % "|".join(names), "<", part)
+                  for part in parts[1::2]]
+        parts[::2], parts[1::2] = typed, pasted
+        sent = "\n\n".join(part for part in parts if part)
+        if not claude_note(sent):
+            prompt = sent
+    return prompt
 
 
 def word_patterns(words):

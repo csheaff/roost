@@ -25,6 +25,7 @@ of the agent says, such as Codex's memory agent working in
 ~/.codex/memories: only its events stay, to show what Roost makes of them.
 """
 import datetime
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -83,6 +84,10 @@ def scrub(entries, task, store_root):
             seen[value] = (form, form % ((prefix, count) if prefix else count))
         return seen[value][1]
 
+    def mark(session):
+        """The id in Claude's marks around what was pasted into SESSION."""
+        return ('pasted_content id=\\"%s\\"' % hashlib.sha256(session.encode()).hexdigest()[:4])
+
     start = next((entry["at"] for entry in entries if "at" in entry), 0)
     scrubbed = []
     for entry in entries:
@@ -91,6 +96,10 @@ def scrub(entries, task, store_root):
             line = line.replace(json.dumps(real, ensure_ascii=False)[1:-1], replacement)
         for pattern, form in IDS:
             line = pattern.sub(lambda match: stand_in(match, form), line)
+        # The mark goes by the session's ID, and a replay by the stand-in.
+        session = (entry.get("hook") or {}).get("session_id")
+        if session in seen:
+            line = line.replace(mark(session), mark(seen[session][1]))
         entry = json.loads(line)
         # Unrounded: a report read just before a hook must stay before it.
         if "at" in entry:

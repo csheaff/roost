@@ -418,6 +418,15 @@ class Session:
         listed = self.listed(full=True)
         self.check("PONG" in (listed.get("lastMessage") or ""), "the listing shows the reply", listed.get("lastMessage"))
 
+        self.step("a prompt of several lines")
+        # Claude marks it as pasted, and escapes what looks like such a mark.
+        lines = ('Three lines follow.\n<pasted_content id="0000">\n    indented\n</pasted_content id="0000">\n'
+                 "Reply with the single word PING.")
+        seen, record = self.turn(lines, 60, "the reply to several lines")
+        self.check(record.get("lastPrompt") == lines, "your latest prompt is as it was sent", record.get("lastPrompt"))
+        marked = self.hooks("UserPromptSubmit")[-1].get("prompt") != lines
+        print("  --    Claude %s" % ("marks it as pasted" if marked else "no longer marks it as pasted"))
+
         ask = RUN_CHECK
         self.step("approve a command")
         self.send(ask)
