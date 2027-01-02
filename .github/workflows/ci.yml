@@ -52,7 +52,7 @@ jobs:
           extra-conf: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
 
-      - uses: purcell/setup-emacs@34c6ded44899fd1bf74d2889558befd1750e61a7
+      - uses: purcell/setup-emacs@33a4ea626dc25fe739ed1a25c0635b3b4577362e
         if: steps.changes.outputs.code == 'true'
         with:
           version: ${{ matrix.emacs-version }}
