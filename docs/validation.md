@@ -35,6 +35,56 @@ happened in a section below:
 8. Narrow and widen the frame, and open a second one: the sidebar and panel
    follow.
 
+## Before 0.14.0 — 2027-01-01
+
+On macOS 27.2 with Emacs 32.0.50, Ghostel 0.68.0 and ghostel-tmux 0.4.0, in
+the release's worktree.
+
+- **`make test compile`**: no byte-compile warnings, and all 795 ERT tests
+  but 5 skipped passed, with Magit and perspective.el on the load path. Of 824
+  Python tests, 9 were skipped and 11 failed: 8 in `SocketIdentity`, 2 in
+  `SocketIdentityAdditional`, and
+  `test_a_pane_you_move_is_still_the_agents`. The same 11 fail on main on
+  this Mac, and main's CI passes.
+- **`make crash`** was still running, with no problem so far, when this was
+  written.
+- **`make qa`**, every journey locally, with `--remote` and with `--popular`,
+  each in three parts side by side, and the sweep in a GUI frame in eight.
+  The screen was locked, so those runs took no screenshots. What failed ran
+  again with it unlocked:
+  - The sweep's rule for what `n` says didn't know a key after `C-c ?`, as
+    Roost names it while it watches. The rule now tries both forms.
+  - `forget_host` with `--popular` read the sidebar's hidden buffer, once
+    the last task had gone and its workspace with it. The check is fixed.
+  - `conversation` needs a task before it with `--popular`, for the sidebar
+    to show. It ran first in its part, and passes after another journey.
+  - `merge`, `fold`, `resize`, `frames` and `fleet` passed alone.
+  - In the whole `walk_away` grid with `--popular`, twice, a terminal stayed
+    a row shorter than its window after a half-written review note and a
+    click in the terminal. That pair alone passes, here and on 0.13.0. Not
+    explained.
+- **`make contract`**: Codex 0.180.0 and Pi 1.11.0 as expected. For Claude
+  Code 2.1.358 the scan finds 11 of its 12 items no more: it passes on
+  2.1.331 and fails the same way on 2.1.347, which no longer ships source
+  the scan can read. OpenCode isn't installed and was skipped.
+- **`make contract-live`**: Codex 0.180.0 passed. Claude Code 2.1.358 passed
+  in manual mode and offering a task, started with `--no-chrome`, since it
+  otherwise opens with a question about Chrome that the checks don't answer.
+  Two sessions stopped early, both times they ran:
+  - In auto mode it ran the `rm -rf` that used to ask, so what Roost shows
+    while that prompt waits and times out went unchecked.
+  - With its sandbox on in the project's settings, it asked before the first
+    command, which used to run unasked. The rest of the sandbox's checks
+    didn't run. Not explained.
+- **Pi, live:** LM Studio wasn't running, so Pi had no model to answer it.
+  Only its start and its extension's reports were seen.
+- **Known gaps** in taking Claude Code's paste marker off a prompt: turns a
+  forked conversation copied may keep it, and so may a task cleared with
+  `/clear` before Roost next listed it, until its next prompt.
+- **Not this time.** The list above wasn't gone through by hand, and
+  `--program-status`, OpenCode and Emacs 29 and 30 weren't run here; CI runs
+  the tests on 29.1 and 30.1.
+
 ## A walkthrough from Claude Code — 2027-01-01
 
 Tried **Walkthrough…** with Claude Code 2.1.347 (Sonnet, auto mode) in a

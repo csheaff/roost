@@ -1367,12 +1367,14 @@ KEY is a key sequence, or the name of a mouse event."
 
 (defun roost-sweep--check-next-message (_view state _width)
   "Problems with what `roost-next-waiting' says on opening STATE's task.
-Only for a task that waits, which it goes to, in echo areas narrow and wide."
+Only for a task that waits, which it goes to, in echo areas narrow and
+wide, and while Roost watches, when a key comes after \\`C-c ?', or doesn't."
   (roost-sweep--world
     (let ((task (gethash (roost-sweep--key state) roost--tasks))
           problems)
       (when (roost--waiting-p task)
-        (dolist (width '(30 50 120))
+        (pcase-dolist (`(,width . ,roost-watch-mode)
+                       '((30) (50) (120) (30 . t) (50 . t) (120 . t)))
           (let* ((said (cl-letf (((symbol-function 'window-max-chars-per-line) (lambda (&rest _) width)))
                          (roost--next-message task)))
                  (head (concat (roost--display-status task) " · " (roost--field task 'name)))
@@ -1389,8 +1391,14 @@ Only for a task that waits, which it goes to, in echo areas narrow and wide."
               (push (format "it doesn't say why, %S, with room to" why) problems))
             (while (setq pos (text-property-any pos (length said) 'face 'roost-key said))
               (let* ((end (or (next-single-property-change pos 'face said) (length said)))
-                     (key (substring-no-properties said pos end)))
-                (dolist (map (list roost-task-info-mode-map roost-dashboard-mode-map roost-sidebar-list-mode-map))
+                     (named (substring-no-properties said pos end))
+                     (key (string-remove-prefix "C-c ? " named)))
+                (unless (or (equal (not roost-watch-mode) (equal key named))
+                            ;; Cut short, in an echo area with no room for it.
+                            (string-suffix-p "…" said))
+                  (push (format "it names %s, %swatching" named (if roost-watch-mode "" "not ")) problems))
+                (dolist (map (unless (and (string-prefix-p "C-c" key) (string-suffix-p "…" said))
+                               (list roost-task-info-mode-map roost-dashboard-mode-map roost-sidebar-list-mode-map)))
                   (let ((command (keymap-lookup map key)))
                     (cond ((not (commandp command))
                            (push (format "it names %s, which a view doesn't bind" key) problems))

@@ -3358,7 +3358,8 @@ def forget_host(qa, repo):
         qa.wait("its tasks to go", lambda s: not on_host(s))
         qa.step("Forgotten", expect=[
             ("the echo area says so", lambda s: s["echo"] == "Roost no longer watches " + qa.host_label),
-            ("the sidebar lists none of its tasks", lambda s: name not in sidebar_rows(s)),
+            # With no task left and a workspace for each, no sidebar shows.
+            ("the sidebar lists none of its tasks", lambda s: not qa_sidebar(s) or name not in sidebar_rows(s)),
             ("its agents still run", lambda s: session in qa.tmux("list-sessions", "-F", "#S"))])
         # Not `new_task', which takes the tasks coming back for new ones.
         qa.keys("C-c r c")
